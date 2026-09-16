@@ -4,14 +4,11 @@ from typing import Annotated, Any
 from fastapi import Depends, Header, HTTPException, Request, status
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
-from common.auth.privileged_constants import ADMIN_ACTION_PREFIXES, is_admin_conferring_action
+from common.auth.privileged_constants import is_admin_conferring_action
 from common.config import settings
 from common.egress_auth.session_vault_user import session_vault_user_id
 from common.log_redaction import redact_headers, redact_mapping
-from common.scopes.access import (
-    get_user_accessible_tools,  # noqa: F401 - re-exported for external callers
-    resolve_scope_access,
-)
+from common.scopes.access import resolve_scope_access
 from common.session.store import resolve_session as _store_resolve_session
 
 from .asset_permissions import (
@@ -445,15 +442,6 @@ async def user_has_wildcard_access(user_scopes: list[str]) -> bool:
             return True
 
     return False
-
-
-# Prefixes for mutating (management) UI-Scopes actions; single source of truth
-# in common/auth/privileged_constants.py so the scope-service / scope-repo
-# privileged-write guard cannot drift out of sync with this admin-derivation
-# rule. Module-level alias kept for backwards compatibility with existing
-# references and tests.
-# Reference: scripts/registry-admins.json for the complete admin permissions set.
-_ADMIN_ACTION_PREFIXES: tuple[str, ...] = ADMIN_ACTION_PREFIXES
 
 
 def _user_is_admin(
