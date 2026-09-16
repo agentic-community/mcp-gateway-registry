@@ -37,6 +37,7 @@ from ._identity_url_sidecar import (
     ensure_is_proxied_index,
     find_by_normalized_identity_url,
 )
+from ._proxied_query import query_proxied
 from ._unique_id_index import (
     backfill_missing_id,
     ensure_unique_id_index,
@@ -265,18 +266,13 @@ class DocumentDBSkillRepository(SkillRepositoryBase):
             "proxy_disabled_reason": 1,
             "sync_metadata": 1,
         }
-        try:
-            await self.ensure_indexes()
-            collection = await self._get_collection()
-            cursor = collection.find({"is_proxied": True}, projection)
-            rows = []
-            async for doc in cursor:
-                doc["path"] = doc.pop("_id")
-                rows.append(doc)
-            return rows
-        except Exception as e:
-            logger.error(f"Error listing proxied skills from DocumentDB: {e}", exc_info=True)
-            return []
+        return await query_proxied(
+            get_collection=self._get_collection,
+            projection=projection,
+            logger=logger,
+            label="skills",
+            prepare=self.ensure_indexes,
+        )
 
     async def list_all(
         self,

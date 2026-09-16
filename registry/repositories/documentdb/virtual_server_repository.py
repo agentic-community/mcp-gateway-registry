@@ -24,6 +24,7 @@ from common.storage.client import get_collection_name, get_documentdb_client
 from ...schemas.virtual_server_models import VirtualServerConfig
 from ..interfaces import VirtualServerRepositoryBase
 from ._identity_url_sidecar import ensure_is_proxied_index
+from ._proxied_query import query_proxied
 
 # Configure logging
 logging.basicConfig(
@@ -123,17 +124,12 @@ class DocumentDBVirtualServerRepository(VirtualServerRepositoryBase):
         /virtual_server/<path> alias; it never carries a proxy_target_url.
         """
         projection = {"is_proxied": 1, "is_enabled": 1, "sync_metadata": 1}
-        try:
-            collection = await self._get_collection()
-            cursor = collection.find({"is_proxied": True}, projection)
-            rows = []
-            async for doc in cursor:
-                doc["path"] = doc.pop("_id")
-                rows.append(doc)
-            return rows
-        except Exception as e:
-            logger.error(f"Error listing proxied virtual servers: {e}", exc_info=True)
-            return []
+        return await query_proxied(
+            get_collection=self._get_collection,
+            projection=projection,
+            logger=logger,
+            label="virtual servers",
+        )
 
     async def list_all(self) -> list[VirtualServerConfig]:
         """List all virtual servers."""

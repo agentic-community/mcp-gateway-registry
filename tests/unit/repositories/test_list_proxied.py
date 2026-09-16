@@ -177,6 +177,48 @@ class TestListProxiedFailClosed:
         ):
             assert await repo.list_proxied() == []
 
+    async def test_skill_index_preparation_runs_before_the_query(self):
+        """Skills create their is_proxied index lazily, so list_proxied must run
+        that first: without the index this query -- on the nginx render hot path --
+        degrades to a full collection scan."""
+        from registry.repositories.documentdb.skill_repository import (
+            DocumentDBSkillRepository,
+        )
+
+        repo = DocumentDBSkillRepository()
+        order = []
+        coll = _collection([])
+        coll.find = MagicMock(
+            side_effect=lambda *a, **k: (order.append("find"), _AsyncCursor([]))[1]
+        )
+
+        async def _ensure():
+            order.append("ensure_indexes")
+
+        with (
+            patch.object(repo, "ensure_indexes", new=AsyncMock(side_effect=_ensure)),
+            patch.object(repo, "_get_collection", new=AsyncMock(return_value=coll)),
+        ):
+            await repo.list_proxied()
+
+        assert order == ["ensure_indexes", "find"]
+
+    async def test_skill_index_failure_fails_closed(self):
+        """The index step is inside the fail-closed boundary: it must return []
+        like any other error rather than raising into the reload."""
+        from registry.repositories.documentdb.skill_repository import (
+            DocumentDBSkillRepository,
+        )
+
+        repo = DocumentDBSkillRepository()
+        with (
+            patch.object(
+                repo, "ensure_indexes", new=AsyncMock(side_effect=RuntimeError("index boom"))
+            ),
+            patch.object(repo, "_get_collection", new=AsyncMock(return_value=_collection([]))),
+        ):
+            assert await repo.list_proxied() == []
+
 
 class TestIsProxiedIndexResilient:
     """ensure_is_proxied_index never raises and falls back to a plain index when
