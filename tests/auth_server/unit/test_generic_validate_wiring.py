@@ -1,7 +1,10 @@
 """Unit tests for the generic-hop /validate wiring.
 
-Covers the token-attach discriminator and the cookie-auth helper in isolation
-(the full validate_request round-trip is exercised by the integration suite):
+Covers the token-attach discriminator and the cookie-auth helper in isolation.
+The validate_request round-trip -- that these helpers are reached at all, in the
+right order, with the right arguments -- is covered by
+tests/integration/test_validate_generic_hop.py and
+tests/integration/test_validate_nginx_contract.py:
 
 - _attach_generic_proxy_token mints ONLY when X-Resolved-Generic-Upstream is set
   (the SEPARATE marker), and binds entity_type + full registered path + the
