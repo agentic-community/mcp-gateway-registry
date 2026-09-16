@@ -17,7 +17,6 @@ def _make_repo():
     repo = DocumentDBScopeRepository()
     collection = MagicMock()
     repo._get_collection = AsyncMock(return_value=collection)
-    repo._scopes_cache = {}
     return repo, collection
 
 
@@ -37,10 +36,13 @@ class TestMergeUiPermissions:
         assert set_fields["ui_permissions.create_dataset_entity"] == ["all"]
         assert set_fields["ui_permissions.list_dataset_entity"] == ["all"]
         assert "updated_at" in set_fields
-        # Cache reflects the merge.
-        assert repo._scopes_cache["UI-Scopes"]["mcp-registry-admin"]["create_dataset_entity"] == [
-            "all"
-        ]
+        # Only the requested keys are written: a merge must not rewrite the
+        # group's other permissions (it is $set-per-key, not a document replace).
+        assert set(set_fields) == {
+            "ui_permissions.create_dataset_entity",
+            "ui_permissions.list_dataset_entity",
+            "updated_at",
+        }
 
     @pytest.mark.asyncio
     async def test_merge_group_missing_returns_false(self):
@@ -69,16 +71,14 @@ class TestRemoveUiPermissionKeys:
     async def test_unset_each_key(self):
         repo, collection = _make_repo()
         collection.update_one = AsyncMock(return_value=MagicMock(matched_count=1))
-        repo._scopes_cache = {"UI-Scopes": {"g": {"create_x_entity": ["all"], "keep": ["all"]}}}
 
         result = await repo.remove_ui_permission_keys("g", ["create_x_entity"])
 
         assert result is True
         _, update = collection.update_one.call_args[0]
-        assert "ui_permissions.create_x_entity" in update["$unset"]
-        # Cache pruned but unrelated keys preserved.
-        assert "create_x_entity" not in repo._scopes_cache["UI-Scopes"]["g"]
-        assert "keep" in repo._scopes_cache["UI-Scopes"]["g"]
+        # Exactly the requested key is unset; unrelated permissions on the same
+        # group are untouched.
+        assert update["$unset"] == {"ui_permissions.create_x_entity": ""}
 
     @pytest.mark.asyncio
     async def test_group_missing_returns_false(self):

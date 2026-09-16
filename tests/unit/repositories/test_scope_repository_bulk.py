@@ -48,7 +48,6 @@ def repo(mock_collection):
     r = DocumentDBScopeRepository.__new__(DocumentDBScopeRepository)
     r._collection = mock_collection
     r._collection_name = "mcp_scopes_test"
-    r._scopes_cache = {}
     return r
 
 

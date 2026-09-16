@@ -95,7 +95,6 @@ def _make_repo() -> DocumentDBScopeRepository:
         return_value=MagicMock(upserted_id="x", matched_count=1)
     )
     repo._get_collection = AsyncMock(return_value=mock_collection)
-    repo._scopes_cache = {}
     return repo, mock_collection
 
 

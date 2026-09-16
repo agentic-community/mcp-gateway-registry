@@ -279,7 +279,6 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
     def __init__(self):
         self._collection: AsyncIOMotorCollection | None = None
         self._collection_name = get_collection_name("mcp_scopes")
-        self._scopes_cache: dict[str, Any] = {}
         self._indexes_created = False
 
     async def _get_collection(self) -> AsyncIOMotorCollection:
@@ -311,40 +310,26 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
             )
 
     async def load_all(self) -> None:
-        """Load all scopes from DocumentDB."""
+        """Startup hook: touch the collection so misconfiguration fails loudly.
+
+        Every read on this repository queries DocumentDB directly (see
+        ``get_ui_scopes``, ``get_group_mappings``, ``get_server_scopes``), so
+        there is nothing to preload. Acquiring the collection here still earns
+        its keep: it creates the ``group_mappings`` multikey index on first
+        access and surfaces a bad connection string at startup rather than on
+        the first authorization check.
+
+        Matches the other DocumentDB repositories, which are on-demand for the
+        same reason (``peer_federation_repository.load_all``,
+        ``server_repository.load_all``).
+        """
         logger.info(f"Loading scopes from DocumentDB collection: {self._collection_name}")
-        collection = await self._get_collection()
-
         try:
-            cursor = collection.find({})
-            self._scopes_cache = {
-                "UI-Scopes": {},
-                "group_mappings": {},
-            }
-
-            async for doc in cursor:
-                scope_name = doc.get("_id")
-
-                # UI permissions: scope_name -> ui_permissions
-                if doc.get("ui_permissions"):
-                    self._scopes_cache["UI-Scopes"][scope_name] = doc.get("ui_permissions", {})
-
-                # Group mappings: keycloak_group -> [scope_names]
-                # Build reverse mapping from scope's group_mappings list
-                for keycloak_group in doc.get("group_mappings", []):
-                    if keycloak_group not in self._scopes_cache["group_mappings"]:
-                        self._scopes_cache["group_mappings"][keycloak_group] = []
-                    if scope_name not in self._scopes_cache["group_mappings"][keycloak_group]:
-                        self._scopes_cache["group_mappings"][keycloak_group].append(scope_name)
-
-                # Scope definitions: scope_name -> [access_rules]
-                if doc.get("server_access"):
-                    self._scopes_cache[scope_name] = doc.get("server_access", [])
-
-            logger.info("Loaded scopes from DocumentDB")
+            collection = await self._get_collection()
+            count = await collection.count_documents({})
+            logger.info("Loaded scopes from DocumentDB: %d scope document(s)", count)
         except Exception as e:
             logger.error(f"Error loading scopes from DocumentDB: {e}", exc_info=True)
-            self._scopes_cache = {"UI-Scopes": {}, "group_mappings": {}}
 
     async def get_ui_scopes(
         self,
@@ -598,8 +583,6 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
                 logger.error(f"Scope '{scope_name}' not found")
                 return False
 
-            self._scopes_cache.setdefault(scope_name, []).append(server_entry)
-
             logger.info(f"Added server '{server_name}' to scope '{scope_name}'")
             return True
         except Exception as e:
@@ -632,11 +615,6 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
             if result.matched_count == 0:
                 logger.error(f"Scope '{scope_name}' not found")
                 return False
-
-            if scope_name in self._scopes_cache:
-                self._scopes_cache[scope_name] = [
-                    s for s in self._scopes_cache[scope_name] if s.get("server") != server_name
-                ]
 
             logger.info(f"Removed server '{server_name}' from scope '{scope_name}'")
             return True
@@ -675,9 +653,6 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
 
             await collection.insert_one(doc)
 
-            self._scopes_cache.setdefault("UI-Scopes", {})[group_name] = {}
-            self._scopes_cache.setdefault("group_mappings", {})[group_name] = []
-
             logger.info(f"Created group '{group_name}' (is_idp_managed={is_idp_managed})")
             return True
         except Exception as e:
@@ -698,9 +673,6 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
             if result.deleted_count == 0:
                 logger.error(f"Group '{group_name}' not found")
                 return False
-
-            self._scopes_cache.get("UI-Scopes", {}).pop(group_name, None)
-            self._scopes_cache.get("group_mappings", {}).pop(group_name, None)
 
             logger.info(f"Deleted group '{group_name}'")
             return True
@@ -919,10 +891,6 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
                 logger.error(f"Group '{group_name}' not found")
                 return False
 
-            # Keep the in-memory cache aligned so a subsequent read reflects the merge.
-            cached = self._scopes_cache.setdefault("UI-Scopes", {}).setdefault(group_name, {})
-            cached.update(ui_permissions)
-
             logger.info(
                 "Merged %d ui_permission key(s) into group '%s': %s",
                 len(ui_permissions),
@@ -958,11 +926,6 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
                 logger.error(f"Group '{group_name}' not found")
                 return False
 
-            cached = self._scopes_cache.get("UI-Scopes", {}).get(group_name)
-            if isinstance(cached, dict):
-                for key in permission_keys:
-                    cached.pop(key, None)
-
             logger.info(
                 "Removed %d ui_permission key(s) from group '%s': %s",
                 len(permission_keys),
@@ -996,12 +959,6 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
                     "$set": {"updated_at": datetime.utcnow()},
                 },
             )
-
-            ui_cache = self._scopes_cache.get("UI-Scopes", {})
-            for cached in ui_cache.values():
-                if isinstance(cached, dict):
-                    for key in permission_keys:
-                        cached.pop(key, None)
 
             logger.info(
                 "Swept %d ui_permission key(s) from %d group(s): %s",
@@ -1137,12 +1094,6 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
                 },
             )
 
-            for scope_name in list(self._scopes_cache.keys()):
-                if scope_name not in ["UI-Scopes", "group_mappings"]:
-                    self._scopes_cache[scope_name] = [
-                        s for s in self._scopes_cache[scope_name] if s.get("server") != server_name
-                    ]
-
             logger.info(f"Removed server '{server_name}' from all scopes")
             return True
         except Exception as e:
@@ -1265,18 +1216,6 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
 
             # Use replace_one with upsert=True to create or replace the entire document
             result = await collection.replace_one({"_id": group_name}, group_doc, upsert=True)
-
-            # Update in-memory cache
-            self._scopes_cache.setdefault("UI-Scopes", {})[group_name] = ui_permissions
-            self._scopes_cache.setdefault("group_mappings", {})[group_name] = group_mappings
-
-            # Update server access in cache
-            for scope_entry in server_access:
-                scope_name = scope_entry.get("scope_name")
-                if scope_name:
-                    if scope_name not in self._scopes_cache:
-                        self._scopes_cache[scope_name] = []
-                    self._scopes_cache[scope_name].extend(scope_entry.get("access_rules", []))
 
             if result.upserted_id:
                 logger.info(f"Created new group '{group_name}' via import")

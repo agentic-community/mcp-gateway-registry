@@ -28,7 +28,6 @@ def repo(mock_collection):
     r = DocumentDBScopeRepository.__new__(DocumentDBScopeRepository)
     r._collection = mock_collection
     r._collection_name = "mcp_scopes_test"
-    r._scopes_cache = {}
     return r
 
 
@@ -57,7 +56,6 @@ class TestAddServerScopeReservedWildcard:
         # Assert
         assert result is False
         mock_collection.update_one.assert_not_called()
-        assert repo._scopes_cache == {}
 
     @pytest.mark.parametrize("server_path", ["/", "//", "///", ""])
     @pytest.mark.asyncio
@@ -76,7 +74,6 @@ class TestAddServerScopeReservedWildcard:
 
         assert result is False
         mock_collection.update_one.assert_not_called()
-        assert repo._scopes_cache == {}
 
     @pytest.mark.asyncio
     async def test_allows_adjacent_name_and_writes(self, repo, mock_collection):
@@ -94,7 +91,13 @@ class TestAddServerScopeReservedWildcard:
         # Assert
         assert result is True
         mock_collection.update_one.assert_awaited_once()
-        assert repo._scopes_cache["mcp-servers-unrestricted/read"][0]["server"] == "all-tools"
+        # The written entry carries the NORMALIZED server name (leading slash
+        # stripped): the scope row's server key must match what the authorization
+        # check looks up, or the grant silently never applies.
+        _, update = mock_collection.update_one.call_args[0]
+        pushed = update["$push"]["server_access"]["$each"][0]
+        assert pushed["access_rules"][0]["server"] == "all-tools"
+        assert pushed["scope_name"] == "mcp-servers-unrestricted/read"
 
 
 class TestImportGroupReservedWildcard:
