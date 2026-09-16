@@ -2499,33 +2499,6 @@ async def validate_session_cookie(cookie_value: str) -> dict[str, Any]:
         raise ValueError(f"Session cookie validation failed: {e}")
 
 
-def parse_server_and_tool_from_url(original_url: str) -> tuple[str | None, str | None]:
-    """
-    Parse server name and tool name from the original URL and request payload.
-
-    Args:
-        original_url: The original URL from X-Original-URL header
-
-    Returns:
-        Tuple of (server_name, tool_name) or (None, None) if parsing fails
-    """
-    try:
-        parsed_url = urlparse(original_url)
-        path = parsed_url.path.strip("/")
-
-        # The path should be in format: /server_name/...
-        # Extract the first path component as server name
-        path_parts = path.split("/") if path else []
-        server_name = path_parts[0] if path_parts else None
-
-        logger.debug(f"Parsed server name '{server_name}' from URL path: {path}")
-        return server_name, None  # Tool name would need to be extracted from request payload
-
-    except Exception as e:
-        logger.error(f"Failed to parse server/tool from URL {original_url}: {e}")
-        return None, None
-
-
 def _classify_rate_limit_target(
     original_url: str | None,
     server_name: str | None,
@@ -3850,7 +3823,7 @@ class SimplifiedCognitoValidator:
                 "username": response.get("Username"),
                 "user_attributes": user_attributes,
                 "user_status": response.get("UserStatus"),
-                "token_use": "access",  # boto3 method implies access token
+                "token_use": "access",  # nosec B105 - OAuth token-use label  # nosec B105 - OAuth token-use label
                 "auth_method": "boto3",
             }
 
@@ -3935,7 +3908,7 @@ class SimplifiedCognitoValidator:
                 "expires_at": claims.get("exp"),
                 "scopes": scopes,
                 "groups": groups,
-                "token_type": "user_generated",
+                "token_type": "user_generated",  # nosec B105 - token type label
             }
 
         except jwt.ExpiredSignatureError:
@@ -4520,18 +4493,10 @@ async def _validate_request(request: Request):
         # rather than silently leaking the gateway credential. Compare the extracted
         # token VALUES (strip an optional "Bearer " scheme + surrounding whitespace)
         # so a duplicate that differs only in scheme prefix or whitespace is caught.
-        def _bearer_token_value(header: str | None) -> str:
-            if not header:
-                return ""
-            value = header.strip()
-            if value.lower().startswith("bearer "):
-                value = value[len("bearer ") :].strip()
-            return value
-
         if (
             is_a2a_request
             and x_authorization
-            and _bearer_token_value(raw_authorization) == _bearer_token_value(x_authorization)
+            and _bearer_value(raw_authorization) == _bearer_value(x_authorization)
         ):
             logger.warning(
                 "A2A request for %s presents identical X-Authorization and "
@@ -4742,7 +4707,7 @@ async def _validate_request(request: Request):
                     headers={"WWW-Authenticate": "Bearer", "Connection": "close"},
                 )
 
-            bearer_token = authorization[len("Bearer ") :].strip()
+            bearer_token = _bearer_value(authorization)
 
             # Check federation token first, then fall through to admin token check
             if hmac.compare_digest(bearer_token, FEDERATION_STATIC_TOKEN):
@@ -4820,7 +4785,7 @@ async def _validate_request(request: Request):
             and not has_session_cookie
         ):
             if authorization and authorization.startswith("Bearer "):
-                bearer_token = authorization[len("Bearer ") :].strip()
+                bearer_token = _bearer_value(authorization)
                 identity = _check_registry_static_token(bearer_token)
                 if identity is not None:
                     logger.info(
@@ -4948,8 +4913,10 @@ async def _validate_request(request: Request):
                     headers={"WWW-Authenticate": "Bearer", "Connection": "close"},
                 )
 
-            # Extract token
-            access_token = authorization.split(" ")[1]
+            # Extract token with the same helper every other credential path
+            # uses, so a header with repeated or trailing whitespace resolves to
+            # the same token value here as it does on the static-token paths.
+            access_token = _bearer_value(authorization)
 
             # Get authentication provider based on AUTH_PROVIDER environment variable
             try:
@@ -4971,44 +4938,26 @@ async def _validate_request(request: Request):
                         f"Using authentication provider: {auth_provider.__class__.__name__}"
                     )
 
-                    # Provider-specific validation
-                    if hasattr(auth_provider, "validate_token"):
-                        # For an OBO ingress token, the aud is the per-server
-                        # resource URL (RFC 8707, e.g. https://gw/<server>/mcp).
-                        # Pass the expected per-server audience for the server being
-                        # accessed so Entra validation accepts it without a static
-                        # env allowlist (registry-derived, still a closed set).
-                        # Pass defensively: providers/mocks whose validate_token
-                        # does not accept the kwarg still work (fall back to the
-                        # bare call).
-                        extra_audiences = _obo_extra_audiences(server_name_from_url)
-                        virtual_parent = _virtual_parent_server_path(
-                            route_mode, virtual_original_url
+                    # Every configured provider implements validate_token;
+                    # fail closed instead of falling back to request-selected
+                    # provider metadata when a provider cannot validate.
+                    extra_audiences = _obo_extra_audiences(server_name_from_url)
+                    virtual_parent = _virtual_parent_server_path(route_mode, virtual_original_url)
+                    if virtual_parent:
+                        for audience in _obo_extra_audiences(virtual_parent):
+                            if audience not in extra_audiences:
+                                extra_audiences.append(audience)
+                    try:
+                        validation_result = auth_provider.validate_token(
+                            access_token,
+                            extra_audiences=extra_audiences,
                         )
-                        if virtual_parent:
-                            for audience in _obo_extra_audiences(virtual_parent):
-                                if audience not in extra_audiences:
-                                    extra_audiences.append(audience)
-                        try:
-                            validation_result = auth_provider.validate_token(
-                                access_token, extra_audiences=extra_audiences
-                            )
-                        except TypeError:
-                            validation_result = auth_provider.validate_token(access_token)
-                        # Every supported provider implements the optional
-                        # recovery contract; the default leaves claims unchanged.
-                        logger.info(
-                            f"Token validation successful using {auth_provider.__class__.__name__}"
-                        )
-                    else:
-                        # Every provider in providers/factory.py implements
-                        # validate_token. One that does not cannot validate the
-                        # bearer, so refuse it rather than trusting anything the
-                        # request says about how to validate it.
-                        raise RuntimeError(
-                            f"authentication provider {auth_provider.__class__.__name__} "
-                            "has no validate_token; refusing the bearer token"
-                        )
+                    except TypeError:
+                        validation_result = auth_provider.validate_token(access_token)
+                    logger.info(
+                        "Token validation successful using %s",
+                        auth_provider.__class__.__name__,
+                    )
 
             except ValueError as e:
                 # ValueError from a provider's validate_token() indicates the
@@ -5194,40 +5143,37 @@ async def _validate_request(request: Request):
             logger.warning(f"Failed to enrich user groups from MongoDB: {e}")
             # Don't fail validation if enrichment fails
 
-        # Parse server and tool information from original URL if available
+        # The authorized tool comes from the request payload, never from the URL:
+        # an MCP call names its tool in the JSON-RPC body, and letting a URL
+        # segment supply it would let a caller aim the scope check at a different
+        # tool than the one the upstream will execute.
         server_name = server_name_from_url  # Use the server_name we extracted earlier
         tool_name = None
 
-        if original_url and request_payload:
-            # We already extracted server_name above, now just get tool_name from URL parsing
-            _, tool_name = parse_server_and_tool_from_url(original_url)
-            logger.debug(f"Parsed from original URL: server='{server_name}', tool='{tool_name}'")
+        if original_url and request_payload and server_name:
+            try:
+                # Look for tool name in JSON-RPC 2.0 format and other MCP patterns
+                if isinstance(request_payload, dict):
+                    # JSON-RPC 2.0 format: method field contains the tool name
+                    tool_name = request_payload.get("method")
 
-            # Try to extract tool name from request payload if not found in URL
-            if server_name and not tool_name and request_payload:
-                try:
-                    # Look for tool name in JSON-RPC 2.0 format and other MCP patterns
-                    if isinstance(request_payload, dict):
-                        # JSON-RPC 2.0 format: method field contains the tool name
-                        tool_name = request_payload.get("method")
+                    # If not found in method, check other common patterns
+                    if not tool_name:
+                        tool_name = request_payload.get("tool") or request_payload.get("name")
 
-                        # If not found in method, check other common patterns
-                        if not tool_name:
-                            tool_name = request_payload.get("tool") or request_payload.get("name")
+                    # Check for nested tool reference in params
+                    if not tool_name and "params" in request_payload:
+                        params = request_payload["params"]
+                        if isinstance(params, dict):
+                            tool_name = (
+                                params.get("name") or params.get("tool") or params.get("method")
+                            )
 
-                        # Check for nested tool reference in params
-                        if not tool_name and "params" in request_payload:
-                            params = request_payload["params"]
-                            if isinstance(params, dict):
-                                tool_name = (
-                                    params.get("name") or params.get("tool") or params.get("method")
-                                )
-
-                        logger.info(f"Extracted tool name from JSON-RPC payload: '{tool_name}'")
-                    else:
-                        logger.warning(f"Payload is not a dictionary: {type(request_payload)}")
-                except Exception as e:
-                    logger.error(f"Error processing request payload for tool extraction: {e}")
+                    logger.info(f"Extracted tool name from JSON-RPC payload: '{tool_name}'")
+                else:
+                    logger.warning(f"Payload is not a dictionary: {type(request_payload)}")
+            except Exception as e:
+                logger.error(f"Error processing request payload for tool extraction: {e}")
 
         # Validate scope-based access if we have server/tool information
         # Map verified IdP memberships, including PingFederate, to registry grants.
@@ -5796,7 +5742,7 @@ async def _validate_request(request: Request):
                         duration_ms=duration_ms,
                         mcp_session_id=mcp_session_id,
                         transport="streamable-http",  # Default, could be extracted from request
-                        client_ip=get_client_ip(request),
+                        client_ip=client_ip,
                         forwarded_for=request.headers.get("X-Forwarded-For"),
                         user_agent=request.headers.get("User-Agent"),
                         correlation_id=audit_correlation_id,
@@ -5929,7 +5875,7 @@ async def _validate_request(request: Request):
                         mcp_session_id=mcp_session_id,
                         error_code=401,
                         error_message=str(e),
-                        client_ip=get_client_ip(request),
+                        client_ip=client_ip,
                         forwarded_for=request.headers.get("X-Forwarded-For"),
                         user_agent=request.headers.get("User-Agent"),
                         correlation_id=audit_correlation_id,
@@ -5970,8 +5916,6 @@ async def _validate_request(request: Request):
             detail="Internal validation error",
             headers={"Connection": "close"},
         )
-    finally:
-        pass
 
 
 @app.get("/config")
@@ -6105,7 +6049,7 @@ async def manage_federation_token(request: Request):
             status_code=401,
         )
 
-    bearer_token = authorization[len("Bearer ") :].strip()
+    bearer_token = _bearer_value(authorization)
     if not REGISTRY_API_TOKEN or not hmac.compare_digest(bearer_token, REGISTRY_API_TOKEN):
         await _audit_federation_token_admin(request, started, "unknown", 403, "invalid_admin_token")
         return JSONResponse(
@@ -6583,7 +6527,7 @@ async def generate_user_token(
                 "email": user_email,
                 "groups": user_groups,
                 "scope": " ".join(requested_scopes) if requested_scopes else "",
-                "token_use": "access",
+                "token_use": "access",  # nosec B105 - OAuth token-use label
                 "auth_method": auth_method,
                 "provider": provider,
                 "iat": current_time,
@@ -8603,7 +8547,7 @@ def _unsupported_content_encodings(
     unsupported: list[str] = []
     for raw_token in content_encoding.split(","):
         token = raw_token.strip().lower()
-        if not token or token == "identity":
+        if not token or token == "identity":  # nosec B105 - HTTP coding, not a credential
             continue
         if token not in supported:
             unsupported.append(token)
@@ -8856,9 +8800,10 @@ def _forward_headers(
 def _bearer_value(header: str | None) -> str:
     """Return a header's bearer token value (scheme + whitespace stripped).
 
-    Module-level twin of the nested helper in the /validate handler, reused by the
-    generic hop's equal-token guard so a duplicate that differs only by the
-    ``Bearer `` prefix or surrounding whitespace is still caught.
+    The single extraction used by every credential path -- /validate's JWT and
+    static-token branches, the A2A and generic equal-token guards, and the admin
+    API-key check -- so one header value cannot resolve to two different tokens
+    depending on which path reads it.
     """
     if not header:
         return ""

@@ -185,12 +185,12 @@ class TestSessionReconciliation:
                 "provider": provider,
                 "entra_graph_groups_resolved": True,
             }
-            with patch("session_store.resolve_session", AsyncMock(return_value=session)):
+            with patch("common.session.store.resolve_session", AsyncMock(return_value=session)):
                 _, _, _, resolved = await _reconcile_context_against_session(ctx)
             assert resolved is expected
 
         with patch(
-            "session_store.resolve_session",
+            "common.session.store.resolve_session",
             AsyncMock(return_value={"username": "alice", "groups": [], "provider": "entra"}),
         ):
             _, _, _, resolved = await _reconcile_context_against_session(ctx)

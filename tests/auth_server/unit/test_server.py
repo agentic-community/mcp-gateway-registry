@@ -3022,16 +3022,19 @@ class TestEntraCallbackGroups:
 
         fallback_gate = (
             patch(
-                "mongodb_groups_enrichment.should_enrich_user_groups",
+                "auth_server.mongodb_groups_enrichment.should_enrich_user_groups",
                 wraps=should_enrich_user_groups,
             )
             if allow_local_fallback
-            else patch("mongodb_groups_enrichment.should_enrich_user_groups", return_value=False)
+            else patch(
+                "auth_server.mongodb_groups_enrichment.should_enrich_user_groups",
+                return_value=False,
+            )
         )
 
         with (
             patch.object(EntraIdProvider, "fetch_groups_via_graph", graph),
-            patch("group_filter.filter_session_groups", keep_groups),
+            patch("auth_server.group_filter.filter_session_groups", keep_groups),
             fallback_gate,
         ):
             response, create_called, session = (
@@ -3151,7 +3154,7 @@ class TestEntraCallbackGroups:
         with (
             patch.object(server, "IDP_USER_GROUP_FALLBACK_ENABLED_PROVIDERS", ["entra"]),
             patch(
-                "mongodb_groups_enrichment.enrich_user_groups_from_mongodb",
+                "auth_server.mongodb_groups_enrichment.enrich_user_groups_from_mongodb",
                 new_callable=AsyncMock,
                 return_value=["stale-admin"],
             ) as local_fallback,
@@ -3172,7 +3175,7 @@ class TestEntraCallbackGroups:
         with (
             patch.object(server, "IDP_USER_GROUP_FALLBACK_ENABLED_PROVIDERS", ["entra"]),
             patch(
-                "mongodb_groups_enrichment.enrich_user_groups_from_mongodb",
+                "auth_server.mongodb_groups_enrichment.enrich_user_groups_from_mongodb",
                 new_callable=AsyncMock,
                 return_value=["stale-admin"],
             ) as local_fallback,
@@ -3219,11 +3222,11 @@ class TestEntraCallbackGroups:
                 patch.object(server, "get_scope_repository", return_value=repo),
                 patch("common.session.store.resolve_session", resolve_session),
                 patch(
-                    "mongodb_groups_enrichment.should_enrich_user_groups",
+                    "auth_server.mongodb_groups_enrichment.should_enrich_user_groups",
                     wraps=should_enrich_user_groups,
                 ),
                 patch(
-                    "mongodb_groups_enrichment.enrich_user_groups_from_mongodb",
+                    "auth_server.mongodb_groups_enrichment.enrich_user_groups_from_mongodb",
                     new_callable=AsyncMock,
                     return_value=["stale-admin"],
                 ) as local_fallback,
@@ -3251,15 +3254,15 @@ class TestEntraCallbackGroups:
         with (
             patch.object(server, "IDP_USER_GROUP_FALLBACK_ENABLED_PROVIDERS", ["keycloak"]),
             patch(
-                "mongodb_groups_enrichment.should_enrich_user_groups",
+                "auth_server.mongodb_groups_enrichment.should_enrich_user_groups",
                 wraps=should_enrich_user_groups,
             ),
             patch(
-                "mongodb_groups_enrichment.enrich_user_groups_from_mongodb",
+                "auth_server.mongodb_groups_enrichment.enrich_user_groups_from_mongodb",
                 new_callable=AsyncMock,
                 return_value=["local-membership"],
             ) as local_fallback,
-            patch("group_filter.filter_session_groups", keep_groups),
+            patch("auth_server.group_filter.filter_session_groups", keep_groups),
         ):
             response, created, session = TestOAuth2CallbackIdTokenVerification()._drive_callback(
                 "keycloak", lambda _token, expected_nonce=None: {"sub": "alice", "groups": []}
@@ -3866,9 +3869,9 @@ class TestKeycloakLoginGroupPaths:
             ),
             patch("auth_server.server.get_user_info", AsyncMock(return_value=user_info)),
             patch("auth_server.server.get_auth_provider", return_value=fake_provider),
-            patch("group_filter.ALLOWED_IDP_GROUPS", []),
-            patch("group_filter._get_mapped_group_names", _mapped_group_names),
-            patch("session_store.create_session", _fake_create_session),
+            patch("auth_server.group_filter.ALLOWED_IDP_GROUPS", []),
+            patch("auth_server.group_filter._get_mapped_group_names", _mapped_group_names),
+            patch("common.session.store.create_session", _fake_create_session),
         ):
             response = client.get(
                 "/oauth2/callback/keycloak",

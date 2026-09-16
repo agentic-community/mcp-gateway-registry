@@ -103,8 +103,10 @@ def bearer_client(
         patch("common.scopes.factory.get_scope_repository", return_value=repo),
         patch.object(group_filter, "ALLOWED_IDP_GROUPS", []),
         patch.object(server, "_get_blocked_tools", new=AsyncMock(return_value=set())),
-        patch("mongodb_groups_enrichment.should_enrich_groups", return_value=False),
-        patch("mongodb_groups_enrichment.should_enrich_user_groups", return_value=False),
+        patch("auth_server.mongodb_groups_enrichment.should_enrich_groups", return_value=False),
+        patch(
+            "auth_server.mongodb_groups_enrichment.should_enrich_user_groups", return_value=False
+        ),
     ):
         yield TestClient(server.app), runtime_entra_provider, repo
         group_filter._clear_mapped_group_names_cache()
@@ -137,7 +139,7 @@ def test_signed_entra_scp_authorizes_direct_request_without_graph(bearer_client,
     )
     with (
         patch.object(provider, "get_jwks", return_value={"keys": [jwk]}),
-        patch("providers.entra.obo_exchange", new_callable=AsyncMock) as exchange,
+        patch("common.providers.entra.obo_exchange", new_callable=AsyncMock) as exchange,
     ):
         response = _validate(client, token)
 
@@ -178,13 +180,13 @@ def test_signed_scope_only_user_never_inherits_m2m_client_groups(bearer_client, 
     )
     with (
         patch.object(provider, "get_jwks", return_value={"keys": [jwk]}),
-        patch("providers.entra.obo_exchange", new_callable=AsyncMock) as exchange,
+        patch("common.providers.entra.obo_exchange", new_callable=AsyncMock) as exchange,
         patch(
-            "mongodb_groups_enrichment.should_enrich_groups",
+            "auth_server.mongodb_groups_enrichment.should_enrich_groups",
             wraps=should_enrich_groups,
         ),
         patch(
-            "mongodb_groups_enrichment.enrich_groups_from_mongodb",
+            "auth_server.mongodb_groups_enrichment.enrich_groups_from_mongodb",
             new_callable=AsyncMock,
             return_value=["m2m-role"],
         ) as m2m,
@@ -227,7 +229,7 @@ def test_signed_scp_does_not_add_scopes_when_groups_map(bearer_client, recovered
     with (
         patch.object(provider, "get_jwks", return_value={"keys": [jwk]}),
         patch(
-            "providers.entra.obo_exchange", new_callable=AsyncMock, return_value=_OBO_RESULT
+            "common.providers.entra.obo_exchange", new_callable=AsyncMock, return_value=_OBO_RESULT
         ) as exchange,
         patch.object(
             type(provider),
@@ -265,7 +267,7 @@ def test_validate_recovers_verified_delegated_groups_before_scope_mapping(bearer
     provider.validate_token = MagicMock(return_value=_verified_result(claims))
     with (
         patch(
-            "providers.entra.obo_exchange", new_callable=AsyncMock, return_value=_OBO_RESULT
+            "common.providers.entra.obo_exchange", new_callable=AsyncMock, return_value=_OBO_RESULT
         ) as obo,
         patch.object(
             type(provider),
@@ -306,8 +308,10 @@ def test_validate_maps_transitive_graph_membership_to_scope(bearer_client):
     )
     graph_client.__aenter__.return_value = graph_client
     with (
-        patch("providers.entra.obo_exchange", new_callable=AsyncMock, return_value=_OBO_RESULT),
-        patch("providers.entra.guarded_async_client", return_value=graph_client),
+        patch(
+            "common.providers.entra.obo_exchange", new_callable=AsyncMock, return_value=_OBO_RESULT
+        ),
+        patch("common.providers.entra.guarded_async_client", return_value=graph_client),
     ):
         response = _validate(client)
 
@@ -327,7 +331,9 @@ def test_validate_filters_hundreds_of_graph_groups_before_mapping_or_token(beare
     provider.validate_token = MagicMock(return_value=_verified_result(_delegated(hasgroups=True)))
     recovered = [f"unmapped-{i}" for i in range(350)] + ["nested-parent"]
     with (
-        patch("providers.entra.obo_exchange", new_callable=AsyncMock, return_value=_OBO_RESULT),
+        patch(
+            "common.providers.entra.obo_exchange", new_callable=AsyncMock, return_value=_OBO_RESULT
+        ),
         patch.object(
             type(provider), "fetch_groups_via_graph", new_callable=AsyncMock, return_value=recovered
         ),
@@ -347,11 +353,17 @@ def test_validate_denies_oversized_recovered_group_set(bearer_client):
     provider.validate_token = MagicMock(return_value=_verified_result(_delegated(hasgroups=True)))
     oversized = ["nested-parent", "x" * (GRAPH_GROUP_MAX_BYTES + 1)]
     with (
-        patch("providers.entra.obo_exchange", new_callable=AsyncMock, return_value=_OBO_RESULT),
+        patch(
+            "common.providers.entra.obo_exchange", new_callable=AsyncMock, return_value=_OBO_RESULT
+        ),
         patch.object(
             type(provider), "fetch_groups_via_graph", new_callable=AsyncMock, return_value=oversized
         ),
-        patch("group_filter.filter_session_groups", new_callable=AsyncMock, return_value=oversized),
+        patch(
+            "auth_server.group_filter.filter_session_groups",
+            new_callable=AsyncMock,
+            return_value=oversized,
+        ),
     ):
         response = _validate(client)
 
@@ -364,13 +376,15 @@ def test_empty_graph_membership_never_uses_m2m_enrichment(bearer_client):
     client, provider, repo = bearer_client
     provider.validate_token = MagicMock(return_value=_verified_result(_delegated(hasgroups=True)))
     with (
-        patch("providers.entra.obo_exchange", new_callable=AsyncMock, return_value=_OBO_RESULT),
+        patch(
+            "common.providers.entra.obo_exchange", new_callable=AsyncMock, return_value=_OBO_RESULT
+        ),
         patch.object(
             type(provider), "fetch_groups_via_graph", new_callable=AsyncMock, return_value=[]
         ) as graph,
-        patch("mongodb_groups_enrichment.should_enrich_groups", return_value=True),
+        patch("auth_server.mongodb_groups_enrichment.should_enrich_groups", return_value=True),
         patch(
-            "mongodb_groups_enrichment.enrich_groups_from_mongodb",
+            "auth_server.mongodb_groups_enrichment.enrich_groups_from_mongodb",
             new_callable=AsyncMock,
             return_value=["m2m-role"],
         ) as m2m,
@@ -393,14 +407,17 @@ def test_graph_memberships_override_configured_stale_user_fallback(bearer_client
     with (
         patch.object(server, "IDP_USER_GROUP_FALLBACK_ENABLED_PROVIDERS", ["entra"]),
         patch(
-            "mongodb_groups_enrichment.should_enrich_user_groups", wraps=should_enrich_user_groups
+            "auth_server.mongodb_groups_enrichment.should_enrich_user_groups",
+            wraps=should_enrich_user_groups,
         ),
         patch(
-            "mongodb_groups_enrichment.enrich_user_groups_from_mongodb",
+            "auth_server.mongodb_groups_enrichment.enrich_user_groups_from_mongodb",
             new_callable=AsyncMock,
             return_value=["m2m-role"],
         ) as local_fallback,
-        patch("providers.entra.obo_exchange", new_callable=AsyncMock, return_value=_OBO_RESULT),
+        patch(
+            "common.providers.entra.obo_exchange", new_callable=AsyncMock, return_value=_OBO_RESULT
+        ),
         patch.object(
             type(provider),
             "fetch_groups_via_graph",
@@ -424,7 +441,6 @@ def test_graph_memberships_override_configured_stale_user_fallback(bearer_client
 
 def test_disabled_graph_recovery_preserves_configured_user_fallback(bearer_client, monkeypatch):
     from auth_server import server
-    from auth_server.mongodb_groups_enrichment import should_enrich_user_groups
 
     monkeypatch.setenv("ENTRA_GROUP_RECOVERY_ENABLED", "false")
     client, provider, _repo = bearer_client
@@ -432,14 +448,15 @@ def test_disabled_graph_recovery_preserves_configured_user_fallback(bearer_clien
     with (
         patch.object(server, "IDP_USER_GROUP_FALLBACK_ENABLED_PROVIDERS", ["entra"]),
         patch(
-            "mongodb_groups_enrichment.should_enrich_user_groups", wraps=should_enrich_user_groups
+            "auth_server.mongodb_groups_enrichment.should_enrich_user_groups",
+            return_value=True,
         ),
         patch(
-            "mongodb_groups_enrichment.enrich_user_groups_from_mongodb",
+            "auth_server.mongodb_groups_enrichment.enrich_user_groups_from_mongodb",
             new_callable=AsyncMock,
             return_value=["m2m-role"],
         ) as local_fallback,
-        patch("providers.entra.obo_exchange", new_callable=AsyncMock) as obo,
+        patch("common.providers.entra.obo_exchange", new_callable=AsyncMock) as obo,
     ):
         response = _validate(client)
 
@@ -459,7 +476,9 @@ def test_validate_denies_recovered_groups_when_scope_mappings_unavailable(bearer
     else:
         repo.get_all_mapped_group_names.side_effect = RuntimeError("database unavailable")
     with (
-        patch("providers.entra.obo_exchange", new_callable=AsyncMock, return_value=_OBO_RESULT),
+        patch(
+            "common.providers.entra.obo_exchange", new_callable=AsyncMock, return_value=_OBO_RESULT
+        ),
         patch.object(
             type(provider),
             "fetch_groups_via_graph",
@@ -488,7 +507,7 @@ def test_disabled_recovery_never_uses_stale_group_claims(
     client, provider, _repo = bearer_client
     provider.validate_token = MagicMock(return_value=_verified_result(claims))
     with (
-        patch("providers.entra.obo_exchange", new_callable=AsyncMock) as obo,
+        patch("common.providers.entra.obo_exchange", new_callable=AsyncMock) as obo,
         patch.object(type(provider), "fetch_groups_via_graph", new_callable=AsyncMock) as graph,
     ):
         response = _validate(client)
@@ -514,7 +533,7 @@ def test_validate_does_not_look_up_inline_or_machine_roles(bearer_client, claims
     client, provider, _repo = bearer_client
     provider.validate_token = MagicMock(return_value=_verified_result(claims, method=method))
     with (
-        patch("providers.entra.obo_exchange", new_callable=AsyncMock) as obo,
+        patch("common.providers.entra.obo_exchange", new_callable=AsyncMock) as obo,
         patch.object(type(provider), "fetch_groups_via_graph", new_callable=AsyncMock) as graph,
     ):
         response = _validate(client)
@@ -625,7 +644,7 @@ def test_validate_self_signed_token_never_enters_graph_path(bearer_client):
     )
     provider.validate_token = MagicMock()
     with (
-        patch("providers.entra.obo_exchange", new_callable=AsyncMock) as obo,
+        patch("common.providers.entra.obo_exchange", new_callable=AsyncMock) as obo,
         patch.object(type(provider), "fetch_groups_via_graph", new_callable=AsyncMock) as graph,
     ):
         response = _validate(client, token)
@@ -639,15 +658,15 @@ def test_validate_self_signed_token_never_enters_graph_path(bearer_client):
 
 
 def test_consent_failure_retries_only_after_short_cache_or_new_token(bearer_client, monkeypatch):
-    from egress_obo import OboConsentRequired
-
     client, provider, _repo = bearer_client
     provider.validate_token = MagicMock(return_value=_verified_result(_delegated(hasgroups=True)))
     clock = [1000.0]
-    exchange = AsyncMock(side_effect=OboConsentRequired("consent missing"))
+    exchange = AsyncMock(
+        side_effect=GraphGroupLookupError("token exchange failed", reason="consent")
+    )
     with (
-        patch("providers.entra.time.monotonic", side_effect=lambda: clock[0]),
-        patch("providers.entra.obo_exchange", exchange),
+        patch("common.providers.entra.time.monotonic", side_effect=lambda: clock[0]),
+        patch("common.providers.entra.obo_exchange", exchange),
     ):
         first = _validate(client, "token-one")
         second = _validate(client, "token-one")
@@ -673,20 +692,21 @@ def test_consent_failure_retries_only_after_short_cache_or_new_token(bearer_clie
     ids=["missing", "overage-with-stale-groups"],
 )
 def test_validate_denies_failed_recovery_and_retries_next_request(bearer_client, failure, claims):
-    from egress_obo import OboExchangeError
-
     client, provider, _repo = bearer_client
     provider.validate_token = MagicMock(side_effect=lambda *_a, **_kw: _verified_result(claims))
     obo = AsyncMock(return_value=_OBO_RESULT)
     graph = AsyncMock(return_value=["nested-parent"])
     if failure == "obo":
-        obo.side_effect = [OboExchangeError("IdP unavailable"), _OBO_RESULT]
+        obo.side_effect = [
+            GraphGroupLookupError("token exchange failed", reason="token_exchange"),
+            _OBO_RESULT,
+        ]
     else:
         from common.providers.entra import GraphGroupLookupError as RuntimeGraphGroupLookupError
 
         graph.side_effect = [RuntimeGraphGroupLookupError("Graph unavailable"), ["nested-parent"]]
     with (
-        patch("providers.entra.obo_exchange", obo),
+        patch("common.providers.entra.obo_exchange", obo),
         patch.object(type(provider), "fetch_groups_via_graph", graph),
     ):
         denied = _validate(client)
@@ -708,7 +728,7 @@ def test_malformed_obo_response_returns_unavailable_without_grants(bearer_client
     client, provider, _repo = bearer_client
     provider.validate_token = MagicMock(return_value=_verified_result(_delegated(hasgroups=True)))
     with (
-        patch("providers.entra.obo_exchange", new_callable=AsyncMock, side_effect=malformed),
+        patch("common.providers.entra.obo_exchange", new_callable=AsyncMock, side_effect=malformed),
         patch.object(type(provider), "fetch_groups_via_graph", new_callable=AsyncMock) as graph,
     ):
         response = _validate(client)
@@ -723,7 +743,7 @@ def test_invalid_bearer_group_claim_returns_401_without_graph(bearer_client):
     provider.validate_token = MagicMock(
         return_value=_verified_result(_delegated(groups={"admin": True}))
     )
-    with patch("providers.entra.obo_exchange", new_callable=AsyncMock) as exchange:
+    with patch("common.providers.entra.obo_exchange", new_callable=AsyncMock) as exchange:
         response = _validate(client)
 
     assert response.status_code == 401
@@ -825,8 +845,6 @@ async def test_concurrent_same_token_misses_share_one_obo_and_graph_lookup(entra
 
 @pytest.mark.asyncio
 async def test_concurrent_distinct_tokens_do_not_share_obo_failure(entra_provider):
-    from egress_obo import OboConsentRequired
-
     started = asyncio.Event()
     release = asyncio.Event()
     result = _verified_result(_delegated(hasgroups=True))
@@ -835,7 +853,7 @@ async def test_concurrent_distinct_tokens_do_not_share_obo_failure(entra_provide
         started.set()
         await release.wait()
         if subject_token == "old-token":
-            raise OboConsentRequired("consent required")
+            raise GraphGroupLookupError("token exchange failed", reason="consent")
         return _OBO_RESULT
 
     with (
@@ -938,13 +956,11 @@ async def test_cached_graph_memberships_keep_each_token_app_roles(entra_provider
 
 @pytest.mark.asyncio
 async def test_denied_token_cannot_borrow_other_tokens_cached_memberships(entra_provider):
-    from egress_obo import OboConsentRequired
-
     result = _verified_result(_delegated(hasgroups=True))
 
     async def exchange(*_args, subject_token, **_kwargs):
         if subject_token == "denied-token":
-            raise OboConsentRequired("consent required")
+            raise GraphGroupLookupError("token exchange failed", reason="consent")
         return _OBO_RESULT
 
     with (
@@ -1105,11 +1121,12 @@ async def test_membership_cache_isolated_by_verified_tenant_and_object(entra_pro
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["obo", "graph"])
 async def test_transient_failed_recovery_is_not_cached(entra_provider, failure):
-    from egress_obo import OboExchangeError
-
     obo = AsyncMock(return_value=_OBO_RESULT)
     if failure == "obo":
-        obo.side_effect = [OboExchangeError("IdP unavailable"), _OBO_RESULT]
+        obo.side_effect = [
+            GraphGroupLookupError("token exchange failed", reason="token_exchange"),
+            _OBO_RESULT,
+        ]
     graph_client = AsyncMock()
     graph_client.get.side_effect = (
         [
@@ -1152,6 +1169,10 @@ async def test_graph_lookup_sends_token_from_real_obo_exchange(entra_provider, m
     hid #2009: the mocks kept returning a bare string after the real function
     began returning (access_token, expires_in), and the tuple reached Graph.
     """
+    from auth_server.server import _entra_obo_exchange
+    from common.providers.entra import configure_obo_exchange
+
+    configure_obo_exchange(_entra_obo_exchange)
     idp_client = MagicMock()
     idp_client.post = AsyncMock(
         return_value=httpx.Response(

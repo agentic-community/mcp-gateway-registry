@@ -28,7 +28,7 @@ from hypothesis import strategies as st
 from itsdangerous import TimestampSigner, URLSafeTimedSerializer
 from starlette.requests import Request
 
-import registry.auth.session_store as session_store
+import common.session.store as session_store
 from common.config import settings as registry_settings
 from registry.auth.csrf import (
     generate_csrf_token,

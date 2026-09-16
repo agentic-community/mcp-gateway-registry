@@ -33,10 +33,9 @@ def _verified_result(provider, *, groups, scopes):
 
 @pytest.fixture
 def authorization(auth_env_vars, mock_scope_repository_with_data, mock_scopes_config, monkeypatch):
-    import mongodb_groups_enrichment
     import rate_limiting_config
 
-    from auth_server import group_filter, server
+    from auth_server import group_filter, mongodb_groups_enrichment, server
     from registry.api.registry_management_routes import router
 
     mock_scopes_config.clear()

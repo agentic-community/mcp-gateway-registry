@@ -279,7 +279,7 @@ class TestLogoutClearsTheCookieTheLoginSet:
         with (
             patch.object(routes, "httpx") as mock_httpx,
             patch("registry.auth.dependencies.resolve_session_from_cookie", new=resolve),
-            patch("registry.auth.session_store.delete_session", new=AsyncMock(return_value=True)),
+            patch("common.session.store.delete_session", new=AsyncMock(return_value=True)),
         ):
             mock_httpx.AsyncClient = factory
             return await logout_handler(_make_request(), session="cookie-value")

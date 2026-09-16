@@ -128,36 +128,20 @@ class AuthProvider(ABC):
         """Return the token endpoint."""
         return self._token_url
 
-    @token_url.setter
-    def token_url(self, value: str) -> None:
-        self._token_url = value
-
     @property
     def userinfo_url(self) -> str:
         """Return the userinfo endpoint."""
         return self._userinfo_url
-
-    @userinfo_url.setter
-    def userinfo_url(self, value: str) -> None:
-        self._userinfo_url = value
 
     @property
     def auth_url(self) -> str:
         """Return the authorization endpoint."""
         return self._auth_url
 
-    @auth_url.setter
-    def auth_url(self, value: str) -> None:
-        self._auth_url = value
-
     @property
     def logout_url(self) -> str:
         """Return the end-session endpoint."""
         return self._logout_url
-
-    @logout_url.setter
-    def logout_url(self, value: str) -> None:
-        self._logout_url = value
 
     @property
     def jwks_url(self) -> str:
@@ -450,7 +434,7 @@ class AuthProvider(ABC):
                 "expires_at": claims.get("exp"),
                 "scopes": scopes,
                 "groups": groups,
-                "token_type": "user_generated",
+                "token_type": "user_generated",  # nosec B105 - token type label
             }
         except jwt.ExpiredSignatureError as exc:
             logger.warning("Self-signed token validation failed: Token has expired")
@@ -909,6 +893,21 @@ class AuthProvider(ABC):
         }
         logger.debug(f"Generated logout URL for endpoint: {self.logout_url}")
         return f"{self.logout_url}?{urlencode(params)}"
+
+    def extract_user_from_tokens(
+        self,
+        token_data: dict[str, Any],
+        expected_nonce: str | None = None,
+    ) -> dict[str, Any]:
+        """Map a provider token response to the login-session identity."""
+        raise NotImplementedError(
+            f"{self.__class__.__name__} does not extract login identity from tokens"
+        )
+
+    @abstractmethod
+    def get_provider_info(self) -> dict[str, Any]:
+        """Return non-secret provider metadata used by auth-server routes."""
+        pass
 
     @abstractmethod
     def get_m2m_token(

@@ -227,14 +227,14 @@ class TestMintResourceBoundToken:
             "expires_in_hours": 1,
         }
         with (
-            patch("session_store.resolve_session", AsyncMock(return_value=session)),
+            patch("common.session.store.resolve_session", AsyncMock(return_value=session)),
             patch.object(server_module, "IDP_USER_GROUP_FALLBACK_ENABLED_PROVIDERS", ["entra"]),
             patch(
-                "mongodb_groups_enrichment.should_enrich_user_groups",
+                "auth_server.mongodb_groups_enrichment.should_enrich_user_groups",
                 wraps=should_enrich_user_groups,
             ),
             patch(
-                "mongodb_groups_enrichment.enrich_user_groups_from_mongodb",
+                "auth_server.mongodb_groups_enrichment.enrich_user_groups_from_mongodb",
                 AsyncMock(return_value=["stale-admin"]),
             ) as fallback,
             patch(

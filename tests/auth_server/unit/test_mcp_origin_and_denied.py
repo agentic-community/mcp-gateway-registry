@@ -63,7 +63,7 @@ def _cookie_validate(
             "auth_server.server.signer",
             URLSafeTimedSerializer(auth_env_vars["SECRET_KEY"]),
         ),
-        patch("session_store.resolve_session", _fake_resolve),
+        patch("common.session.store.resolve_session", _fake_resolve),
         patch("auth_server.server._gateway_trusted_origins", return_value=TRUSTED),
         patch("auth_server.server.get_auth_provider"),
     ):

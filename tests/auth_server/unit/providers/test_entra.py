@@ -245,9 +245,7 @@ class TestFetchGroupsViaGraph:
         monkeypatch.setenv("ENTRA_LOGIN_BASE_URL", f"https://{login_host}")
         monkeypatch.delenv("ENTRA_GRAPH_BASE_URL", raising=False)
         client = _mock_client({"value": []})
-        with patch(
-            "common.providers.entra.guarded_async_client", return_value=client
-        ) as factory:
+        with patch("common.providers.entra.guarded_async_client", return_value=client) as factory:
             assert await EntraIdProvider.fetch_groups_via_graph("token") == []
         assert client.get.await_args.args[0] == (
             f"https://{expected_graph_host}/v1.0/me/transitiveMemberOf"
@@ -440,9 +438,7 @@ class TestFetchGroupsViaGraph:
             ),
         )
         client.__aenter__.return_value = client
-        with patch(
-            "common.providers.entra.guarded_async_client", return_value=client
-        ) as factory:
+        with patch("common.providers.entra.guarded_async_client", return_value=client) as factory:
             with pytest.raises(GraphGroupLookupError):
                 await EntraIdProvider.fetch_groups_via_graph("token")
         assert factory.call_args.kwargs["follow_redirects"] is False
@@ -811,7 +807,7 @@ class TestGuardedUserInfo:
     )
     def test_invalid_userinfo_destination_never_receives_bearer(self, monkeypatch, url, caplog):
         provider = _entra(monkeypatch)
-        provider.userinfo_url = url
+        provider._userinfo_url = url
         with (
             patch("common.url_guard.socket.getaddrinfo") as dns,
             patch("httpx.HTTPTransport.handle_request", autospec=True) as delegate,
@@ -1548,7 +1544,7 @@ class TestCredentialedTokenTransport:
 
     def test_private_m2m_destination_never_receives_client_secret(self, monkeypatch):
         provider = _entra(monkeypatch)
-        provider.token_url = "https://169.254.169.254/token"
+        provider._token_url = "https://169.254.169.254/token"
         with patch("httpx.HTTPTransport.handle_request", autospec=True) as send:
             with pytest.raises(ValueError, match="M2M token generation failed"):
                 provider.get_m2m_token()

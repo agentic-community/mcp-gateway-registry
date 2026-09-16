@@ -76,8 +76,6 @@ from jwt.algorithms import RSAAlgorithm
 
 os.environ.setdefault("SECRET_KEY", "Zq8v3Lp0Wm7Xr2Tn5Yb9Kc4Hd6Jf1Ga8Qe3Us0Vt")
 
-import session_store  # noqa: E402
-
 import auth_server.server as server_module  # noqa: E402
 import registry.auth.dependencies as registry_dependencies  # noqa: E402
 from common.egress_auth.fallback_key import username_fallback_key  # noqa: E402
@@ -87,6 +85,7 @@ from common.providers.entra import EntraIdProvider  # noqa: E402
 from common.providers.keycloak import KeycloakProvider  # noqa: E402
 from common.providers.okta import OktaProvider  # noqa: E402
 from common.providers.pingfederate import PingFederateProvider  # noqa: E402
+from common.session import store as session_store  # noqa: E402
 from registry.auth.dependencies import _context_from_internal_token  # noqa: E402
 from registry.auth.proxied_token import verify_mcp_proxy_token  # noqa: E402
 from registry.egress_auth.service import (  # noqa: E402
@@ -754,7 +753,10 @@ def _login_patches(
             side_effect=lambda name=None: providers_by_name[name],
         ),
         patch.object(validator_cls, "_get_jwks", return_value=_JWKS),
-        patch("group_filter.filter_session_groups", AsyncMock(side_effect=lambda g, **_: g)),
+        patch(
+            "auth_server.group_filter.filter_session_groups",
+            AsyncMock(side_effect=lambda g, **_: g),
+        ),
     ]
     if login_path == "cognito-boto3":
         patches.append(
@@ -1013,7 +1015,7 @@ def _registry_context(
         The registry user context.
     """
     with (
-        patch("registry.auth.session_store._get_collection", AsyncMock(return_value=store)),
+        patch("common.session.store._get_collection", AsyncMock(return_value=store)),
         patch(
             "registry.auth.dependencies.map_cognito_groups_to_scopes",
             AsyncMock(return_value=[]),
@@ -1872,7 +1874,7 @@ def _registry_cookie_context(
     """
     with (
         patch.object(registry_dependencies, "signer", server_module.signer),
-        patch("registry.auth.session_store._get_collection", AsyncMock(return_value=store)),
+        patch("common.session.store._get_collection", AsyncMock(return_value=store)),
         patch(
             "registry.auth.dependencies.map_cognito_groups_to_scopes",
             AsyncMock(return_value=[]),

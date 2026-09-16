@@ -831,7 +831,7 @@ def test_dcr_groups_authorize_gateway_and_refresh_removes_revoked_grants(keycloa
         )
         monkeypatch.setattr(server, "_audit_legacy_scopes_on_startup", AsyncMock())
         monkeypatch.setattr(server, "_build_static_token_map", AsyncMock())
-        import mongodb_groups_enrichment
+        from auth_server import mongodb_groups_enrichment
 
         monkeypatch.setattr(mongodb_groups_enrichment, "should_enrich_groups", lambda result: False)
         monkeypatch.setattr(

@@ -29,6 +29,24 @@ logger = logging.getLogger(__name__)
 _meter = get_meter("mcp-gateway-registry")
 
 
+# Guarded egress routing; bounded attributes: profile, route and outcome.
+egress_forward_proxy_requests_total = _meter.create_counter(
+    name="mcpgw_egress_forward_proxy_requests_total",
+    description="Guarded egress requests by routing decision (forward proxy vs direct)",
+    unit="1",
+)
+
+# Audit records that were dropped or lost identity fidelity.
+audit_integrity_degraded_total = _meter.create_counter(
+    name="mcpgw_registry_audit_integrity_degraded_total",
+    description=(
+        "Audit-integrity degradations, labeled by reason (record_dropped | "
+        "identity_hop_claim_missing | claim_dropped)."
+    ),
+    unit="1",
+)
+
+
 # =============================================================================
 # Rate limiting (issue #295)
 #

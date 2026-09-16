@@ -665,9 +665,7 @@ class TestSsrfGuard:
             )
             return client
 
-        monkeypatch.setattr(
-            "common.url_guard.shared_guarded_async_client", _blocking_shared
-        )
+        monkeypatch.setattr("common.url_guard.shared_guarded_async_client", _blocking_shared)
 
         with pytest.raises(OboExchangeError, match="security policy"):
             await obo_exchange(_FakeEntraProvider(), subject_token="j", target_audience="api://srv")

@@ -38,6 +38,12 @@ from common.observability._compat import (
     _CounterAdapter,
     _HistogramAdapter,
 )
+from common.observability.meters import (
+    audit_integrity_degraded_total as audit_integrity_degraded_total,
+)
+from common.observability.meters import (
+    egress_forward_proxy_requests_total as egress_forward_proxy_requests_total,
+)
 from common.observability.otel import get_meter
 
 logger = logging.getLogger(__name__)
@@ -109,25 +115,6 @@ tool_fetch_duration_ms = _meter.create_histogram(
 health_check_total = _meter.create_counter(
     name="health_check_total",
     description="Health check probe count",
-    unit="1",
-)
-
-
-# =============================================================================
-# Forward-proxy egress routing (issue #1832)
-#
-# Bounded labels only: profile (the small fixed set of _Profile names in
-# common/url_guard.py), route (proxied/direct), outcome (ok/denied/
-# proxy_error). Never the target host, which is unbounded.
-#
-# route="direct" dominating on a deployment that has EGRESS_FORWARD_PROXY_ENABLED
-# on is the signal that NO_PROXY is too broad, or that targets are resolving to
-# internal addresses and keeping their pin.
-# =============================================================================
-
-egress_forward_proxy_requests_total = _meter.create_counter(
-    name="mcpgw_egress_forward_proxy_requests_total",
-    description="Guarded egress requests by routing decision (forward proxy vs direct)",
     unit="1",
 )
 
@@ -542,15 +529,7 @@ internal_token_replay_check_total = _CounterAdapter(_internal_token_replay_check
 #                                non-Entra request would emit a constant stream
 #                                and the rate alert would be useless
 #                                (auth server only).
-audit_integrity_degraded_total = _meter.create_counter(
-    name="mcpgw_registry_audit_integrity_degraded_total",
-    description=(
-        "Audit-integrity degradations, labeled by reason (record_dropped | "
-        "identity_hop_claim_missing | claim_dropped). Rate-alertable counterpart "
-        "to the CRITICAL/WARNING log lines."
-    ),
-    unit="1",
-)
+
 
 # =============================================================================
 # Self-observability of the migration itself
