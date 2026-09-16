@@ -1398,6 +1398,81 @@ def _expire_other_session_cookie_variant(
         response.delete_cookie(**expiry)
 
 
+def _static_identity_response(
+    request: "Request",
+    *,
+    username: str,
+    client_id: str,
+    scopes: list[str],
+    groups: list[str],
+    auth_method: str,
+) -> JSONResponse:
+    """Build the /validate 200 for a static-credential caller.
+
+    Both shared-secret paths (federation-static, network-trusted) synthesize an
+    identity rather than validating an IdP token, and both must hand nginx the same
+    response shape as the main path: the identity body, the X-* headers
+    auth_request_set captures, and the two hop tokens their callers need.
+
+    They mint the MCP and registry-API hop tokens but NEVER a generic-proxy token:
+    the generic hop's CSRF gate lives on the main path, downstream of here, so a
+    generic credential minted from here would skip it.
+
+    Args:
+        request: The subrequest, read for nginx's resolved-upstream markers.
+        username: Synthesized principal name.
+        client_id: Synthesized client id.
+        scopes: Scopes this credential grants.
+        groups: Groups to assert (empty for federation peers).
+        auth_method: The static method name, stamped into body, header and tokens.
+
+    Returns:
+        The 200 response, with headers and hop tokens attached.
+    """
+    response = JSONResponse(
+        content={
+            "valid": True,
+            "username": username,
+            "client_id": client_id,
+            "scopes": scopes,
+            "method": auth_method,
+            "groups": groups,
+            "server_name": None,
+            "tool_name": None,
+        },
+        status_code=200,
+    )
+    response.headers["X-User"] = username
+    response.headers["X-Username"] = username
+    response.headers["X-Client-Id"] = client_id
+    response.headers["X-Scopes"] = " ".join(scopes)
+    response.headers["X-Auth-Method"] = auth_method
+    response.headers["X-Server-Name"] = ""
+    response.headers["X-Tool-Name"] = ""
+
+    _attach_mcp_proxy_token(
+        request,
+        response,
+        subject=username,
+        scopes=scopes,
+        server_name="",
+        auth_method=auth_method,
+    )
+    # Static callers have no session row: the registry reads the asserted groups
+    # (federation peers assert none, and _derive_user_context short-circuits
+    # federation-static to a no-access context). Minting keeps /api/* reachable.
+    _attach_registry_ui_token(
+        request,
+        response,
+        subject=username,
+        session_id="",
+        groups=groups,
+        auth_method=auth_method,
+        client_id=client_id,
+    )
+    return _enforce_validate_header_budget(response, username)
+
+
 def _generic_write_csrf_refused(
     is_generic_request: bool,
     http_verb: str,
@@ -4902,52 +4977,14 @@ async def _validate_request(request: Request):
                 # privileged operation and must be driven by a real admin
                 # credential, not this static token, so "federation/peers" is
                 # deliberately NOT granted here.
-                federation_scopes = [
-                    "federation/read",
-                ]
-                response_data: dict[str, Any] = {
-                    "valid": True,
-                    "username": "federation-peer",
-                    "client_id": "federation-static",
-                    "scopes": federation_scopes,
-                    "method": "federation-static",
-                    "groups": [],
-                    "server_name": None,
-                    "tool_name": None,
-                }
-
-                response = JSONResponse(content=response_data, status_code=200)
-                response.headers["X-User"] = "federation-peer"
-                response.headers["X-Username"] = "federation-peer"
-                response.headers["X-Client-Id"] = "federation-static"
-                response.headers["X-Scopes"] = " ".join(federation_scopes)
-                response.headers["X-Auth-Method"] = "federation-static"
-                response.headers["X-Server-Name"] = ""
-                response.headers["X-Tool-Name"] = ""
-
-                _attach_mcp_proxy_token(
+                return _static_identity_response(
                     request,
-                    response,
-                    subject="federation-peer",
-                    scopes=federation_scopes,
-                    server_name="",
-                    auth_method="federation-static",
-                )
-                # Federation peers have no session row; the registry resolves
-                # nothing server-side (no groups), and _derive_user_context
-                # short-circuits auth_method == "federation-static" to a
-                # no-access context. Minting here keeps /api/federation reachable.
-                _attach_registry_ui_token(
-                    request,
-                    response,
-                    subject="federation-peer",
-                    session_id="",
+                    username="federation-peer",
+                    client_id="federation-static",
+                    scopes=["federation/read"],
                     groups=[],
                     auth_method="federation-static",
-                    client_id="federation-static",
                 )
-
-                return _enforce_validate_header_budget(response, "federation-peer")
 
             # If federation token didn't match, DON'T return 403 here.
             # Fall through to the admin static token check below (if enabled).
@@ -4976,48 +5013,14 @@ async def _validate_request(request: Request):
                         original_url,
                     )
 
-                    response_data = {
-                        "valid": True,
-                        "username": identity["username"],
-                        "client_id": identity["client_id"],
-                        "scopes": identity["scopes"],
-                        "method": "network-trusted",
-                        "groups": identity["groups"],
-                        "server_name": None,
-                        "tool_name": None,
-                    }
-
-                    response = JSONResponse(content=response_data, status_code=200)
-                    response.headers["X-User"] = identity["username"]
-                    response.headers["X-Username"] = identity["username"]
-                    response.headers["X-Client-Id"] = identity["client_id"]
-                    response.headers["X-Scopes"] = " ".join(identity["scopes"])
-                    response.headers["X-Auth-Method"] = "network-trusted"
-                    response.headers["X-Server-Name"] = ""
-                    response.headers["X-Tool-Name"] = ""
-
-                    _attach_mcp_proxy_token(
+                    return _static_identity_response(
                         request,
-                        response,
-                        subject=identity["username"],
+                        username=identity["username"],
+                        client_id=identity["client_id"],
                         scopes=identity["scopes"],
-                        server_name="",
-                        auth_method="network-trusted",
-                    )
-                    # Network-trusted static-token callers have no session row;
-                    # the registry uses the claim's groups directly. Minting here
-                    # keeps REGISTRY_API_KEYS access to /api/* working.
-                    _attach_registry_ui_token(
-                        request,
-                        response,
-                        subject=identity["username"],
-                        session_id="",
                         groups=identity["groups"],
                         auth_method="network-trusted",
-                        client_id=identity["client_id"],
                     )
-
-                    return _enforce_validate_header_budget(response, identity["username"])
 
                 # Bearer present but does not match any static token. Fall
                 # through to JWT validation below (Okta RS256 / self-signed
