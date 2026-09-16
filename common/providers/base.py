@@ -7,9 +7,18 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, ClassVar
+from urllib.parse import urlencode
 
+import httpx
 import jwt
 import requests
+
+from common.exceptions import UrlValidationError
+from common.url_guard import (
+    CREDENTIALED_OAUTH_PROFILE,
+    guarded_client,
+    validate_url,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -87,20 +96,68 @@ def normalize_groups_claim(value: Any, *, source: str) -> list[str]:
 
 
 class AuthProvider(ABC):
-    """Abstract base class for authentication providers.
+    """Shared OIDC behavior and process-wide provider metadata caches.
 
-    The JWKS cache lives on the class, keyed by ``jwks_url``, not on the
-    instance. ``get_auth_provider()`` builds a new provider per request, so a
-    per-instance cache was always empty and every token validation refetched
-    the JWKS (issue #2012). Subclasses keep reading and writing
-    ``self._jwks_cache`` / ``self._jwks_cache_time``; the properties below route
-    those to the shared entry for the provider's ``jwks_url``.
+    JWKS and discovery entries are keyed by endpoint rather than provider
+    instance because the factory creates a new adapter for each request.
+    Providers publish their endpoints through properties so discovery-backed
+    adapters can resolve the current endpoint on every call.
     """
 
     _shared_jwks: ClassVar[dict[str, _SharedJwksEntry]] = {}
     _shared_jwks_lock: ClassVar[threading.Lock] = threading.Lock()
     _shared_discovery: ClassVar[dict[str, dict[str, Any]]] = {}
     _shared_discovery_lock: ClassVar[threading.Lock] = threading.Lock()
+
+    _token_url: str
+    _userinfo_url: str
+    _auth_url: str
+    _logout_url: str
+    _jwks_url: str
+    client_id: str
+    client_secret: str
+
+    _OIDC_HTTP_TIMEOUT_SECONDS: int = 10
+    _TOKEN_REQUEST_HEADERS: ClassVar[dict[str, str]] = {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "application/json",
+    }
+
+    @property
+    def token_url(self) -> str:
+        """Return the token endpoint."""
+        return self._token_url
+
+    @token_url.setter
+    def token_url(self, value: str) -> None:
+        self._token_url = value
+
+    @property
+    def userinfo_url(self) -> str:
+        """Return the userinfo endpoint."""
+        return self._userinfo_url
+
+    @userinfo_url.setter
+    def userinfo_url(self, value: str) -> None:
+        self._userinfo_url = value
+
+    @property
+    def auth_url(self) -> str:
+        """Return the authorization endpoint."""
+        return self._auth_url
+
+    @auth_url.setter
+    def auth_url(self, value: str) -> None:
+        self._auth_url = value
+
+    @property
+    def logout_url(self) -> str:
+        """Return the end-session endpoint."""
+        return self._logout_url
+
+    @logout_url.setter
+    def logout_url(self, value: str) -> None:
+        self._logout_url = value
 
     @property
     def jwks_url(self) -> str:
@@ -631,86 +688,227 @@ class AuthProvider(ABC):
         """
         pass
 
-    @abstractmethod
+    # ----------------------------------------------------------- OIDC flows --
+    # The authorization-code exchange, refresh grant, userinfo fetch, and the
+    # two URL builders are the same OAuth2/OIDC dance at every IdP we support,
+    # so they live here once. A provider supplies its four endpoint URLs and,
+    # where its IdP genuinely deviates, overrides one knob:
+    #
+    #   _default_login_scope   -- Okta/PingFederate must request ``groups``,
+    #                             because their group claim drives authorization.
+    #   _logout_redirect_param -- the query parameter the IdP actually honors:
+    #                             ``post_logout_redirect_uri`` (OIDC RP-initiated
+    #                             logout), ``logout_uri`` (Cognito), ``returnTo``
+    #                             (Auth0). Using the wrong name does not error --
+    #                             the user simply never comes back to the app.
+    #   _extra_auth_params()   -- Auth0 needs ``audience`` or it mints an opaque
+    #                             token the gateway cannot validate.
+
+    #: Default scope requested at the authorization endpoint. MUST include
+    #: ``openid`` or the IdP returns no id_token and login cannot establish an
+    #: identity.
+    _default_login_scope: str = "openid email profile"
+
+    #: Query parameter carrying the post-logout return URL.
+    _logout_redirect_param: str = "post_logout_redirect_uri"
+
+    #: Claim used only to name the principal in a debug log line.
+    _userinfo_log_claim: str = "sub"
+
+    def _extra_auth_params(self) -> dict[str, str]:
+        """Provider-specific extras for the authorization URL."""
+        return {}
+
+    def _post_to_token_endpoint(self, data: dict[str, str], operation: str) -> dict[str, Any]:
+        """POST a grant to the IdP's token endpoint and return the token response.
+
+        Credentials travel in the form body, never the query string, so they stay
+        out of proxy logs and browser history. Any transport or non-2xx response
+        raises: a caller must never mistake a failed grant for a successful one.
+
+        Args:
+            data: Form fields for the grant (already includes client credentials).
+            operation: Human-readable operation name for the error message.
+
+        Returns:
+            The IdP's token response.
+
+        Raises:
+            ValueError: On any transport error or non-2xx response.
+        """
+        try:
+            logger.debug("%s: posting to token endpoint", operation)
+            validate_url(
+                self.token_url,
+                profile=CREDENTIALED_OAUTH_PROFILE,
+                resolve=False,
+            )
+            with guarded_client(
+                profile=CREDENTIALED_OAUTH_PROFILE,
+                timeout=self._OIDC_HTTP_TIMEOUT_SECONDS,
+                follow_redirects=False,
+            ) as client:
+                response = client.post(
+                    self.token_url,
+                    data=data,
+                    headers=self._TOKEN_REQUEST_HEADERS,
+                )
+                response.raise_for_status()
+                token_data = response.json()
+            if not isinstance(token_data, dict):
+                raise ValueError("token endpoint returned a non-object response")
+            logger.debug("%s: successful", operation)
+            return token_data
+        except (
+            httpx.HTTPError,
+            requests.RequestException,
+            UrlValidationError,
+            ValueError,
+            TypeError,
+        ) as exc:
+            logger.warning("%s failed; type=%s", operation, type(exc).__name__)
+            raise ValueError(f"{operation} failed") from exc
+
+    def _client_credentials_fields(self) -> dict[str, str]:
+        """Client authentication fields sent with every grant.
+
+        These IdPs are configured as confidential clients, so a grant without the
+        secret is rejected with 401.
+        """
+        return {"client_id": self.client_id, "client_secret": self.client_secret}
+
     def exchange_code_for_token(self, code: str, redirect_uri: str) -> dict[str, Any]:
-        """Exchange authorization code for access token.
+        """Exchange an authorization code for tokens.
 
         Args:
-            code: Authorization code from OAuth2 flow
-            redirect_uri: Redirect URI used in the authorization request
+            code: Authorization code from the IdP callback.
+            redirect_uri: The redirect URI used in the authorization request. The
+                IdP re-checks it, so it must match byte for byte.
 
         Returns:
-            Dictionary containing token response:
-                - access_token: The access token
-                - id_token: The ID token (if available)
-                - refresh_token: The refresh token (if available)
-                - token_type: Type of token (usually "Bearer")
-                - expires_in: Token expiration time in seconds
+            The IdP's token response (access_token, id_token, refresh_token, ...).
 
         Raises:
-            ValueError: If code exchange fails
+            ValueError: If the exchange fails.
         """
-        pass
+        return self._post_to_token_endpoint(
+            {
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect_uri,
+                **self._client_credentials_fields(),
+            },
+            operation="Token exchange",
+        )
 
-    @abstractmethod
-    def get_user_info(self, access_token: str) -> dict[str, Any]:
-        """Get user information from access token.
-
-        Args:
-            access_token: Valid access token
-
-        Returns:
-            Dictionary containing user information:
-                - username: User's username
-                - email: User's email
-                - groups: User's group memberships
-                - Additional provider-specific fields
-
-        Raises:
-            ValueError: If user info cannot be retrieved
-        """
-        pass
-
-    @abstractmethod
-    def get_auth_url(self, redirect_uri: str, state: str, scope: str | None = None) -> str:
-        """Get authorization URL for OAuth2 flow.
-
-        Args:
-            redirect_uri: URI to redirect to after authorization
-            state: State parameter for CSRF protection
-            scope: Optional scope parameter (defaults to provider's default)
-
-        Returns:
-            Full authorization URL
-        """
-        pass
-
-    @abstractmethod
-    def get_logout_url(self, redirect_uri: str) -> str:
-        """Get logout URL.
-
-        Args:
-            redirect_uri: URI to redirect to after logout
-
-        Returns:
-            Full logout URL
-        """
-        pass
-
-    @abstractmethod
     def refresh_token(self, refresh_token: str) -> dict[str, Any]:
-        """Refresh an access token using a refresh token.
+        """Trade a refresh token for a fresh access token.
 
         Args:
-            refresh_token: The refresh token
+            refresh_token: Refresh token from an earlier token response.
 
         Returns:
-            Dictionary containing new token response
+            The IdP's token response.
 
         Raises:
-            ValueError: If token refresh fails
+            ValueError: If the refresh fails.
         """
-        pass
+        return self._post_to_token_endpoint(
+            {
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+                **self._client_credentials_fields(),
+            },
+            operation="Token refresh",
+        )
+
+    def get_user_info(self, access_token: str) -> dict[str, Any]:
+        """Read the principal's claims from the IdP's userinfo endpoint.
+
+        Args:
+            access_token: Access token to present as a Bearer credential.
+
+        Returns:
+            The claims the IdP publishes for this principal.
+
+        Raises:
+            ValueError: On any transport error or non-2xx response. Fails closed:
+                a partial or empty identity must never reach the caller.
+        """
+        try:
+            logger.debug("Fetching user info")
+            validate_url(
+                self.userinfo_url,
+                profile=CREDENTIALED_OAUTH_PROFILE,
+                resolve=False,
+            )
+            with guarded_client(
+                profile=CREDENTIALED_OAUTH_PROFILE,
+                timeout=self._OIDC_HTTP_TIMEOUT_SECONDS,
+                follow_redirects=False,
+            ) as client:
+                response = client.get(
+                    self.userinfo_url,
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+                response.raise_for_status()
+                user_info = response.json()
+            if not isinstance(user_info, dict):
+                raise ValueError("userinfo endpoint returned a non-object response")
+            logger.debug(
+                "User info retrieved for: %s",
+                user_info.get(self._userinfo_log_claim, "unknown"),
+            )
+            return user_info
+        except (
+            httpx.HTTPError,
+            requests.RequestException,
+            UrlValidationError,
+            ValueError,
+            TypeError,
+        ) as exc:
+            logger.warning("User info retrieval failed; type=%s", type(exc).__name__)
+            raise ValueError("User info retrieval failed") from exc
+
+    def get_auth_url(self, redirect_uri: str, state: str, scope: str | None = None) -> str:
+        """Build the authorization-endpoint URL that starts an interactive login.
+
+        Args:
+            redirect_uri: Where the IdP sends the user back with the code.
+            state: Opaque CSRF value the callback must echo.
+            scope: Overrides the provider's default login scope.
+
+        Returns:
+            Full authorization URL. Carries no client secret -- this URL is handed
+            to the user's browser.
+        """
+        params = {
+            "client_id": self.client_id,
+            "response_type": "code",
+            "scope": scope or self._default_login_scope,
+            "redirect_uri": redirect_uri,
+            "state": state,
+            **self._extra_auth_params(),
+        }
+        logger.debug(f"Generated auth URL for endpoint: {self.auth_url}")
+        return f"{self.auth_url}?{urlencode(params)}"
+
+    def get_logout_url(self, redirect_uri: str) -> str:
+        """Build the IdP logout URL that ends the upstream session.
+
+        Args:
+            redirect_uri: Where the IdP should return the user after logout.
+
+        Returns:
+            Full logout URL, using the return-URL parameter this IdP honors
+            (see ``_logout_redirect_param``).
+        """
+        params = {
+            "client_id": self.client_id,
+            self._logout_redirect_param: redirect_uri,
+        }
+        logger.debug(f"Generated logout URL for endpoint: {self.logout_url}")
+        return f"{self.logout_url}?{urlencode(params)}"
 
     @abstractmethod
     def get_m2m_token(

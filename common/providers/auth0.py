@@ -3,7 +3,6 @@
 import logging
 import os
 from typing import Any
-from urllib.parse import urlencode
 
 import jwt
 import requests
@@ -76,14 +75,26 @@ class Auth0Provider(AuthProvider):
 
         # Auth0 endpoints
         base_url = f"https://{self.domain}"
-        self.auth_url = f"{base_url}/authorize"
-        self.token_url = f"{base_url}/oauth/token"
-        self.userinfo_url = f"{base_url}/userinfo"
+        self._auth_url = f"{base_url}/authorize"
+        self._token_url = f"{base_url}/oauth/token"
+        self._userinfo_url = f"{base_url}/userinfo"
         self._jwks_url = f"{base_url}/.well-known/jwks.json"
-        self.logout_url = f"{base_url}/v2/logout"
+        self._logout_url = f"{base_url}/v2/logout"
         self.issuer = f"{base_url}/"
 
         logger.debug(f"Initialized Auth0 provider for domain '{domain}'")
+
+    #: Auth0's /v2/logout honors ``returnTo``.
+    _logout_redirect_param: str = "returnTo"
+    _userinfo_log_claim: str = "nickname"
+
+    def _extra_auth_params(self) -> dict[str, str]:
+        """Add ``audience`` when configured.
+
+        Without an audience Auth0 issues an OPAQUE access token, which the
+        gateway cannot validate against the JWKS -- every request would 401.
+        """
+        return {"audience": self.audience} if self.audience else {}
 
     def validate_token(self, token: str, **kwargs: Any) -> dict[str, Any]:
         """Validate Auth0 JWT token.
@@ -187,158 +198,6 @@ class Auth0Provider(AuthProvider):
             ValueError: If JWKS cannot be retrieved
         """
         return self._fetch_jwks_cached()
-
-    def exchange_code_for_token(self, code: str, redirect_uri: str) -> dict[str, Any]:
-        """Exchange authorization code for access token.
-
-        Args:
-            code: Authorization code from OAuth2 flow
-            redirect_uri: Redirect URI used in the authorization request
-
-        Returns:
-            Dictionary containing token response
-
-        Raises:
-            ValueError: If code exchange fails
-        """
-        try:
-            logger.debug("Exchanging authorization code for token")
-
-            data = {
-                "grant_type": "authorization_code",
-                "code": code,
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
-                "redirect_uri": redirect_uri,
-            }
-
-            headers = {"Content-Type": "application/x-www-form-urlencoded"}
-
-            response = requests.post(self.token_url, data=data, headers=headers, timeout=10)
-            response.raise_for_status()
-
-            token_data = response.json()
-            logger.debug("Token exchange successful")
-
-            return token_data
-
-        except requests.RequestException as e:
-            logger.error(f"Failed to exchange code for token: {e}")
-            raise ValueError(f"Token exchange failed: {e}")
-
-    def get_user_info(self, access_token: str) -> dict[str, Any]:
-        """Get user information from Auth0.
-
-        Args:
-            access_token: Valid access token
-
-        Returns:
-            Dictionary containing user information
-
-        Raises:
-            ValueError: If user info cannot be retrieved
-        """
-        try:
-            logger.debug("Fetching user info from Auth0")
-
-            headers = {"Authorization": f"Bearer {access_token}"}
-            response = requests.get(self.userinfo_url, headers=headers, timeout=10)
-            response.raise_for_status()
-
-            user_info = response.json()
-            logger.debug(f"User info retrieved for: {user_info.get('nickname', 'unknown')}")
-
-            return user_info
-
-        except requests.RequestException as e:
-            logger.error(f"Failed to get user info: {e}")
-            raise ValueError(f"User info retrieval failed: {e}")
-
-    def get_auth_url(self, redirect_uri: str, state: str, scope: str | None = None) -> str:
-        """Get Auth0 authorization URL.
-
-        Args:
-            redirect_uri: URI to redirect to after authorization
-            state: State parameter for CSRF protection
-            scope: Optional scope parameter (defaults to openid email profile)
-
-        Returns:
-            Full authorization URL
-        """
-        logger.debug(f"Generating auth URL with redirect_uri: {redirect_uri}")
-
-        params = {
-            "client_id": self.client_id,
-            "response_type": "code",
-            "scope": scope or "openid email profile",
-            "redirect_uri": redirect_uri,
-            "state": state,
-        }
-
-        # Include audience if configured (required for API access tokens)
-        if self.audience:
-            params["audience"] = self.audience
-
-        auth_url = f"{self.auth_url}?{urlencode(params)}"
-        logger.debug(f"Generated auth URL: {auth_url}")
-
-        return auth_url
-
-    def get_logout_url(self, redirect_uri: str) -> str:
-        """Get Auth0 logout URL.
-
-        Auth0 uses 'returnTo' parameter and requires client_id.
-
-        Args:
-            redirect_uri: URI to redirect to after logout
-
-        Returns:
-            Full logout URL
-        """
-        logger.debug(f"Generating logout URL with redirect_uri: {redirect_uri}")
-
-        params = {"client_id": self.client_id, "returnTo": redirect_uri}
-
-        logout_url = f"{self.logout_url}?{urlencode(params)}"
-        logger.debug(f"Generated logout URL: {logout_url}")
-
-        return logout_url
-
-    def refresh_token(self, refresh_token: str) -> dict[str, Any]:
-        """Refresh an access token using a refresh token.
-
-        Args:
-            refresh_token: The refresh token
-
-        Returns:
-            Dictionary containing new token response
-
-        Raises:
-            ValueError: If token refresh fails
-        """
-        try:
-            logger.debug("Refreshing access token")
-
-            data = {
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_token,
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
-            }
-
-            headers = {"Content-Type": "application/x-www-form-urlencoded"}
-
-            response = requests.post(self.token_url, data=data, headers=headers, timeout=10)
-            response.raise_for_status()
-
-            token_data = response.json()
-            logger.debug("Token refresh successful")
-
-            return token_data
-
-        except requests.RequestException as e:
-            logger.error(f"Failed to refresh token: {e}")
-            raise ValueError(f"Token refresh failed: {e}")
 
     def get_m2m_token(
         self,

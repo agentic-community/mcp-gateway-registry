@@ -3,7 +3,6 @@
 import logging
 import os
 from typing import Any
-from urllib.parse import urlencode
 
 import jwt
 import requests
@@ -142,11 +141,11 @@ class KeycloakProvider(AuthProvider):
         # Keycloak endpoints - use internal URL for server-to-server, external for browser redirects
         self.realm_url = f"{self.keycloak_url}/realms/{realm}"
         self.external_realm_url = f"{self.keycloak_external_url}/realms/{realm}"
-        self.token_url = f"{self.realm_url}/protocol/openid-connect/token"
-        self.auth_url = f"{self.external_realm_url}/protocol/openid-connect/auth"
-        self.userinfo_url = f"{self.realm_url}/protocol/openid-connect/userinfo"
+        self._token_url = f"{self.realm_url}/protocol/openid-connect/token"
+        self._auth_url = f"{self.external_realm_url}/protocol/openid-connect/auth"
+        self._userinfo_url = f"{self.realm_url}/protocol/openid-connect/userinfo"
         self._jwks_url = f"{self.realm_url}/protocol/openid-connect/certs"
-        self.logout_url = f"{self.external_realm_url}/protocol/openid-connect/logout"
+        self._logout_url = f"{self.external_realm_url}/protocol/openid-connect/logout"
         # Keycloak 25+ serves the spec-correct hyphenated form; the older
         # underscore form is no longer routed.
         self.config_url = f"{self.realm_url}/.well-known/openid-configuration"
@@ -154,6 +153,8 @@ class KeycloakProvider(AuthProvider):
         logger.debug(
             f"Initialized Keycloak provider for realm '{realm}' at {keycloak_url} (external: {self.keycloak_external_url})"
         )
+
+    _userinfo_log_claim: str = "preferred_username"
 
     def validate_token(self, token: str, **kwargs: Any) -> dict[str, Any]:
         """Validate Keycloak JWT token."""
@@ -369,103 +370,6 @@ class KeycloakProvider(AuthProvider):
     def get_jwks(self) -> dict[str, Any]:
         """Get JSON Web Key Set from Keycloak with caching."""
         return self._fetch_jwks_cached()
-
-    def exchange_code_for_token(self, code: str, redirect_uri: str) -> dict[str, Any]:
-        """Exchange authorization code for access token."""
-        try:
-            logger.debug("Exchanging authorization code for token")
-
-            data = {
-                "grant_type": "authorization_code",
-                "code": code,
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
-                "redirect_uri": redirect_uri,
-            }
-
-            response = requests.post(self.token_url, data=data, timeout=10)
-            response.raise_for_status()
-
-            token_data = response.json()
-            logger.debug("Token exchange successful")
-
-            return token_data
-
-        except requests.RequestException as e:
-            logger.error(f"Failed to exchange code for token: {e}")
-            raise ValueError(f"Token exchange failed: {e}")
-
-    def get_user_info(self, access_token: str) -> dict[str, Any]:
-        """Get user information from Keycloak."""
-        try:
-            logger.debug("Fetching user info from Keycloak")
-
-            headers = {"Authorization": f"Bearer {access_token}"}
-            response = requests.get(self.userinfo_url, headers=headers, timeout=10)
-            response.raise_for_status()
-
-            user_info = response.json()
-            logger.debug(
-                f"User info retrieved for: {user_info.get('preferred_username', 'unknown')}"
-            )
-
-            return user_info
-
-        except requests.RequestException as e:
-            logger.error(f"Failed to get user info: {e}")
-            raise ValueError(f"User info retrieval failed: {e}")
-
-    def get_auth_url(self, redirect_uri: str, state: str, scope: str | None = None) -> str:
-        """Get Keycloak authorization URL."""
-        logger.debug(f"Generating auth URL with redirect_uri: {redirect_uri}")
-
-        params = {
-            "client_id": self.client_id,
-            "response_type": "code",
-            "scope": scope or "openid email profile",
-            "redirect_uri": redirect_uri,
-            "state": state,
-        }
-
-        auth_url = f"{self.auth_url}?{urlencode(params)}"
-        logger.debug(f"Generated auth URL: {auth_url}")
-
-        return auth_url
-
-    def get_logout_url(self, redirect_uri: str) -> str:
-        """Get Keycloak logout URL."""
-        logger.debug(f"Generating logout URL with redirect_uri: {redirect_uri}")
-
-        params = {"client_id": self.client_id, "post_logout_redirect_uri": redirect_uri}
-
-        logout_url = f"{self.logout_url}?{urlencode(params)}"
-        logger.debug(f"Generated logout URL: {logout_url}")
-
-        return logout_url
-
-    def refresh_token(self, refresh_token: str) -> dict[str, Any]:
-        """Refresh an access token using a refresh token."""
-        try:
-            logger.debug("Refreshing access token")
-
-            data = {
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_token,
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
-            }
-
-            response = requests.post(self.token_url, data=data, timeout=10)
-            response.raise_for_status()
-
-            token_data = response.json()
-            logger.debug("Token refresh successful")
-
-            return token_data
-
-        except requests.RequestException as e:
-            logger.error(f"Failed to refresh token: {e}")
-            raise ValueError(f"Token refresh failed: {e}")
 
     def get_m2m_token(
         self,

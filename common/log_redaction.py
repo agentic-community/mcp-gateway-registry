@@ -51,12 +51,13 @@ SENSITIVE_HEADER_NAMES: frozenset[str] = frozenset(
 # fail-closed: a variant credential header (e.g. ``X-Custom-Auth-Token``) is
 # redacted by default rather than leaking because it was not listed.
 #
-# KEEP IN SYNC with ``auth_server.server._SENSITIVE_HEADER_SUBSTRINGS`` -- the
-# auth server is a separate deployable and cannot import this module, so the
-# set is duplicated there. ``test_header_substrings_match_shared_redactor``
-# (tests/auth_server/unit/test_server.py) fails if the two drift. This differs
-# from the audit query-param list (common.audit.models) on purpose: header
-# names carry ``cookie``/``jwt``/``bearer``/``session``, query keys do not.
+# Shared with the auth-server: ``auth_server.server._is_sensitive_header_name``
+# masks on this list before logging a subrequest's headers, so a marker added
+# here takes effect on both sides of the hop
+# (``test_masking_uses_the_shared_marker_list`` in
+# tests/auth_server/unit/test_server.py pins that wiring). This differs from the
+# audit query-param list (common.audit.models) on purpose: header names carry
+# ``cookie``/``jwt``/``bearer``/``session``, query keys do not.
 SENSITIVE_HEADER_SUBSTRINGS: tuple[str, ...] = (
     "authorization",
     "cookie",

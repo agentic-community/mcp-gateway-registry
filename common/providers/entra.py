@@ -9,7 +9,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from typing import Any
-from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 import jwt
@@ -382,11 +382,11 @@ class EntraIdProvider(AuthProvider):
 
         # Entra ID endpoints
         base_url = f"{login_base_url}/{tenant_id}"
-        self.auth_url = f"{base_url}/oauth2/v2.0/authorize"
-        self.token_url = f"{base_url}/oauth2/v2.0/token"
-        self.userinfo_url = f"{self.graph_base_url}/oidc/userinfo"
+        self._auth_url = f"{base_url}/oauth2/v2.0/authorize"
+        self._token_url = f"{base_url}/oauth2/v2.0/token"
+        self._userinfo_url = f"{self.graph_base_url}/oidc/userinfo"
         self._jwks_url = f"{base_url}/discovery/v2.0/keys"
-        self.logout_url = f"{base_url}/oauth2/v2.0/logout"
+        self._logout_url = f"{base_url}/oauth2/v2.0/logout"
 
         # Entra ID supports two issuer formats:
         # v2.0 endpoint: https://login.microsoftonline.com/{tenant}/v2.0
@@ -396,6 +396,8 @@ class EntraIdProvider(AuthProvider):
         self.valid_issuers = [self.issuer_v2, self.issuer_v1]
 
         logger.debug(f"Initialized Entra ID provider for tenant '{tenant_id}'")
+
+    _userinfo_log_claim: str = "preferred_username"
 
     def accepted_audiences(
         self,
@@ -725,47 +727,6 @@ class EntraIdProvider(AuthProvider):
             ValueError: If JWKS cannot be retrieved
         """
         return self._fetch_jwks_cached()
-
-    def exchange_code_for_token(self, code: str, redirect_uri: str) -> dict[str, Any]:
-        """Exchange authorization code for access token.
-
-        Args:
-            code: Authorization code from OAuth2 flow
-            redirect_uri: Redirect URI used in the authorization request
-
-        Returns:
-            Dictionary containing token response:
-                - access_token: The access token
-                - id_token: The ID token
-                - refresh_token: The refresh token (if available)
-                - token_type: "Bearer"
-                - expires_in: Token expiration time in seconds
-
-        Raises:
-            ValueError: If code exchange fails
-        """
-        try:
-            logger.debug("Exchanging authorization code for token")
-
-            data = {
-                "grant_type": "authorization_code",
-                "code": code,
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
-                "redirect_uri": redirect_uri,
-            }
-
-            response = _post_entra_token(self.token_url, data)
-            response.raise_for_status()
-
-            token_data = response.json()
-            logger.debug("Token exchange successful")
-
-            return token_data
-
-        except (httpx.HTTPError, UrlValidationError) as e:
-            logger.warning("Entra code token exchange failed; type=%s", type(e).__name__)
-            raise ValueError("Token exchange failed") from e
 
     # Graph supports direct and nested memberships with delegated User.Read.
     GRAPH_MEMBEROF_PATH: str = "/v1.0/me/transitiveMemberOf"
@@ -1207,84 +1168,6 @@ class EntraIdProvider(AuthProvider):
         ):
             logger.warning("Failed to get user info from Entra ID")
             raise ValueError("User info retrieval failed") from None
-
-    def get_auth_url(self, redirect_uri: str, state: str, scope: str | None = None) -> str:
-        """Get Entra ID authorization URL.
-
-        Args:
-            redirect_uri: URI to redirect to after authorization
-            state: State parameter for CSRF protection
-            scope: Optional scope parameter (defaults to openid email profile)
-
-        Returns:
-            Full authorization URL
-        """
-        logger.debug(f"Generating auth URL with redirect_uri: {redirect_uri}")
-
-        params = {
-            "client_id": self.client_id,
-            "response_type": "code",
-            "scope": scope or "openid email profile",
-            "redirect_uri": redirect_uri,
-            "state": state,
-        }
-
-        auth_url = f"{self.auth_url}?{urlencode(params)}"
-        logger.debug(f"Generated auth URL: {auth_url}")
-
-        return auth_url
-
-    def get_logout_url(self, redirect_uri: str) -> str:
-        """Get Entra ID logout URL.
-
-        Args:
-            redirect_uri: URI to redirect to after logout
-
-        Returns:
-            Full logout URL
-        """
-        logger.debug(f"Generating logout URL with redirect_uri: {redirect_uri}")
-
-        params = {"client_id": self.client_id, "post_logout_redirect_uri": redirect_uri}
-
-        logout_url = f"{self.logout_url}?{urlencode(params)}"
-        logger.debug(f"Generated logout URL: {logout_url}")
-
-        return logout_url
-
-    def refresh_token(self, refresh_token: str) -> dict[str, Any]:
-        """Refresh an access token using a refresh token.
-
-        Args:
-            refresh_token: The refresh token
-
-        Returns:
-            Dictionary containing new token response
-
-        Raises:
-            ValueError: If token refresh fails
-        """
-        try:
-            logger.debug("Refreshing access token")
-
-            data = {
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_token,
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
-            }
-
-            response = _post_entra_token(self.token_url, data)
-            response.raise_for_status()
-
-            token_data = response.json()
-            logger.debug("Token refresh successful")
-
-            return token_data
-
-        except (httpx.HTTPError, UrlValidationError) as e:
-            logger.warning("Entra refresh token exchange failed; type=%s", type(e).__name__)
-            raise ValueError("Token refresh failed") from e
 
     def get_m2m_token(
         self,

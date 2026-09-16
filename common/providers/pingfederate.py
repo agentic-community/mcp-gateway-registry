@@ -3,7 +3,6 @@
 import logging
 import os
 from typing import Any
-from urllib.parse import urlencode
 
 import jwt
 import requests
@@ -93,6 +92,11 @@ class PingFederateProvider(AuthProvider):
         # Discovery URL — all other endpoint URLs are resolved lazily from
         # the cached discovery document on first use.
         self.config_url = f"{self.base_url}/.well-known/openid-configuration"
+
+    #: This IdP carries group membership in a token claim the gateway maps to
+    #: scopes, so the login must request ``groups`` or every caller arrives with
+    #: no groups and resolves to no permissions.
+    _default_login_scope: str = "openid email profile groups"
 
     @property
     def token_url(self) -> str:
@@ -318,156 +322,6 @@ class PingFederateProvider(AuthProvider):
             ValueError: If JWKS cannot be retrieved and no cache exists
         """
         return self._fetch_jwks_cached()
-
-    def exchange_code_for_token(self, code: str, redirect_uri: str) -> dict[str, Any]:
-        """Exchange authorization code for access token.
-
-        Args:
-            code: Authorization code from PingFederate callback
-            redirect_uri: The redirect URI used in the authorization request
-
-        Returns:
-            Token response dictionary containing access_token, id_token, etc.
-
-        Raises:
-            ValueError: If the token exchange request fails
-        """
-        try:
-            logger.debug("Exchanging authorization code for token")
-            data = {
-                "grant_type": "authorization_code",
-                "code": code,
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
-                "redirect_uri": redirect_uri,
-            }
-            headers = {
-                "Content-Type": "application/x-www-form-urlencoded",
-                "Accept": "application/json",
-            }
-            response = requests.post(self.token_url, data=data, headers=headers, timeout=10)
-            response.raise_for_status()
-            token_data = response.json()
-            logger.debug("Token exchange successful")
-            return token_data
-        except requests.RequestException as e:
-            logger.error(f"Failed to exchange code for token: {e}")
-            raise ValueError(f"Token exchange failed: {e}")
-
-    def get_user_info(self, access_token: str) -> dict[str, Any]:
-        """Get user information from PingFederate.
-
-        Args:
-            access_token: Valid PingFederate access token
-
-        Returns:
-            User info dictionary from PingFederate userinfo endpoint
-
-        Raises:
-            ValueError: If the userinfo request fails
-        """
-        try:
-            logger.debug("Fetching user info from PingFederate")
-            headers = {"Authorization": f"Bearer {access_token}"}
-            response = requests.get(self.userinfo_url, headers=headers, timeout=10)
-            response.raise_for_status()
-            user_info = response.json()
-            logger.debug(f"User info retrieved for: {user_info.get('sub', 'unknown')}")
-            return user_info
-        except requests.RequestException as e:
-            logger.error(f"Failed to get user info: {e}")
-            raise ValueError(f"User info retrieval failed: {e}")
-
-    def get_auth_url(self, redirect_uri: str, state: str, scope: str | None = None) -> str:
-        """Get PingFederate authorization URL.
-
-        Args:
-            redirect_uri: The redirect URI after authentication
-            state: CSRF protection state parameter
-            scope: OAuth2 scopes (defaults to 'openid email profile groups')
-
-        Returns:
-            Authorization URL string
-        """
-        logger.debug(f"Generating auth URL with redirect_uri: {redirect_uri}")
-        params = {
-            "client_id": self.client_id,
-            "response_type": "code",
-            "scope": scope or "openid email profile groups",
-            "redirect_uri": redirect_uri,
-            "state": state,
-        }
-        auth_url = f"{self.auth_url}?{urlencode(params)}"
-        logger.debug(f"Generated auth URL for endpoint: {self.auth_url}")
-        return auth_url
-
-    def get_logout_url(self, redirect_uri: str) -> str:
-        """Get PingFederate logout URL.
-
-        Args:
-            redirect_uri: URI to redirect to after logout
-
-        Returns:
-            Full logout URL with client_id and post_logout_redirect_uri params
-
-        Raises:
-            ValueError: If end_session_endpoint is not in the discovery document
-        """
-        logger.debug(f"Generating logout URL with redirect_uri: {redirect_uri}")
-
-        params = {
-            "client_id": self.client_id,
-            "post_logout_redirect_uri": redirect_uri,
-        }
-
-        logout_url = f"{self.logout_url}?{urlencode(params)}"
-        logger.debug(f"Generated logout URL for endpoint: {self.logout_url}")
-
-        return logout_url
-
-    def refresh_token(self, refresh_token: str) -> dict[str, Any]:
-        """Refresh an access token using a refresh token.
-
-        Args:
-            refresh_token: The refresh token from a previous token response
-
-        Returns:
-            Dictionary containing new token response
-
-        Raises:
-            ValueError: If token refresh fails
-        """
-        try:
-            logger.debug("Refreshing access token")
-
-            data = {
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_token,
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
-            }
-
-            headers = {
-                "Content-Type": "application/x-www-form-urlencoded",
-                "Accept": "application/json",
-            }
-
-            response = requests.post(
-                self.token_url,
-                data=data,
-                headers=headers,
-                timeout=10,
-            )
-            response.raise_for_status()
-
-            token_data = response.json()
-            logger.debug("Token refresh successful")
-
-            return token_data
-
-        except requests.RequestException as e:
-            logger.error(f"Failed to refresh token: {e}")
-            raise ValueError(f"Token refresh failed: {e}")
 
     def get_m2m_token(
         self,

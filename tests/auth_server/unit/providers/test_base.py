@@ -32,33 +32,33 @@ class TestAuthProviderInterface:
         with pytest.raises(TypeError):
             AuthProvider()
 
-    def test_auth_provider_has_required_methods(self):
-        """Test that AuthProvider defines all required abstract methods."""
+    def test_only_provider_specific_behavior_is_left_abstract(self):
+        """A new IdP adapter must supply what genuinely differs -- and nothing else.
+
+        Token validation, JWKS retrieval, the M2M grant and AS metadata are
+        provider-specific: each IdP validates differently, publishes keys
+        differently, and shapes its metadata differently. The interactive OIDC
+        flows are NOT -- they are the same authorization-code/refresh/userinfo
+        dance everywhere, so they are inherited. If one of them shows up here
+        again it means a provider is re-implementing shared protocol mechanics,
+        which is how the six copies of this code drifted apart before.
+        """
         import inspect
 
         from common.providers.base import AuthProvider
 
-        # Act
         abstract_methods = {
             name
             for name, method in inspect.getmembers(AuthProvider)
             if getattr(method, "__isabstractmethod__", False)
         }
 
-        # Assert
-        expected_methods = {
+        assert abstract_methods == {
             "validate_token",
             "get_jwks",
-            "exchange_code_for_token",
-            "get_user_info",
-            "get_auth_url",
-            "get_logout_url",
-            "refresh_token",
             "get_m2m_token",
             "authorization_server_metadata",
         }
-
-        assert abstract_methods == expected_methods
 
 
 class TestConcreteImplementation:
