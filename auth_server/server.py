@@ -1398,6 +1398,77 @@ def _expire_other_session_cookie_variant(
         response.delete_cookie(**expiry)
 
 
+async def _audit_access_failure(
+    request: "Request",
+    *,
+    server_name: str,
+    request_id: str,
+    body: str,
+    mcp_session_id: str | None,
+    client_ip: str,
+    original_url: str,
+    correlation_id: str | None,
+    duration_ms: float,
+    status_code: int,
+    message: str,
+) -> None:
+    """Record a REFUSED proxied request in the MCP access audit log.
+
+    A denial is the most audit-relevant event the gateway produces: a rejected
+    token or an access-denied scope check is what an incident responder looks for.
+    Both arrive as an HTTPException (the provider path raises 401 with
+    WWW-Authenticate; the scope check raises 403), so this is called from
+    validate_request's 4xx handler as well as its ValueError handler.
+
+    The caller is already failing the request: this NEVER raises. An audit-sink
+    outage must not turn a clean 403 into a 500.
+
+    Args:
+        request: The subrequest, for the forwarded-for and user-agent headers.
+        server_name: The proxied entity derived from the URL (audit target).
+        request_id: Correlates this record with the request.
+        body: The captured request body, recorded for protocol-level detail.
+        mcp_session_id: MCP session header, when the caller sent one.
+        client_ip: Caller address as resolved from the proxy headers.
+        original_url: The URL nginx was asked to proxy.
+        correlation_id: Cross-service trace id, when present.
+        duration_ms: Time spent before the refusal.
+        status_code: The HTTP status the caller will receive.
+        message: Server-side reason, already sanitized by the caller.
+    """
+    if not server_name:
+        return
+    mcp_logger = get_mcp_logger()
+    if not mcp_logger:
+        return
+    try:
+        await mcp_logger.log_mcp_access(
+            request_id=request_id,
+            identity=Identity(
+                username="anonymous",
+                auth_method="unknown",
+                credential_type="none",
+            ),
+            mcp_server=MCPServer(
+                name=server_name,
+                path=f"/{server_name}",
+                proxy_target=original_url or "",
+            ),
+            request_body=body.encode("utf-8") if body else b"",
+            response_status="error",
+            duration_ms=duration_ms,
+            mcp_session_id=mcp_session_id,
+            error_code=status_code,
+            error_message=message,
+            client_ip=client_ip,
+            forwarded_for=request.headers.get("X-Forwarded-For"),
+            user_agent=request.headers.get("User-Agent"),
+            correlation_id=correlation_id,
+        )
+    except Exception as log_err:
+        logger.warning(f"Failed to log MCP access error: {log_err}")
+
+
 def _static_identity_response(
     request: "Request",
     *,
@@ -5903,6 +5974,19 @@ async def _validate_request(request: Request):
         }:
             raise
         if 400 <= e.status_code < 500:
+            await _audit_access_failure(
+                request,
+                server_name=server_name_from_url or "",
+                request_id=request_id,
+                body=body,
+                mcp_session_id=mcp_session_id,
+                client_ip=client_ip,
+                original_url=original_url,
+                correlation_id=audit_correlation_id,
+                duration_ms=(time.perf_counter() - start_time) * 1000,
+                status_code=e.status_code,
+                message=str(e.detail),
+            )
             raise
         # Already logged by _token_too_large; keep its detail and log it once.
         if e.status_code == 500 and e.detail == _TOKEN_TOO_LARGE_DETAIL:
