@@ -1907,6 +1907,73 @@ class AppLogMetadataResponse(BaseModel):
     levels: list[str] = Field(default_factory=list, description="Available log levels")
 
 
+class EmbeddingScanEntry(BaseModel):
+    """One path reported by an embedding scan (missing or stale)."""
+
+    path: str = Field(..., description="Registry path of the entity")
+    entity_type: str = Field(..., description="Entity type (mcp_server, a2a_agent, skill, ...)")
+    name: str = Field("", description="Display name")
+    is_enabled: bool = Field(True, description="Whether the entity is enabled")
+
+
+class MissingEmbeddingsResponse(BaseModel):
+    """Source documents that have no embedding in the search index."""
+
+    missing: list[EmbeddingScanEntry] = Field(default_factory=list)
+    total_missing: int = Field(0, description="Number of source documents with no embedding")
+    total_indexed: int = Field(0, description="Documents currently in the search index")
+    total_source: int = Field(0, description="Documents in the source registry")
+
+
+class StaleEmbeddingsResponse(BaseModel):
+    """Embeddings with no surviving source document (orphans)."""
+
+    stale: list[EmbeddingScanEntry] = Field(default_factory=list)
+    total_stale: int = Field(0, description="Number of orphaned embeddings")
+    total_indexed: int = Field(0, description="Documents currently in the search index")
+    total_source: int = Field(0, description="Documents in the source registry")
+
+
+class ReindexDetailEntry(BaseModel):
+    """Per-path outcome of a re-index request."""
+
+    path: str = Field(..., description="Registry path")
+    entity_type: str = Field("", description="Entity type")
+    status: str = Field(..., description="Per-path status")
+    error: str | None = Field(None, description="Failure reason, when status is failed")
+
+
+class ReindexResponse(BaseModel):
+    """Outcome of re-indexing a batch of paths."""
+
+    success: int = Field(0, description="Paths re-indexed")
+    failed: int = Field(0, description="Paths that could not be re-indexed")
+    total: int = Field(0, description="Paths submitted")
+    details: list[ReindexDetailEntry] = Field(default_factory=list)
+
+
+class StaleCleanupDetailEntry(BaseModel):
+    """Per-path outcome of a stale-embedding removal."""
+
+    path: str = Field(..., description="Registry path")
+    status: str = Field(..., description="removed, not_found, or failed")
+    error: str | None = Field(None, description="Failure reason, when status is failed")
+
+
+class StaleCleanupResponse(BaseModel):
+    """Outcome of removing orphaned embeddings.
+
+    ``removed`` and ``not_found`` are reported separately so an admin can tell a
+    real cleanup from a no-op (a typo, or an already-clean path).
+    """
+
+    removed: int = Field(0, description="Paths whose orphaned embedding was deleted")
+    not_found: int = Field(0, description="Paths that matched nothing in the index")
+    failed: int = Field(0, description="Paths that could not be removed")
+    total: int = Field(0, description="Paths submitted")
+    details: list[StaleCleanupDetailEntry] = Field(default_factory=list)
+
+
 class RegistryClient:
     """
     MCP Gateway Registry API client.
@@ -6512,6 +6579,67 @@ class RegistryClient:
         """
         metadata = self.get_log_metadata()
         return metadata.services
+
+    # --- Search embeddings (admin only) ---
+
+    def get_embeddings_missing(self) -> MissingEmbeddingsResponse:
+        """Scan for source documents that have no embedding (admin only).
+
+        Returns:
+            MissingEmbeddingsResponse with the missing paths and index totals.
+        """
+        response = self._make_request(
+            method="GET",
+            endpoint="/api/admin/embeddings/missing",
+        )
+        return MissingEmbeddingsResponse(**response.json())
+
+    def get_embeddings_stale(self) -> StaleEmbeddingsResponse:
+        """Scan for embeddings whose source document is gone (admin only).
+
+        Returns:
+            StaleEmbeddingsResponse with the orphaned paths and index totals.
+        """
+        response = self._make_request(
+            method="GET",
+            endpoint="/api/admin/embeddings/stale",
+        )
+        return StaleEmbeddingsResponse(**response.json())
+
+    def reindex_embeddings(self, paths: list[str]) -> ReindexResponse:
+        """Re-generate embeddings for specific paths (admin only).
+
+        Args:
+            paths: Registry paths to re-index. The registry caps a single request
+                at MAX_REINDEX_BATCH (100) paths, so callers batch.
+
+        Returns:
+            ReindexResponse with success/failed counts and per-path details.
+        """
+        response = self._make_request(
+            method="POST",
+            endpoint="/api/admin/embeddings/reindex",
+            data={"paths": paths},
+        )
+        return ReindexResponse(**response.json())
+
+    def cleanup_stale_embeddings(self, paths: list[str]) -> StaleCleanupResponse:
+        """Remove orphaned embeddings for specific paths (admin only).
+
+        Args:
+            paths: Registry paths whose embeddings should be deleted. Batched by
+                the caller for the same reason as reindex_embeddings.
+
+        Returns:
+            StaleCleanupResponse; ``removed`` and ``not_found`` are distinct so a
+            real cleanup is distinguishable from a no-op.
+        """
+        response = self._make_request(
+            method="POST",
+            endpoint="/api/admin/embeddings/stale/cleanup",
+            data={"paths": paths},
+        )
+        return StaleCleanupResponse(**response.json())
 
     # --- Custom entity types (admin-defined, schema-driven catalog types) ---
 
