@@ -266,7 +266,7 @@ class TestRegisterAgent:
         fake_repo: InMemoryAgentRepository,
     ):
         """A caller-supplied id colliding with an existing agent -> 409 (#1276)."""
-        from registry.exceptions import AssetIdConflictError
+        from common.exceptions import AssetIdConflictError
 
         await fake_repo.create(AgentCardFactory(path="/first", id="arn:aws:x"))
 
@@ -303,7 +303,7 @@ class TestRegisterAgent:
         bad_url,
     ):
         """A malicious agent url is rejected before the card is persisted."""
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         agent_card = AgentCardFactory(path="/ssrf-agent", url=bad_url)
 

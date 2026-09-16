@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from registry.audit.mcp_logger import MCPLogger
+from common.audit.mcp_logger import MCPLogger
 from registry.schemas.skill_models import (
     ContentIntegrity,
     FileHash,

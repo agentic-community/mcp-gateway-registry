@@ -62,7 +62,7 @@ Console output uses the same JSON Lines by default (`APP_LOG_CONSOLE_FORMAT=json
 | `timestamp` | string (ISO 8601 UTC, microsecond precision, with offset) | Python `datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat()` | `"2026-05-09T14:23:45.123456+00:00"` |
 | `service` | string | Fixed per container: `registry`, `auth-server`, `ai-registry-tools`, `openapi-mcp` | `"registry"` |
 | `level` | string | Python `record.levelname` | `"INFO"` |
-| `logger` | string | Python `record.name` | `"registry.core.config"` |
+| `logger` | string | Python `record.name` | `"common.config"` |
 | `filename` | string | Python `record.filename` | `"config.py"` |
 | `lineno` | integer | Python `record.lineno` | `42` |
 | `process_id` | integer | Python `record.process` | `12345` |
@@ -81,7 +81,7 @@ Console output uses the same JSON Lines by default (`APP_LOG_CONSOLE_FORMAT=json
 Info record:
 
 ```json
-{"timestamp":"2026-05-09T14:23:45.123456+00:00","service":"registry","level":"INFO","logger":"registry.core.config","filename":"config.py","lineno":42,"process_id":12345,"message":"Starting registry on port 8000"}
+{"timestamp":"2026-05-09T14:23:45.123456+00:00","service":"registry","level":"INFO","logger":"common.config","filename":"config.py","lineno":42,"process_id":12345,"message":"Starting registry on port 8000"}
 ```
 
 Exception record:
@@ -235,4 +235,4 @@ deployment model. Other deployment modes are unaffected:
 - Issue: https://github.com/agentic-community/mcp-gateway-registry/issues/987
 - Audit logs (separate subsystem): `docs/OBSERVABILITY.md`
 - MongoDB centralized logging (also a separate path):
-  `registry/utils/mongodb_log_handler.py`
+  `common/storage/log_handler.py`

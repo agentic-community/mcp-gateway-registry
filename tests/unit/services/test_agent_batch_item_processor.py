@@ -266,8 +266,8 @@ class TestDoRegister:
         proxy_pass_url, so the read-time redaction (keyed on proxy_pass_url) can
         later fire. Without the split, a batch agent would persist the backend as
         its top-level url and never set proxy_pass_url."""
+        from common.config import DeploymentMode
         from registry.api import agent_routes
-        from registry.core.config import DeploymentMode
 
         item = _item({"op": "register", "card": REGISTER_CARD})
         register_mock = AsyncMock()
@@ -291,8 +291,8 @@ class TestDoRegister:
         assert stored.proxy_pass_url == "https://example.com/new"
 
     async def test_proxied_register_rejects_unroutable_declared_interface(self):
+        from common.config import DeploymentMode
         from registry.api import agent_routes
-        from registry.core.config import DeploymentMode
 
         item = _item(
             {
@@ -765,8 +765,8 @@ class TestDoReplace:
         assert captured["registered_by"] == "origowner"
 
     async def test_proxied_replace_preserves_backend_for_gateway_echo(self):
+        from common.config import DeploymentMode
         from registry.api import agent_routes
-        from registry.core.config import DeploymentMode
         from registry.schemas.agent_models import AgentInterface
 
         gateway = "https://gw.example.com/agent/agents/existing/"

@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from registry.auth.privileged_constants import is_admin_conferring_action
+from common.auth.privileged_constants import is_admin_conferring_action
 from registry.services import scope_service
 from registry.services.custom_entity_scopes import (
     all_entity_scopes,

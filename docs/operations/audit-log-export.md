@@ -382,5 +382,5 @@ then address the producer.
     - `_identity_search_clause()` — the username/claim filter fan-out.
     - `_generate_csv()` and `_csv_safe()` — CSV column order and formula
       neutralisation.
-- [`registry/repositories/audit_repository.py`](../../registry/repositories/audit_repository.py)
+- [`common/audit/repository.py`](../../common/audit/repository.py)
   — `get_collection_name("audit_events")`, the base collection name.

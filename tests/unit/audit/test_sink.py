@@ -19,8 +19,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from registry.audit.events import ToolFilterAuditEvent
-from registry.audit.models import (
+from common.audit.events import ToolFilterAuditEvent
+from common.audit.models import (
     Identity,
     MCPRequest,
     MCPResponse,
@@ -29,13 +29,13 @@ from registry.audit.models import (
     Request,
     TokenMintAuditRecord,
 )
-from registry.audit.service import AuditLogger
-from registry.audit.sink import (
+from common.audit.service import AuditLogger
+from common.audit.sink import (
     _RECORD_HANDLER_NAME,
     _configure_record_logger,
     emit_audit_event,
 )
-from registry.common.log_redaction import REDACTED
+from common.log_redaction import REDACTED
 
 RECORD_LOGGER_NAME = "registry.audit.records"
 
@@ -257,11 +257,11 @@ class TestAuditStreamStillWorks:
         assert payload["pruned_count"] == 2
 
     def test_audit_module_loggers_still_reach_the_application_log_stream(self, app_log_stream):
-        """REGRESSION: `registry.audit.service` emits the CRITICAL 'AUDIT RECORD
+        """REGRESSION: `common.audit.service` emits the CRITICAL 'AUDIT RECORD
         DROPPED' line. Making `registry.audit` itself terminal would have
         stranded that line (and every other audit module log) inside the sink's
         handler, which is why the record stream is a CHILD logger."""
-        logging.getLogger("registry.audit.service").critical("AUDIT RECORD DROPPED: canary")
+        logging.getLogger("common.audit.service").critical("AUDIT RECORD DROPPED: canary")
 
         assert any("AUDIT RECORD DROPPED: canary" in m for m in app_log_stream.messages)
 

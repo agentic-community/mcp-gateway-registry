@@ -1,12 +1,13 @@
 """Guard against drift between the two label-cardinality limiter copies.
 
-The in-process limiter (``registry/observability/label_bounding.py``) and the
+The in-process limiter (``common/observability/label_bounding.py``) and the
 metrics-service processor's limiter
 (``metrics-service/app/core/processor.py``) are intentional siblings across a
-hard deployable boundary: the metrics-service is a separate container that
-cannot import ``registry``, so the bounding logic is duplicated rather than
-shared. For the two emission paths to bound identically, their shared constants
-(safe charset, sentinels, and the length/cardinality defaults) must stay equal.
+hard deployable boundary: the metrics-service is a separate container that does
+not ship the ``common`` package, so the bounding logic is duplicated rather
+than shared. For the two emission paths to bound identically, their shared
+constants (safe charset, sentinels, and the length/cardinality defaults) must
+stay equal.
 
 This test parses both source files with ``ast`` -- it does NOT import the
 metrics-service module, which pulls in dependencies (aiosqlite, ...) not present
@@ -32,7 +33,7 @@ _SHARED_CONSTANTS: tuple[str, ...] = (
 )
 
 _REPO_ROOT: Path = Path(__file__).resolve().parents[3]
-_REGISTRY_LIMITER: Path = _REPO_ROOT / "registry" / "observability" / "label_bounding.py"
+_COMMON_LIMITER: Path = _REPO_ROOT / "common" / "observability" / "label_bounding.py"
 _METRICS_LIMITER: Path = _REPO_ROOT / "metrics-service" / "app" / "core" / "processor.py"
 
 
@@ -67,20 +68,19 @@ def _extract_constants(
 
 def test_both_limiter_source_files_exist() -> None:
     """Both sibling files must exist for the parity check to be meaningful."""
-    assert _REGISTRY_LIMITER.is_file(), f"missing {_REGISTRY_LIMITER}"
+    assert _COMMON_LIMITER.is_file(), f"missing {_COMMON_LIMITER}"
     assert _METRICS_LIMITER.is_file(), f"missing {_METRICS_LIMITER}"
 
 
 def test_shared_constants_are_in_sync() -> None:
     """The shared cardinality-limiter constants must match across both copies."""
-    registry_constants = _extract_constants(_REGISTRY_LIMITER)
+    common_constants = _extract_constants(_COMMON_LIMITER)
     metrics_constants = _extract_constants(_METRICS_LIMITER)
 
     # Every shared constant must be present in both files.
     for name in _SHARED_CONSTANTS:
-        assert name in registry_constants, (
-            f"{name} not found in {_REGISTRY_LIMITER.name}; the sibling parity "
-            f"guard cannot verify it"
+        assert name in common_constants, (
+            f"{name} not found in {_COMMON_LIMITER.name}; the sibling parity guard cannot verify it"
         )
         assert name in metrics_constants, (
             f"{name} not found in {_METRICS_LIMITER.name}; the sibling parity "
@@ -89,9 +89,9 @@ def test_shared_constants_are_in_sync() -> None:
 
     # And their values must be identical.
     for name in _SHARED_CONSTANTS:
-        assert registry_constants[name] == metrics_constants[name], (
+        assert common_constants[name] == metrics_constants[name], (
             f"Sibling limiter drift on {name}: "
-            f"{_REGISTRY_LIMITER.name} has {registry_constants[name]!r} but "
+            f"{_COMMON_LIMITER.name} has {common_constants[name]!r} but "
             f"{_METRICS_LIMITER.name} has {metrics_constants[name]!r}. "
             f"Keep the two limiter copies in sync (see the module docstrings)."
         )

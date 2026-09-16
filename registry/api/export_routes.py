@@ -19,16 +19,17 @@ from pydantic import (
     Field,
 )
 
+from common.scopes.documentdb import DocumentDBScopeRepository
+from common.scopes.factory import get_scope_repository
+
 from ..audit import set_audit_action
 from ..auth.csrf import verify_csrf_token_flexible
 from ..auth.dependencies import nginx_proxied_auth
 from ..repositories.documentdb.custom_entity_repository import DocumentDBCustomEntityRepository
 from ..repositories.documentdb.custom_type_repository import DocumentDBCustomTypeRepository
-from ..repositories.documentdb.scope_repository import DocumentDBScopeRepository
 from ..repositories.factory import (
     get_custom_entity_repository,
     get_custom_type_repository,
-    get_scope_repository,
 )
 
 logging.basicConfig(

@@ -217,7 +217,7 @@ def _patch_upstream(
     client.stream = MagicMock(return_value=stream_cm)
     client.__aenter__ = AsyncMock(return_value=client)
     client.__aexit__ = AsyncMock(return_value=False)
-    return patch("registry.utils.url_guard.shared_guarded_async_client", return_value=client)
+    return patch("common.url_guard.shared_guarded_async_client", return_value=client)
 
 
 def _patch_scope_repo_allow_all():

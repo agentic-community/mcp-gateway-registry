@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from fastapi import HTTPException
 
+from common.exceptions import SkillContentFetchError
 from registry.api.skill_routes import get_skill_content
-from registry.exceptions import SkillContentFetchError
 
 SKILL_PATH: str = "/skills/pdf"
 RAW_URL: str = "https://raw.githubusercontent.com/o/r/main/SKILL.md"

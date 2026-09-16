@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from internal_request_token import verify_generic_proxy_token  # noqa: E402
 
 import auth_server.server as server_module  # noqa: E402
-from registry.utils.outbound_trace_context import (  # noqa: E402
+from common.observability.outbound_trace_context import (  # noqa: E402
     TRACE_CONTEXT_ALLOWED,
     current_outbound_trace_context,
 )

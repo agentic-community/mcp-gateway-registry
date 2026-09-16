@@ -368,7 +368,7 @@ async def _auto_initialize_registry_card():
         import random
         from uuid import uuid4
 
-        from registry.core.config import settings
+        from common.config import settings
         from registry.schemas.registry_card import RegistryContact
         from registry.version import __version__
 
@@ -542,7 +542,7 @@ async def update_registry_card(
     operation = "update" if existing else "create"
 
     # Handle nested contact fields from frontend (flat) to backend (nested)
-    from registry.core.config import settings
+    from common.config import settings
     from registry.schemas.registry_card import RegistryContact
 
     if existing:
@@ -779,13 +779,13 @@ async def _audit_cloud_hint_set(
     """Emit an audit log entry for a cloud-provider hint write."""
     import uuid as _uuid
 
-    from ..audit.models import (
+    from common.audit.models import (
         Action,
         Identity,
         RegistryApiAccessRecord,
     )
-    from ..audit.models import Request as AuditRequest
-    from ..audit.models import Response as AuditResponse
+    from common.audit.models import Request as AuditRequest
+    from common.audit.models import Response as AuditResponse
 
     audit_logger = getattr(request.app.state, "audit_logger", None)
     if not audit_logger:

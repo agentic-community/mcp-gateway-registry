@@ -618,7 +618,7 @@ variable "security_add_pending_tag" {
 variable "storage_backend" {
   description = <<-DESC
     Storage backend. Accepted values (mirrors root variables.tf and
-    registry/core/config.py ALLOWED_STORAGE_BACKENDS): file, documentdb,
+    common/config.py ALLOWED_STORAGE_BACKENDS): file, documentdb,
     mongodb-ce, mongodb, mongodb-atlas. mongodb and mongodb-atlas are
     aliases for mongodb-ce at the Python repository layer.
   DESC

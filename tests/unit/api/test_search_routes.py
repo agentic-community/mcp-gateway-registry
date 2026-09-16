@@ -1211,7 +1211,7 @@ class TestSemanticSearchBackendUrlRedaction:
 
     @staticmethod
     def _with_gateway():
-        from registry.core.config import DeploymentMode
+        from common.config import DeploymentMode
 
         return patch(
             "registry.services.visibility.settings.deployment_mode",
@@ -1220,7 +1220,7 @@ class TestSemanticSearchBackendUrlRedaction:
 
     @staticmethod
     def _registry_only():
-        from registry.core.config import DeploymentMode
+        from common.config import DeploymentMode
 
         return patch(
             "registry.services.visibility.settings.deployment_mode",
@@ -1319,7 +1319,7 @@ class TestEndpointUrlAppendMcpPath:
 
     @staticmethod
     def _with_gateway():
-        from registry.core.config import DeploymentMode
+        from common.config import DeploymentMode
 
         return patch(
             "registry.api.search_routes.settings.deployment_mode",

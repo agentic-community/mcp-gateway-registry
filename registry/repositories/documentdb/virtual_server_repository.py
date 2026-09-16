@@ -15,14 +15,15 @@ from typing import (
 from motor.motor_asyncio import AsyncIOMotorCollection
 from pymongo.errors import DuplicateKeyError
 
-from ...exceptions import (
+from common.exceptions import (
     VirtualServerAlreadyExistsError,
     VirtualServerServiceError,
 )
+from common.storage.client import get_collection_name, get_documentdb_client
+
 from ...schemas.virtual_server_models import VirtualServerConfig
 from ..interfaces import VirtualServerRepositoryBase
 from ._identity_url_sidecar import ensure_is_proxied_index
-from .client import get_collection_name, get_documentdb_client
 
 # Configure logging
 logging.basicConfig(

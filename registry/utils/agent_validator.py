@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 import httpx
 from pydantic import BaseModel
 
-from registry.common.log_redaction import redact_url
+from common.log_redaction import redact_url
 from registry.schemas.agent_models import (
     AgentCard,
     SecurityScheme,
@@ -215,8 +215,8 @@ def _check_endpoint_reachability(
     # a validated public IP (proxy profile) rather than fetch an arbitrary
     # internal target. A blocked URL is reported as unreachable, not raised,
     # because reachability is advisory and must not become a validation bypass.
-    from ..exceptions import UrlValidationError
-    from .url_guard import PROXY_PROFILE, guarded_client
+    from common.exceptions import UrlValidationError
+    from common.url_guard import PROXY_PROFILE, guarded_client
 
     try:
         # Same origin rule as the nginx card route and _build_agent_health_urls:

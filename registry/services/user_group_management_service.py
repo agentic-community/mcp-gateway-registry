@@ -18,7 +18,7 @@ from datetime import datetime
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo.errors import DuplicateKeyError
 
-from registry.repositories.documentdb.client import get_documentdb_client
+from common.storage.client import get_documentdb_client
 from registry.schemas.idp_user_group import (
     MANUAL_PROVIDER,
     IdPUserGroup,

@@ -159,7 +159,7 @@ class TestGetServerVersionsAuthz:
         self, test_client_regular, mock_server_service, mock_settings, sample_versions
     ):
         """proxy_pass_url stripped from every version for a non-admin in with-gateway mode."""
-        from registry.core.config import DeploymentMode
+        from common.config import DeploymentMode
 
         mock_settings.deployment_mode = DeploymentMode.WITH_GATEWAY
         mock_server_service.user_can_access_server_path.return_value = True
@@ -181,7 +181,7 @@ class TestGetServerVersionsAuthz:
         self, test_client_regular, mock_server_service, sample_versions
     ):
         """proxy_pass_url retained for a non-admin in registry-only mode."""
-        from registry.core.config import DeploymentMode
+        from common.config import DeploymentMode
 
         mock_server_service.user_can_access_server_path.return_value = True
         mock_server_service.get_server_versions.return_value = {
@@ -203,7 +203,7 @@ class TestGetServerVersionsAuthz:
         self, test_client_admin, mock_server_service, mock_settings, sample_versions
     ):
         """Admin always sees proxy_pass_url, even in with-gateway mode."""
-        from registry.core.config import DeploymentMode
+        from common.config import DeploymentMode
 
         mock_settings.deployment_mode = DeploymentMode.WITH_GATEWAY
         mock_server_service.get_server_versions.return_value = {

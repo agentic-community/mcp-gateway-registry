@@ -32,7 +32,7 @@ class TestBackfill:
         reload = AsyncMock(return_value=True)
 
         with (
-            patch("registry.repositories.factory.get_scope_repository", return_value=repo),
+            patch("common.scopes.factory.get_scope_repository", return_value=repo),
             patch("registry.services.scope_service.trigger_auth_server_reload", reload),
         ):
             result = await module._run_backfill(dry_run=False)
@@ -51,7 +51,7 @@ class TestBackfill:
         reload = AsyncMock(return_value=True)
 
         with (
-            patch("registry.repositories.factory.get_scope_repository", return_value=repo),
+            patch("common.scopes.factory.get_scope_repository", return_value=repo),
             patch("registry.services.scope_service.trigger_auth_server_reload", reload),
         ):
             result = await module._run_backfill(dry_run=True)
@@ -68,7 +68,7 @@ class TestBackfill:
         reload = AsyncMock(return_value=True)
 
         with (
-            patch("registry.repositories.factory.get_scope_repository", return_value=repo),
+            patch("common.scopes.factory.get_scope_repository", return_value=repo),
             patch("registry.services.scope_service.trigger_auth_server_reload", reload),
         ):
             result = await module._run_backfill(dry_run=False)

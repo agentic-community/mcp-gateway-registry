@@ -49,7 +49,7 @@ RUN uv sync --frozen --no-dev
 
 # Copy only the application source directories needed (NOT the entire repo)
 COPY registry/ /app/registry/
-COPY auth_server/ /app/auth_server/
+COPY common/   /app/common/
 COPY api/ /app/api/
 COPY scripts/ /app/scripts/
 COPY cli/examples/ /app/cli/examples/
@@ -160,7 +160,7 @@ RUN chmod +x /app/registry-entrypoint.sh
 
 # Copy application code from backend builder
 COPY --from=backend-builder --chown=appuser:appuser /app/registry /app/registry
-COPY --from=backend-builder --chown=appuser:appuser /app/auth_server /app/auth_server
+COPY --from=backend-builder --chown=appuser:appuser /app/common /app/common
 COPY --from=backend-builder --chown=appuser:appuser /app/api /app/api
 COPY --from=backend-builder --chown=appuser:appuser /app/scripts /app/scripts
 COPY --from=backend-builder --chown=appuser:appuser /app/cli/examples /app/cli/examples

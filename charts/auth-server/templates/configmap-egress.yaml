@@ -12,7 +12,7 @@ lives in the chart-managed env secret / the stack shared-secret. Wired in via
 */ -}}
 {{- if .Values.egressAuth.enabled }}
 {{- /*
-EGRESS_OAUTH_CALLBACK_BASE_URL: the auth-server imports registry.core.config,
+EGRESS_OAUTH_CALLBACK_BASE_URL: the auth-server imports common.config,
 whose startup validation REQUIRES this whenever EGRESS_AUTH_ENABLED=true (it
 raises ValueError otherwise and the pod crash-loops). The auth-server never uses
 the value itself, but it must be present + non-empty to pass validation. Derive

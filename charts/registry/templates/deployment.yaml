@@ -6,7 +6,7 @@
 {{- /* Fail-fast validation of user-supplied extraEnv */ -}}
 {{- include "registry.validateExtraEnv" . -}}
 {{- /* Forward proxy: NO_PROXY must exclude the cloud credential endpoints.
-       Mirrors the startup check in registry/utils/url_guard.py so a bad config
+       Mirrors the startup check in common/url_guard.py so a bad config
        fails at `helm install` rather than as a CrashLoopBackOff. Setting
        HTTP_PROXY re-points every proxy-aware SDK in the process, so the AWS SDK
        would send IAM credential requests to the proxy, over plain HTTP and from

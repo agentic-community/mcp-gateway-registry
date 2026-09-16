@@ -1658,8 +1658,8 @@ class TestUpdateAgent:
     async def test_proxied_get_put_preserves_backend_and_interfaces(
         self, test_app, mock_user_context, admin
     ):
+        from common.config import DeploymentMode
         from registry.api import agent_routes
-        from registry.core.config import DeploymentMode
         from registry.schemas.agent_models import AgentInterface
 
         gateway = "https://gw.example.com/agent/flight-booking/"
@@ -1712,8 +1712,8 @@ class TestUpdateAgent:
 
     @pytest.mark.asyncio
     async def test_proxied_put_rejects_changed_gateway_interface(self, test_app, mock_user_context):
+        from common.config import DeploymentMode
         from registry.api import agent_routes
-        from registry.core.config import DeploymentMode
         from registry.schemas.agent_models import AgentInterface
 
         backend = "https://backend.example.com/a2a"
@@ -1747,8 +1747,8 @@ class TestUpdateAgent:
 
     @pytest.mark.asyncio
     async def test_proxied_put_without_interfaces_keeps_backend(self, test_app, sample_agent_card):
+        from common.config import DeploymentMode
         from registry.api import agent_routes
-        from registry.core.config import DeploymentMode
 
         gateway = "https://gw.example.com/agent/test-agent/"
         sample_agent_card.url = gateway

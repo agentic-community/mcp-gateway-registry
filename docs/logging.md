@@ -36,7 +36,7 @@ registry / auth-server
 ### What does NOT go through this pipeline
 
 Audit records are **not** application logs and never enter the handlers above.
-`registry.audit.sink` emits them on the `registry.audit.records` logger, which
+`common.audit.sink` emits them on the `registry.audit.records` logger, which
 has `propagate = False` and its own dedicated handler, so an audit record body
 never reaches the rotating file or the `application_logs` collection. That
 matters because an audit record carries durable IdP identity claims

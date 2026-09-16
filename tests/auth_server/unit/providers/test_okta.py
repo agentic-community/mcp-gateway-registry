@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 import jwt as pyjwt
 import pytest
 
-from auth_server.providers.okta import OktaProvider
+from common.providers.okta import OktaProvider
 
 # =============================================================================
 # INITIALIZATION TESTS
@@ -56,7 +56,7 @@ class TestOktaProviderInit:
 class TestOktaJWKS:
     """Tests for JWKS retrieval and caching."""
 
-    @patch("auth_server.providers.okta.requests.get")
+    @patch("common.providers.okta.requests.get")
     def test_get_jwks_success(self, mock_get):
         """Test successful JWKS retrieval."""
         mock_jwks = {"keys": [{"kid": "key1", "kty": "RSA"}]}
@@ -71,7 +71,7 @@ class TestOktaJWKS:
         assert result == mock_jwks
         mock_get.assert_called_once()
 
-    @patch("auth_server.providers.okta.requests.get")
+    @patch("common.providers.okta.requests.get")
     def test_get_jwks_caching(self, mock_get):
         """Test JWKS cache returns cached data within TTL."""
         mock_jwks = {"keys": [{"kid": "key1", "kty": "RSA"}]}
@@ -87,7 +87,7 @@ class TestOktaJWKS:
         # Should only fetch once due to caching
         assert mock_get.call_count == 1
 
-    @patch("auth_server.providers.okta.requests.get")
+    @patch("common.providers.okta.requests.get")
     def test_get_jwks_cache_expiration(self, mock_get):
         """Test JWKS cache expires after TTL."""
         mock_jwks = {"keys": [{"kid": "key1", "kty": "RSA"}]}
@@ -118,7 +118,7 @@ class TestOktaJWKS:
 class TestOktaTokenValidation:
     """Tests for token validation."""
 
-    @patch("auth_server.providers.okta.requests.get")
+    @patch("common.providers.okta.requests.get")
     def test_validate_token_success(self, mock_get):
         """Test successful token validation with correct claim extraction."""
         mock_jwks = {"keys": [{"kid": "test-key-id-1", "kty": "RSA"}]}
@@ -143,8 +143,8 @@ class TestOktaTokenValidation:
             "iat": now,
         }
 
-        with patch("auth_server.providers.okta.jwt.get_unverified_header") as mock_header:
-            with patch("auth_server.providers.okta.jwt.decode") as mock_decode:
+        with patch("common.providers.okta.jwt.get_unverified_header") as mock_header:
+            with patch("common.providers.okta.jwt.decode") as mock_decode:
                 mock_header.return_value = {"kid": "test-key-id-1"}
                 mock_decode.return_value = payload
 
@@ -167,11 +167,11 @@ class TestOktaTokenValidation:
         provider = OktaProvider("dev-123.okta.com", "cid", "cs")
 
         with patch.object(provider, "get_jwks", return_value={"keys": [{"kid": "k1"}]}):
-            with patch("auth_server.providers.okta.jwt.get_unverified_header") as mock_header:
+            with patch("common.providers.okta.jwt.get_unverified_header") as mock_header:
                 mock_header.return_value = {"kid": "k1"}
                 with patch("jwt.PyJWK") as mock_pyjwk:
                     mock_pyjwk.return_value.key = MagicMock()
-                    with patch("auth_server.providers.okta.jwt.decode") as mock_decode:
+                    with patch("common.providers.okta.jwt.decode") as mock_decode:
                         from jwt.exceptions import ExpiredSignatureError
 
                         mock_decode.side_effect = ExpiredSignatureError("Token has expired")
@@ -184,7 +184,7 @@ class TestOktaTokenValidation:
         provider = OktaProvider("dev-123.okta.com", "cid", "cs")
 
         with patch.object(provider, "get_jwks", return_value={"keys": []}):
-            with patch("auth_server.providers.okta.jwt.get_unverified_header") as mock_header:
+            with patch("common.providers.okta.jwt.get_unverified_header") as mock_header:
                 mock_header.return_value = {}  # No kid
 
                 with pytest.raises(ValueError, match="kid"):
@@ -233,7 +233,7 @@ class TestOktaTokenValidation:
 class TestOktaOAuth2:
     """Tests for OAuth2 flows."""
 
-    @patch("auth_server.providers.okta.requests.post")
+    @patch("common.providers.okta.requests.post")
     def test_exchange_code_for_token(self, mock_post):
         """Test OAuth2 code exchange sends correct parameters."""
         mock_response = MagicMock()
@@ -273,7 +273,7 @@ class TestOktaOAuth2:
         assert "client_id=cid" in url
         assert "post_logout_redirect_uri" in url
 
-    @patch("auth_server.providers.okta.requests.post")
+    @patch("common.providers.okta.requests.post")
     def test_refresh_token(self, mock_post):
         """Test token refresh sends correct parameters."""
         mock_response = MagicMock()
@@ -299,7 +299,7 @@ class TestOktaOAuth2:
 class TestOktaM2M:
     """Tests for M2M client credentials flow."""
 
-    @patch("auth_server.providers.okta.requests.post")
+    @patch("common.providers.okta.requests.post")
     def test_get_m2m_token(self, mock_post):
         """Test client credentials flow with M2M credentials."""
         mock_response = MagicMock()
@@ -362,7 +362,7 @@ class TestOktaFactoryIntegration:
 
         import importlib
 
-        import auth_server.providers.factory as factory_module
+        import common.providers.factory as factory_module
 
         importlib.reload(factory_module)
 
@@ -378,7 +378,7 @@ class TestOktaAuthorizationServerMetadata:
         """Org server (no OKTA_AUTH_SERVER_ID) uses /oauth2/v1/* endpoints."""
         monkeypatch.delenv("OKTA_AUTH_SERVER_ID", raising=False)
 
-        from auth_server.providers.okta import OktaProvider
+        from common.providers.okta import OktaProvider
 
         provider = OktaProvider(
             okta_domain="dev-123456.okta.com",
@@ -399,7 +399,7 @@ class TestOktaAuthorizationServerMetadata:
         """Custom auth server uses /oauth2/{auth_server_id}/v1/* endpoints."""
         monkeypatch.setenv("OKTA_AUTH_SERVER_ID", "custom-as-1")
 
-        from auth_server.providers.okta import OktaProvider
+        from common.providers.okta import OktaProvider
 
         provider = OktaProvider(
             okta_domain="dev-123456.okta.com",

@@ -221,7 +221,7 @@ const UiPermissionEditor: React.FC<UiPermissionEditorProps> = ({
 }) => {
   // MCP Server / Agent mutation scopes granted for the literal "all" confer
   // FULL registry admin on the whole group (see
-  // registry/auth/privileged_constants.py::is_admin_conferring_action). To keep
+  // common/auth/privileged_constants.py::is_admin_conferring_action). To keep
   // the UI from ever silently promoting a group to admin, these scopes are
   // granted with the "*" wildcard instead: "*" grants the mutation across every
   // server/agent WITHOUT admin (issue #663), which is what the checkbox intends.

@@ -47,7 +47,7 @@ logger = logging.getLogger(__name__)
 _DISCOVERY_SCOPES: tuple[str, ...] = ("list_agents", "list_skills")
 
 # Reserved wildcard server names the import guard refuses in server_access.
-# Must match registry.repositories.documentdb.scope_repository.
+# Must match common.scopes.documentdb.
 _RESERVED_SERVER_NAMES: frozenset[str] = frozenset({"all", "*"})
 
 # The management CLI this audit drives. Resolved relative to the repo root

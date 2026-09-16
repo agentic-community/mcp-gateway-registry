@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pymongo.errors import DuplicateKeyError
 
-from registry.repositories.documentdb.egress_operational_repository import (
+from common.storage.egress_operational_repository import (
     EgressOperationalRepository,
 )
 

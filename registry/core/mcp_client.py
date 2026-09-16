@@ -32,8 +32,9 @@ from mcp.types import (
 )
 from pydantic import ValidationError
 
-from ..common.log_redaction import redact_url
-from ..utils.outbound_trace_context import outbound_trace_context_blocked
+from common.log_redaction import redact_url
+from common.observability.outbound_trace_context import outbound_trace_context_blocked
+
 from ..utils.tool_annotations import tool_metadata_fields
 from .backend_oauth import RESOLVED_BEARER_KEY as _BACKEND_OAUTH_TOKEN_KEY
 from .backend_oauth import with_bearer as _with_backend_oauth
@@ -108,7 +109,7 @@ def _mcp_guard_profile(
         UrlValidationError: The URL does not match the exact built-in identity
             its registered target claims.
     """
-    from ..utils.url_guard import proxy_profile_for_entity_target
+    from common.url_guard import proxy_profile_for_entity_target
 
     identity = server_info or {}
     entity_path = identity.get("path") or identity.get("service_path")
@@ -135,8 +136,8 @@ def _assert_mcp_url_fetchable(
     Returns:
         True if the URL passed validation and may be connected to, else False.
     """
-    from ..exceptions import UrlValidationError
-    from ..utils.url_guard import validate_url
+    from common.exceptions import UrlValidationError
+    from common.url_guard import validate_url
 
     try:
         validate_url(url, profile=_mcp_guard_profile(url, server_info))
@@ -270,7 +271,7 @@ async def _discover_tools(
 
 def _tls_context() -> ssl.SSLContext:
     """The registry's TLS trust for httpx2 (imported here, as url_guard is above)."""
-    from ..utils.url_guard import egress_ssl_context
+    from common.url_guard import egress_ssl_context
 
     return egress_ssl_context()
 

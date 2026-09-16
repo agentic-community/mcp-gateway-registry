@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 import httpx
 import jwt
 
-from ..core.config import settings
+from common.config import settings
 
 # Configure logging
 logging.basicConfig(

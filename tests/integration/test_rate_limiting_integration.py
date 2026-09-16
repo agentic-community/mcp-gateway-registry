@@ -14,10 +14,10 @@ import uuid
 
 import pytest
 
-from registry.rate_limiting.definitions_repository import DefinitionsRepository
-from registry.rate_limiting.documentdb_backend import DocumentDBRateLimiterBackend
-from registry.rate_limiting.limiter import RateLimiter
-from registry.rate_limiting.models import RateLimitDefinition
+from common.rate_limiting.definitions_repository import DefinitionsRepository
+from common.rate_limiting.documentdb_backend import DocumentDBRateLimiterBackend
+from common.rate_limiting.limiter import RateLimiter
+from common.rate_limiting.models import RateLimitDefinition
 
 # These tests count allowed requests, so a counter call must never time out.
 # The production default (0.25 s) is shorter than a slow CI MongoDB call, and a

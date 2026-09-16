@@ -1,7 +1,7 @@
 """Unit tests for ProxyableMixin, resolve_proxy_target, and the SSRF egress guard.
 
 _assert_egress_allowed is a best-effort STATIC egress check that delegates to the
-canonical registry.utils.url_guard (PROXY_PROFILE, resolve=False), whose inline
+canonical common.url_guard (PROXY_PROFILE, resolve=False), whose inline
 IP classifier is exhaustively tested in tests/unit/utils/test_url_guard.py. It is
 deliberately weaker than the fetch-time pinned transport (it does not resolve
 DNS); the authoritative rebind defense is that transport + the network egress
@@ -42,8 +42,7 @@ def _set_allow_private(monkeypatch, value: bool) -> None:
     cache must be cleared for a test that flips the flag, or the delegated guard
     reads a stale allowlist.
     """
-    from registry.core import config
-    from registry.utils import url_guard
+    from common import config, url_guard
 
     monkeypatch.setattr(config.settings, "gateway_proxy_allow_private_targets", value, raising=True)
     url_guard._proxy_allowlist.cache_clear()
@@ -314,7 +313,7 @@ class TestClientMaxBodySizeValidator:
 
     @pytest.mark.parametrize("good", ["1m", "512k", "2G", "10485760", "1M", "1024K"])
     def test_valid_tokens_accepted(self, monkeypatch, good):
-        from registry.core.config import Settings
+        from common.config import Settings
 
         s = Settings(gateway_generic_client_max_body_size=good)
         assert s.gateway_generic_client_max_body_size == good
@@ -323,7 +322,7 @@ class TestClientMaxBodySizeValidator:
     def test_invalid_tokens_rejected(self, monkeypatch, bad):
         from pydantic import ValidationError
 
-        from registry.core.config import Settings
+        from common.config import Settings
 
         with pytest.raises(ValidationError):
             Settings(gateway_generic_client_max_body_size=bad)
@@ -368,7 +367,7 @@ class TestGatewayProxyPrefixValidator:
 
     @pytest.mark.parametrize("good", ["gateway", "proxy", "gw_1", "edge-node", "/gateway/"])
     def test_valid_prefixes_accepted(self, good):
-        from registry.core.config import Settings
+        from common.config import Settings
 
         s = Settings(gateway_proxy_prefix=good)
         # Stored normalized (stripped of surrounding slashes).
@@ -380,7 +379,7 @@ class TestGatewayProxyPrefixValidator:
     def test_invalid_prefixes_rejected(self, bad):
         from pydantic import ValidationError
 
-        from registry.core.config import Settings
+        from common.config import Settings
 
         with pytest.raises(ValidationError):
             Settings(gateway_proxy_prefix=bad)
@@ -413,8 +412,8 @@ class TestTargetIdentity:
         assert result == "invalid:http://user:pass@host/"
 
     def test_monkeypatched_rejection_returns_marker(self, monkeypatch):
-        from registry.exceptions import UrlValidationError
-        from registry.utils import url_guard
+        from common import url_guard
+        from common.exceptions import UrlValidationError
 
         def _boom(url):
             raise UrlValidationError(url, "forced")

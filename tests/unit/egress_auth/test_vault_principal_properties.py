@@ -52,22 +52,22 @@ from hypothesis import strategies as st
 import registry.api.egress_auth_routes as routes
 import registry.api.egress_oauth_facade_routes as facade
 import registry.api.server_routes as server_routes
+from common.egress_auth.fallback_key import username_fallback_key
+from common.egress_auth.schemas import (
+    EgressConnection,
+    OAuthState,
+)
+from common.egress_auth.session_vault_user import session_vault_user_id
+from common.secrets.interfaces import SecretStoreBase
 from registry.auth.session_cookie import request_session_cookie
 from registry.egress_auth import (
     oauth_engine,
     state_codec,
 )
-from registry.egress_auth.fallback_key import username_fallback_key
-from registry.egress_auth.schemas import (
-    EgressConnection,
-    OAuthState,
-)
 from registry.egress_auth.service import (
     EgressAuthService,
     vault_principal,
 )
-from registry.egress_auth.session_vault_user import session_vault_user_id
-from registry.secrets.interfaces import SecretStoreBase
 from registry.utils.credential_encryption import encrypt_credential
 
 _CANONICAL_PER_USER_METHOD = "oauth2"

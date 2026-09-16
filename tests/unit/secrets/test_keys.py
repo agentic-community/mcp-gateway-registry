@@ -8,8 +8,8 @@ and must round-trip identically.
 
 import pytest
 
+from common.secrets import keys
 from registry.egress_auth.service import is_per_user_auth_method
-from registry.secrets import keys
 
 
 @pytest.mark.unit

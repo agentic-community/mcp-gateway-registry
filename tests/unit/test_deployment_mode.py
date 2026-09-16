@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from registry.core.config import (
+from common.config import (
     DeploymentMode,
     RegistryMode,
     Settings,
@@ -131,7 +131,7 @@ class TestA2AReverseProxyModeBanner:
     """The startup banner fires only when the flag is set but inert."""
 
     def test_banner_prints_when_flag_on_but_registry_only(self, capsys):
-        from registry.core.config import print_a2a_reverse_proxy_mode_banner
+        from common.config import print_a2a_reverse_proxy_mode_banner
 
         settings = Settings(
             deployment_mode=DeploymentMode.REGISTRY_ONLY,
@@ -143,7 +143,7 @@ class TestA2AReverseProxyModeBanner:
         assert "registry-only" in out.lower()
 
     def test_banner_silent_when_effective(self, capsys):
-        from registry.core.config import print_a2a_reverse_proxy_mode_banner
+        from common.config import print_a2a_reverse_proxy_mode_banner
 
         settings = Settings(
             deployment_mode=DeploymentMode.WITH_GATEWAY,
@@ -153,7 +153,7 @@ class TestA2AReverseProxyModeBanner:
         assert capsys.readouterr().out == ""
 
     def test_banner_silent_when_flag_off(self, capsys):
-        from registry.core.config import print_a2a_reverse_proxy_mode_banner
+        from common.config import print_a2a_reverse_proxy_mode_banner
 
         settings = Settings(
             deployment_mode=DeploymentMode.REGISTRY_ONLY,
@@ -228,8 +228,8 @@ class TestVersionEndpointUiTitle:
     ):
         from fastapi.testclient import TestClient
 
+        from common import config as config_module
         from registry.api import system_routes
-        from registry.core import config as config_module
         from registry.main import app
 
         settings = Settings(deployment_mode=deployment_mode, ui_title=ui_title)
@@ -287,7 +287,7 @@ from unittest.mock import MagicMock, patch
 class TestNginxServiceDeploymentMode:
     """Test nginx service respects deployment mode."""
 
-    @patch("registry.core.nginx_service.NGINX_UPDATES_SKIPPED")
+    @patch("registry.core.nginx_service.nginx_updates_skipped_total")
     @patch("registry.core.nginx_service.settings")
     @patch("registry.core.nginx_service.Path")
     def test_generate_config_skipped_in_registry_only(
@@ -316,7 +316,7 @@ class TestNginxServiceDeploymentMode:
         mock_counter.labels.assert_called_with(operation="generate_config")
         mock_counter.labels().inc.assert_called_once()
 
-    @patch("registry.core.nginx_service.NGINX_UPDATES_SKIPPED")
+    @patch("registry.core.nginx_service.nginx_updates_skipped_total")
     @patch("registry.core.nginx_service.settings")
     @patch("registry.core.nginx_service.Path")
     def test_reload_nginx_skipped_in_registry_only(
@@ -363,7 +363,7 @@ class TestInternalDeploymentClassification:
         """Apply the correction to a patched settings and return the result type."""
         from unittest.mock import patch
 
-        from registry.core.config import InternalDeploymentType, Settings
+        from common.config import InternalDeploymentType, Settings
 
         settings = Settings()
         object.__setattr__(settings, "internal_only_deployment", internal_only)
@@ -378,28 +378,28 @@ class TestInternalDeploymentClassification:
 
     def test_not_internal_keeps_none(self):
         """internal_only=False with NONE type stays NONE (the common default case)."""
-        from registry.core.config import InternalDeploymentType
+        from common.config import InternalDeploymentType
 
         result, Enum = self._run_with(False, InternalDeploymentType.NONE)
         assert result == Enum.NONE
 
     def test_not_internal_with_workshop_corrected_to_none(self):
         """A non-none type with internal_only=False is corrected to NONE."""
-        from registry.core.config import InternalDeploymentType
+        from common.config import InternalDeploymentType
 
         result, Enum = self._run_with(False, InternalDeploymentType.WORKSHOP)
         assert result == Enum.NONE
 
     def test_internal_unset_defaults_to_dev(self):
         """internal_only=True with NONE type defaults to DEV."""
-        from registry.core.config import InternalDeploymentType
+        from common.config import InternalDeploymentType
 
         result, Enum = self._run_with(True, InternalDeploymentType.NONE)
         assert result == Enum.DEV
 
     def test_internal_workshop_preserved(self):
         """internal_only=True with an explicit type keeps that type."""
-        from registry.core.config import InternalDeploymentType
+        from common.config import InternalDeploymentType
 
         result, Enum = self._run_with(True, InternalDeploymentType.WORKSHOP)
         assert result == Enum.WORKSHOP

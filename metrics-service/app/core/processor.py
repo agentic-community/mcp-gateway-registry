@@ -60,7 +60,7 @@ _MAX_LABEL_CARDINALITY: int = _int_from_env("METRICS_MAX_LABEL_CARDINALITY", 150
 # type named longer than "rest-endpoint" would truncate, and a truncated key
 # matches no scope rule, which defeats the label's purpose -- pointing an operator
 # at the rule to write after a 403. Kept in sync with the registry-side copy in
-# registry/observability/label_bounding.py (tests/unit/observability pins this).
+# common/observability/label_bounding.py (tests/unit/observability pins this).
 _MAX_LABEL_LENGTH: int = _int_from_env("METRICS_MAX_LABEL_LENGTH", 96)
 
 # Sentinel emitted once a bounded label exceeds the distinct-value cap. Groups

@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from registry.repositories.documentdb.scope_repository import DocumentDBScopeRepository
+from common.scopes.documentdb import DocumentDBScopeRepository
 
 
 def _make_cursor(items: list[dict]) -> MagicMock:

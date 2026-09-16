@@ -800,9 +800,9 @@ def test_dcr_groups_authorize_gateway_and_refresh_removes_revoked_grants(keycloa
         jwks = client.get(f"/realms/{REALM}/protocol/openid-connect/certs").json()
         monkeypatch.syspath_prepend(str(ROOT / "auth_server"))
         from fastapi.testclient import TestClient
-        from providers.keycloak import KeycloakProvider
 
         from auth_server import server
+        from common.providers.keycloak import KeycloakProvider
 
         provider = KeycloakProvider(
             keycloak_url=str(client.base_url),

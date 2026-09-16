@@ -9,7 +9,7 @@ _validate_egress_auth_config checks run in Settings.__init__:
 
 import pytest
 
-from registry.core.config import ALLOWED_SECRET_STORES, Settings
+from common.config import ALLOWED_SECRET_STORES, Settings
 
 
 def _valid_egress_kwargs(**overrides):

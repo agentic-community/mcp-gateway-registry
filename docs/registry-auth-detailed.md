@@ -1391,7 +1391,7 @@ class ServerService:
 #### Configuration Management
 
 ```python
-# registry/core/config.py
+# common/config.py
 class Settings(BaseSettings):
     """Centralized configuration with environment variable support"""
 
@@ -1456,7 +1456,7 @@ COGNITO_REGION=us-east-1
 
 ```python
 # Automatic detection and configuration
-# registry/core/config.py
+# common/config.py
 
 @property
 def is_local_dev(self) -> bool:
@@ -1516,7 +1516,7 @@ else:
 #### Secret Key Management
 
 ```python
-# registry/core/config.py
+# common/config.py
 def __init__(self, **kwargs):
     super().__init__(**kwargs)
     # Generate secret key if not provided

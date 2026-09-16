@@ -561,7 +561,7 @@ The known internal instances are typically the longest-running, highest-activity
 
 ### Step 6c: Run Liveness Analysis
 
-Classify customer (non-internal) instances into liveness tiers based on recent heartbeat activity. Registry heartbeats are emitted once per 24 hours by default (`MCP_TELEMETRY_HEARTBEAT_INTERVAL_MINUTES=1440`, see [registry/core/telemetry.py](../../../registry/core/telemetry.py) and [registry/core/config.py](../../../registry/core/config.py)), which makes heartbeat counts a direct proxy for "is this deployment still running".
+Classify customer (non-internal) instances into liveness tiers based on recent heartbeat activity. Registry heartbeats are emitted once per 24 hours by default (`MCP_TELEMETRY_HEARTBEAT_INTERVAL_MINUTES=1440`, see [registry/core/telemetry.py](../../../registry/core/telemetry.py) and [common/config.py](../../../common/config.py)), which makes heartbeat counts a direct proxy for "is this deployment still running".
 
 The script produces two files:
 - `liveness-YYYY-MM-DD.md` -- a pre-formatted markdown section (tier summary table, confirmed-alive instance list, cloud/compute/auth breakdowns) ready to embed in the report

@@ -20,7 +20,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from registry.auth.internal import validate_internal_session_secret
+from common.auth.internal import validate_internal_session_secret
 from registry.repositories.factory import get_backend_session_repository
 from registry.schemas.backend_session_models import (
     CreateClientSessionRequest,

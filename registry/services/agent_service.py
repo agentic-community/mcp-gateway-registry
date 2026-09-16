@@ -11,8 +11,10 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from ..core.metrics import ASSET_ID_CONFLICT_TOTAL
-from ..exceptions import AssetIdConflictError
+from common.exceptions import AssetIdConflictError
+from common.url_guard import validate_agent_url
+
+from ..observability.meters import registry_asset_id_conflict_total
 from ..repositories.factory import get_agent_repository, get_search_repository
 from ..repositories.interfaces import AgentRepositoryBase, SearchRepositoryBase
 from ..schemas.agent_models import AgentCard
@@ -21,7 +23,6 @@ from ..schemas.proxy_mixin import (
     effective_proxy_target,
     validate_and_pin_proxy_target,
 )
-from ..utils.url_guard import validate_agent_url
 from .visibility import gateway_routable_agent_interfaces
 
 logger = logging.getLogger(__name__)
@@ -125,7 +126,7 @@ class AgentService:
         # collide with an existing agent. Raise -> route maps to 409.
         if agent_card.id and await self._repo.find_by_id(agent_card.id):
             logger.warning(f"Agent registration rejected: id '{agent_card.id}' already exists")
-            ASSET_ID_CONFLICT_TOTAL.labels(asset_type="agent").inc()
+            registry_asset_id_conflict_total.labels(asset_type="agent").inc()
             raise AssetIdConflictError(asset_type="agent", asset_id=agent_card.id)
 
         agent_card = await self._repo.create(agent_card)

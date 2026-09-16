@@ -21,10 +21,10 @@ pytestmark = [pytest.mark.unit]
 
 
 class TestCounterAdapter:
-    """Tests for registry.observability._compat._CounterAdapter."""
+    """Tests for common.observability._compat._CounterAdapter."""
 
     def test_labels_then_inc_calls_underlying_add(self):
-        from registry.observability._compat import _CounterAdapter
+        from common.observability._compat import _CounterAdapter
 
         otel_counter = MagicMock()
         adapter = _CounterAdapter(otel_counter)
@@ -33,7 +33,7 @@ class TestCounterAdapter:
         otel_counter.add.assert_called_once_with(1.0, {"status": "success", "outcome": "ok"})
 
     def test_labels_returns_new_instance_not_self(self):
-        from registry.observability._compat import _CounterAdapter
+        from common.observability._compat import _CounterAdapter
 
         otel_counter = MagicMock()
         adapter = _CounterAdapter(otel_counter)
@@ -45,7 +45,7 @@ class TestCounterAdapter:
         assert adapter_with_labels._pending_attrs == {"status": "success"}
 
     def test_inc_with_custom_value(self):
-        from registry.observability._compat import _CounterAdapter
+        from common.observability._compat import _CounterAdapter
 
         otel_counter = MagicMock()
         adapter = _CounterAdapter(otel_counter)
@@ -54,7 +54,7 @@ class TestCounterAdapter:
         otel_counter.add.assert_called_once_with(42.0, {"category": "bulk"})
 
     def test_int_label_values_coerced_to_str(self):
-        from registry.observability._compat import _CounterAdapter
+        from common.observability._compat import _CounterAdapter
 
         otel_counter = MagicMock()
         adapter = _CounterAdapter(otel_counter)
@@ -63,7 +63,7 @@ class TestCounterAdapter:
         otel_counter.add.assert_called_once_with(1.0, {"top_k": "5"})
 
     def test_inc_without_labels_uses_empty_attrs(self):
-        from registry.observability._compat import _CounterAdapter
+        from common.observability._compat import _CounterAdapter
 
         otel_counter = MagicMock()
         adapter = _CounterAdapter(otel_counter)
@@ -73,10 +73,10 @@ class TestCounterAdapter:
 
 
 class TestHistogramAdapter:
-    """Tests for registry.observability._compat._HistogramAdapter."""
+    """Tests for common.observability._compat._HistogramAdapter."""
 
     def test_labels_then_set_calls_underlying_record(self):
-        from registry.observability._compat import _HistogramAdapter
+        from common.observability._compat import _HistogramAdapter
 
         otel_histogram = MagicMock()
         adapter = _HistogramAdapter(otel_histogram)
@@ -85,7 +85,7 @@ class TestHistogramAdapter:
         otel_histogram.record.assert_called_once_with(2.5, {"peer_id": "peer-a", "success": "true"})
 
     def test_observe_is_alias_for_set(self):
-        from registry.observability._compat import _HistogramAdapter
+        from common.observability._compat import _HistogramAdapter
 
         otel_histogram = MagicMock()
         adapter = _HistogramAdapter(otel_histogram)
@@ -95,10 +95,10 @@ class TestHistogramAdapter:
 
 
 class TestUpDownCounterAdapter:
-    """Tests for registry.observability._compat._UpDownCounterAdapter."""
+    """Tests for common.observability._compat._UpDownCounterAdapter."""
 
     def test_inc_adds_positive(self):
-        from registry.observability._compat import _UpDownCounterAdapter
+        from common.observability._compat import _UpDownCounterAdapter
 
         otel_updown = MagicMock()
         adapter = _UpDownCounterAdapter(otel_updown)
@@ -107,7 +107,7 @@ class TestUpDownCounterAdapter:
         otel_updown.add.assert_called_once_with(1.0, {"state": "active"})
 
     def test_dec_adds_negative(self):
-        from registry.observability._compat import _UpDownCounterAdapter
+        from common.observability._compat import _UpDownCounterAdapter
 
         otel_updown = MagicMock()
         adapter = _UpDownCounterAdapter(otel_updown)
@@ -116,7 +116,7 @@ class TestUpDownCounterAdapter:
         otel_updown.add.assert_called_once_with(-1.0, {"state": "active"})
 
     def test_set_raises_clear_error(self):
-        from registry.observability._compat import _UpDownCounterAdapter
+        from common.observability._compat import _UpDownCounterAdapter
 
         adapter = _UpDownCounterAdapter(MagicMock())
         with pytest.raises(NotImplementedError, match="ObservableGauge"):
@@ -150,7 +150,6 @@ class TestRegistryMeterDeclarations:
             "nginx_config_writes_total",
             "mode_blocked_requests_total",
             "peer_sync_failures_total",
-            "app_log_flush_failures_total",
             "telemetry_sends_total",
             "m2m_orphan_cleanups_total",
             "cloud_detection_total",
@@ -158,8 +157,17 @@ class TestRegistryMeterDeclarations:
             "logout_id_token_hint_missing_total",
             "logout_jwt_validation_failed_total",
             "logout_url_length_warning_total",
-            "session_store_resolve_total",
             "m2m_management_requests_total",
+        ]:
+            assert hasattr(meters, name), f"meters module missing instrument: {name}"
+
+    def test_shared_in_process_instruments_exposed_by_common(self):
+        """Instruments written by both processes live in common.observability.meters."""
+        from common.observability import meters
+
+        for name in [
+            "app_log_flush_failures_total",
+            "session_store_resolve_total",
         ]:
             assert hasattr(meters, name), f"meters module missing instrument: {name}"
 
@@ -184,59 +192,13 @@ class TestRegistryMeterDeclarations:
         record_emission_path("legacy")
 
     def test_is_otel_enabled_reads_env(self, monkeypatch):
-        from registry.observability.meters import is_otel_enabled
+        from common.observability.otel import is_otel_enabled
 
         monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
         assert is_otel_enabled() is False
 
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317")
         assert is_otel_enabled() is True
-
-
-class TestRegistryCoreMetricsShim:
-    """Verify the legacy registry/core/metrics.py re-exports work."""
-
-    def test_legacy_uppercase_names_re_exported(self):
-        from registry.core import metrics as legacy
-
-        # Path-3 counters under their historical UPPER_SNAKE names
-        for name in [
-            "CONFIG_VIEW_REQUESTS",
-            "CONFIG_EXPORT_REQUESTS",
-            "NGINX_UPDATES_SKIPPED",
-            "NGINX_CONFIG_WRITES",
-            "MODE_BLOCKED_REQUESTS",
-            "PEER_SYNC_FAILURES",
-            "PEER_SYNC_DURATION_SECONDS",
-            "APP_LOG_FLUSH_FAILURES",
-            "M2M_ORPHAN_CLEANUPS_TOTAL",
-            "CLOUD_DETECTION_TOTAL",
-        ]:
-            assert hasattr(legacy, name), f"legacy metrics shim missing: {name}"
-
-    def test_telemetry_sends_total_lowercase_preserved(self):
-        """Pre-existing inconsistency: telemetry_sends_total was already lowercase."""
-        from registry.core import metrics as legacy
-
-        assert hasattr(legacy, "telemetry_sends_total")
-
-    def test_dead_peer_token_missing_not_in_shim(self):
-        """The Gauge with zero call sites is gone; importers will fail loudly."""
-        from registry.core import metrics as legacy
-
-        assert not hasattr(legacy, "PEER_TOKEN_MISSING")
-
-    def test_deployment_mode_info_shim_is_noop(self):
-        """DEPLOYMENT_MODE_INFO is preserved as a no-op stand-in.
-
-        The OTel ObservableGauge in the meters module produces the actual
-        time series via its callback; the legacy call site (.labels().set(1))
-        is a no-op for backward compatibility.
-        """
-        from registry.core.metrics import DEPLOYMENT_MODE_INFO
-
-        # Should not raise
-        DEPLOYMENT_MODE_INFO.labels(deployment_mode="local", registry_mode="full").set(1)
 
 
 class TestAuthServerMeterDeclarations:

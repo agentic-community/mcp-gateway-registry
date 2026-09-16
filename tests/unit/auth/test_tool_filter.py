@@ -387,7 +387,7 @@ def test_filter_audit_failure_does_not_break_request(restricted_user_context, sa
     """
     # Arrange: patch the sink so `emit_audit_event` raises when invoked.
     with patch(
-        "registry.audit.sink.emit_audit_event",
+        "common.audit.sink.emit_audit_event",
         side_effect=RuntimeError("audit sink down"),
     ):
         # Act: the filter call must not propagate the sink failure.

@@ -7,9 +7,9 @@ agent registration both refuse that first segment.
 
 import pytest
 
-from registry.exceptions import UrlValidationError
+from common.exceptions import UrlValidationError
+from common.url_guard import validate_server_path
 from registry.schemas.agent_models import _validate_path_format
-from registry.utils.url_guard import validate_server_path
 
 
 class TestServerPathBrandingReserved:

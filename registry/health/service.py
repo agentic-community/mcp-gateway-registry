@@ -11,30 +11,17 @@ from typing import Any
 import httpx
 from fastapi import WebSocket
 
-from registry.constants import DeploymentType, HealthStatus
-
-from ..common.log_redaction import redact_url
-from ..common.mcp_protocol import (
+from common.config import settings
+from common.exceptions import UrlValidationError
+from common.log_redaction import redact_url
+from common.mcp_protocol import (
     META_CLIENT_CAPABILITIES_KEY,
     META_CLIENT_INFO_KEY,
     META_PROTOCOL_VERSION_KEY,
     MODERN_ERROR_CODES,
     MODERN_PROTOCOL_VERSION,
 )
-from ..core.backend_oauth import RESOLVED_BEARER_KEY as _BACKEND_OAUTH_TOKEN_KEY
-from ..core.backend_oauth import with_bearer as _with_backend_oauth
-from ..core.config import settings
-from ..core.endpoint_utils import get_endpoint_url_from_server_info
-from ..core.mcp_apps import (
-    count_mcp_app_tools,
-)
-from ..exceptions import UrlValidationError
-from ..utils.tool_list_hash import (
-    ToolListChanges,
-    compare_tool_lists,
-    tool_list_hash,
-)
-from ..utils.url_guard import (
+from common.url_guard import (
     BUILTIN_AIREGISTRY_TOOLS_PROFILE,
     BUILTIN_OPENAPI_MCP_PROFILE,
     PROXY_PROFILE,
@@ -42,6 +29,17 @@ from ..utils.url_guard import (
     proxy_profile_for_entity_target,
     shared_guarded_async_client,
     validate_url,
+)
+from registry.constants import DeploymentType, HealthStatus
+
+from ..core.backend_oauth import RESOLVED_BEARER_KEY as _BACKEND_OAUTH_TOKEN_KEY
+from ..core.backend_oauth import with_bearer as _with_backend_oauth
+from ..core.endpoint_utils import get_endpoint_url_from_server_info
+from ..core.mcp_apps import count_mcp_app_tools
+from ..utils.tool_list_hash import (
+    ToolListChanges,
+    compare_tool_lists,
+    tool_list_hash,
 )
 
 logger = logging.getLogger(__name__)
@@ -72,7 +70,7 @@ MAX_DISCOVER_RESPONSE_BYTES: int = 65536
 # server/discover and go straight to initialize + ping. After it expires the
 # probe asks again, so a server that upgrades to 2026-07-28 is picked up.
 LEGACY_MCP_ERA_CACHE_SECONDS: int = 3600
-# registry/utils/url_guard.py starts the reason of every resolver failure with this.
+# common/url_guard.py starts the reason of every resolver failure with this.
 DNS_FAILURE_REASON_PREFIX: str = "DNS resolution"
 HEALTH_PROBE_CLIENT_NAME: str = "mcp-gateway-registry"
 # Outer limit on fetching one server's tools, so a stuck fetch cannot hold a

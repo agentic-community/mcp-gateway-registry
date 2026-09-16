@@ -42,9 +42,9 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 import registry.auth.dependencies as registry_dependencies
+from common.config import Settings
+from common.session_cookie import session_cookie_signing_salt
 from registry.auth.session_cookie import clear_session_cookie
-from registry.common.session_cookie import session_cookie_signing_salt
-from registry.core.config import Settings
 from tests.auth_server.unit.test_egress_vault_identity_properties import (
     _COLLIDING_PROFILE,
     _client,

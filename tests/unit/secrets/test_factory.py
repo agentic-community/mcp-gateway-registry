@@ -2,8 +2,8 @@
 
 import pytest
 
-from registry.secrets import factory
-from registry.secrets.interfaces import SecretStoreBase
+from common.secrets import factory
+from common.secrets.interfaces import SecretStoreBase
 
 
 class _FakeStore(SecretStoreBase):
@@ -132,7 +132,7 @@ def _openbao_login(monkeypatch, tmp_path):
     import sys
     import types
 
-    from registry.secrets.openbao import store as openbao_store
+    from common.secrets.openbao import store as openbao_store
 
     _FakeHvacClient.instances = []
     monkeypatch.setitem(sys.modules, "hvac", types.SimpleNamespace(Client=_FakeHvacClient))

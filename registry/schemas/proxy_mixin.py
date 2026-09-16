@@ -7,7 +7,7 @@ traffic to the entity's effective backend URL.
 
 Security posture (this module wires the entity/proxy layer to the SSRF control):
 - IP classification + the egress allowlist are owned by the canonical
-  ``registry.utils.url_guard``, including its inline literal parser and IP-category
+  ``common.url_guard``, including its inline literal parser and IP-category
   classifier. The functions here are thin PROXY_PROFILE adapters that translate
   the guard's ``UrlValidationError`` into the local ``EgressPolicyError`` (a
   ``ValueError``) so a Pydantic field validator surfaces a clean 4xx. Registration
@@ -42,7 +42,7 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
 
-from registry.utils.url_guard import coerce_ip_literal
+from common.url_guard import coerce_ip_literal
 
 logger = logging.getLogger(__name__)
 
@@ -116,8 +116,8 @@ def _target_identity(url: str | None) -> str:
     """Return normalized full-URL credential identity, or a fail-closed marker."""
     if not url:
         return ""
-    from registry.exceptions import UrlValidationError
-    from registry.utils.url_guard import normalize_url_identity
+    from common.exceptions import UrlValidationError
+    from common.url_guard import normalize_url_identity
 
     try:
         return normalize_url_identity(url)
@@ -333,8 +333,8 @@ def _assert_egress_allowed(url: str) -> None:
         EgressPolicyError: If the scheme is not http(s) or the target host is in a
             denied network range (both are ``ValueError`` subclasses).
     """
-    from registry.exceptions import UrlValidationError
-    from registry.utils.url_guard import PROXY_PROFILE, validate_url
+    from common.exceptions import UrlValidationError
+    from common.url_guard import PROXY_PROFILE, validate_url
 
     try:
         validate_url(url, profile=PROXY_PROFILE, resolve=False)
@@ -473,7 +473,7 @@ class ProxyableMixin(BaseModel):
         """
         path = getattr(self, "path", None)
         if self.is_proxied and path:
-            from registry.core.config import settings
+            from common.config import settings
 
             self.proxy_client_url = build_proxy_client_path(
                 entity_type,
@@ -545,8 +545,8 @@ async def resolve_and_validate_proxy_target(
     """
     import asyncio
 
-    from registry.exceptions import UrlValidationError
-    from registry.utils.url_guard import PROXY_PROFILE, validate_url
+    from common.exceptions import UrlValidationError
+    from common.url_guard import PROXY_PROFILE, validate_url
 
     selected_profile = profile or PROXY_PROFILE
     host = (urlparse(url).hostname or "").strip("[]")
@@ -604,7 +604,7 @@ async def validate_and_pin_proxy_target(
     target = resolve_proxy_target(entity_type, doc)
     if not target:
         return {}
-    from registry.utils.url_guard import proxy_profile_for_entity_target
+    from common.url_guard import proxy_profile_for_entity_target
 
     profile = proxy_profile_for_entity_target(entity_type, doc.get("path"), target)
     host, ips = await resolve_and_validate_proxy_target(target, profile=profile)

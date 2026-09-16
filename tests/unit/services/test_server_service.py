@@ -239,7 +239,7 @@ class TestRegisterServerUrlValidation:
         bad_url,
     ):
         """A malicious proxy_pass_url is rejected before anything is persisted."""
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         mock_server_repository.get.return_value = None
         payload = {**sample_server_dict, "proxy_pass_url": bad_url}
@@ -257,7 +257,7 @@ class TestRegisterServerUrlValidation:
         mock_server_repository,
     ):
         """Editing a server's proxy_pass_url to a metadata target is rejected."""
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         payload = {**sample_server_dict, "proxy_pass_url": "http://169.254.169.254/"}
 
@@ -307,7 +307,7 @@ class TestRegisterServerUrlValidation:
         bad_url,
     ):
         """An mcp_endpoint/sse_endpoint override gets the same guard as proxy_pass_url."""
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         mock_server_repository.get.return_value = None
         payload = {**sample_server_dict, field_name: bad_url}
@@ -327,7 +327,7 @@ class TestRegisterServerUrlValidation:
         field_name,
     ):
         """Editing an endpoint override to a private target is rejected."""
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         payload = {**sample_server_dict, field_name: "http://192.168.1.5/mcp"}
 
@@ -1750,7 +1750,7 @@ class TestEdgeCasesAndErrorHandling:
         mock_server_repository.create.return_value = True
         mock_server_repository.get_state.return_value = False
 
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         # Act / Assert - registration fails closed, nothing is persisted
         with pytest.raises(UrlValidationError):
@@ -2286,7 +2286,7 @@ class TestBuiltinServerEndpointIdentityBinding:
             "proxy_pass_url": "http://mcpgw-server:8003/",
             "mcp_endpoint": "https://public.example/mcp",
         }
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         with pytest.raises(UrlValidationError, match="exact built-in"):
             await server_service.register_server(record)
@@ -2301,7 +2301,7 @@ class TestBuiltinServerEndpointIdentityBinding:
             "server_name": "AI Registry tools",
             "proxy_pass_url": "http://mcpgw-server:8003/",
         }
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         with pytest.raises(UrlValidationError, match="exact built-in"):
             await server_service.update_server(

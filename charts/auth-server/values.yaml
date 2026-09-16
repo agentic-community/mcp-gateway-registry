@@ -339,7 +339,7 @@ egressAuth:
   # chart's egressAuth.internalPort.
   registryInternalUrl: "http://registry:8091"
   # Public base URL for the egress OAuth callback ({base}/oauth2/egress/callback).
-  # The auth-server imports registry.core.config, whose startup validation
+  # The auth-server imports common.config, whose startup validation
   # REQUIRES this when egressAuth.enabled. Leave empty to derive it from
   # global.domain + the ingress routing mode (see templates/configmap-egress.yaml);
   # set it only to point at a custom public front door.

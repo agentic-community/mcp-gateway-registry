@@ -10,7 +10,7 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from auth_server.providers.entra import EntraIdProvider, GraphGroupLookupError
+from common.providers.entra import EntraIdProvider, GraphGroupLookupError
 
 pytestmark = [pytest.mark.unit, pytest.mark.auth]
 
@@ -20,7 +20,7 @@ _OBO_RESULT = ("graph-token", 3599)
 
 @pytest.fixture(autouse=True)
 def _isolated_memberships(monkeypatch):
-    from providers.entra import EntraIdProvider as RuntimeEntraIdProvider
+    from common.providers.entra import EntraIdProvider as RuntimeEntraIdProvider
 
     for provider_type in (EntraIdProvider, RuntimeEntraIdProvider):
         monkeypatch.setattr(provider_type, "_group_cache", OrderedDict())
@@ -38,7 +38,7 @@ def entra_provider(monkeypatch):
 
 @pytest.fixture
 def runtime_entra_provider(monkeypatch):
-    from providers.entra import EntraIdProvider as RuntimeEntraIdProvider
+    from common.providers.entra import EntraIdProvider as RuntimeEntraIdProvider
 
     monkeypatch.delenv("ENTRA_GRAPH_BASE_URL", raising=False)
     monkeypatch.delenv("ENTRA_LOGIN_BASE_URL", raising=False)
@@ -77,7 +77,7 @@ def _validate(client, token="incoming-entra-token"):
 def bearer_client(
     runtime_entra_provider, auth_env_vars, mock_scope_repository_with_data, mock_scopes_config
 ):
-    import group_filter
+    from auth_server import group_filter
 
     group_filter._clear_mapped_group_names_cache()
 
@@ -100,7 +100,7 @@ def bearer_client(
     with (
         patch.object(server, "get_auth_provider", return_value=runtime_entra_provider),
         patch.object(server, "get_scope_repository", return_value=repo),
-        patch("registry.repositories.factory.get_scope_repository", return_value=repo),
+        patch("common.scopes.factory.get_scope_repository", return_value=repo),
         patch.object(group_filter, "ALLOWED_IDP_GROUPS", []),
         patch.object(server, "_get_blocked_tools", new=AsyncMock(return_value=set())),
         patch("mongodb_groups_enrichment.should_enrich_groups", return_value=False),
@@ -341,7 +341,7 @@ def test_validate_filters_hundreds_of_graph_groups_before_mapping_or_token(beare
 
 
 def test_validate_denies_oversized_recovered_group_set(bearer_client):
-    from providers.entra import GRAPH_GROUP_MAX_BYTES
+    from common.providers.entra import GRAPH_GROUP_MAX_BYTES
 
     client, provider, repo = bearer_client
     provider.validate_token = MagicMock(return_value=_verified_result(_delegated(hasgroups=True)))
@@ -536,7 +536,7 @@ def test_validate_carries_large_inline_group_set_once_in_registry_token(bearer_c
     response past that buffer. (The JSON body, which nginx discards, also lists
     them.)
     """
-    from registry.core.config import settings
+    from common.config import settings
 
     client, provider, _repo = bearer_client
     inline = ["inline-allowed"] + [f"00000000-0000-4000-8000-{i:012d}" for i in range(199)]
@@ -569,7 +569,7 @@ def test_validate_refuses_an_oversized_inline_group_set_once(bearer_client, capl
     generic "Internal validation error"."""
     import logging
 
-    from registry.core.config import settings
+    from common.config import settings
 
     client, provider, _repo = bearer_client
     inline = ["inline-allowed"] + [f"00000000-0000-4000-8000-{i:012d}" for i in range(1000)]
@@ -682,7 +682,7 @@ def test_validate_denies_failed_recovery_and_retries_next_request(bearer_client,
     if failure == "obo":
         obo.side_effect = [OboExchangeError("IdP unavailable"), _OBO_RESULT]
     else:
-        from providers.entra import GraphGroupLookupError as RuntimeGraphGroupLookupError
+        from common.providers.entra import GraphGroupLookupError as RuntimeGraphGroupLookupError
 
         graph.side_effect = [RuntimeGraphGroupLookupError("Graph unavailable"), ["nested-parent"]]
     with (
@@ -743,7 +743,7 @@ def test_invalid_bearer_group_claim_returns_401_without_graph(bearer_client):
 )
 async def test_recovery_skips_non_delegated_claims(entra_provider, result):
     with (
-        patch("auth_server.providers.entra.obo_exchange", new_callable=AsyncMock) as obo,
+        patch("common.providers.entra.obo_exchange", new_callable=AsyncMock) as obo,
         patch.object(EntraIdProvider, "fetch_groups_via_graph", new_callable=AsyncMock) as graph,
     ):
         assert await entra_provider.recover_bearer_groups(result, "subject-token") is None
@@ -771,7 +771,7 @@ async def test_recovery_skips_non_delegated_claims(entra_provider, result):
 async def test_recovery_refuses_to_exchange_without_verified_identity(entra_provider, result):
     result.update(oid="outer-oid", tid="outer-tid")
     with (
-        patch("auth_server.providers.entra.obo_exchange", new_callable=AsyncMock) as obo,
+        patch("common.providers.entra.obo_exchange", new_callable=AsyncMock) as obo,
         patch.object(EntraIdProvider, "fetch_groups_via_graph", new_callable=AsyncMock) as graph,
     ):
         with pytest.raises(GraphGroupLookupError):
@@ -793,7 +793,7 @@ async def test_concurrent_same_token_misses_share_one_obo_and_graph_lookup(entra
 
     with (
         patch(
-            "auth_server.providers.entra.obo_exchange",
+            "common.providers.entra.obo_exchange",
             new_callable=AsyncMock,
             side_effect=wait_for_exchange,
         ) as obo,
@@ -840,7 +840,7 @@ async def test_concurrent_distinct_tokens_do_not_share_obo_failure(entra_provide
 
     with (
         patch(
-            "auth_server.providers.entra.obo_exchange", new_callable=AsyncMock, side_effect=exchange
+            "common.providers.entra.obo_exchange", new_callable=AsyncMock, side_effect=exchange
         ) as obo,
         patch.object(
             EntraIdProvider,
@@ -864,7 +864,7 @@ async def test_concurrent_distinct_tokens_do_not_share_obo_failure(entra_provide
 async def test_stalled_graph_exchange_times_out_without_caching_failure(
     entra_provider, monkeypatch
 ):
-    from auth_server.providers import entra as entra_module
+    from common.providers import entra as entra_module
 
     monkeypatch.setattr(entra_module, "GRAPH_GROUP_LOOKUP_TIMEOUT_SECONDS", 0.01)
 
@@ -884,7 +884,7 @@ async def test_stalled_graph_exchange_times_out_without_caching_failure(
     result = _verified_result(_delegated(hasgroups=True))
     with (
         patch(
-            "auth_server.providers.entra.obo_exchange",
+            "common.providers.entra.obo_exchange",
             new_callable=AsyncMock,
             side_effect=maybe_stall,
         ) as obo,
@@ -907,7 +907,7 @@ async def test_cached_graph_memberships_keep_each_token_app_roles(entra_provider
     second = _verified_result(_delegated(hasgroups=True, roles=["second-role"]))
     with (
         patch(
-            "auth_server.providers.entra.obo_exchange",
+            "common.providers.entra.obo_exchange",
             new_callable=AsyncMock,
             return_value=_OBO_RESULT,
         ) as exchange,
@@ -949,7 +949,7 @@ async def test_denied_token_cannot_borrow_other_tokens_cached_memberships(entra_
 
     with (
         patch(
-            "auth_server.providers.entra.obo_exchange", new_callable=AsyncMock, side_effect=exchange
+            "common.providers.entra.obo_exchange", new_callable=AsyncMock, side_effect=exchange
         ) as obo,
         patch.object(
             EntraIdProvider,
@@ -981,7 +981,7 @@ async def test_browser_cached_membership_requires_each_bearer_token_obo(entra_pr
     result = _verified_result(_delegated(hasgroups=True))
     with (
         patch(
-            "auth_server.providers.entra.obo_exchange",
+            "common.providers.entra.obo_exchange",
             new_callable=AsyncMock,
             return_value=_OBO_RESULT,
         ) as obo,
@@ -1014,7 +1014,7 @@ async def test_graph_proxy_does_not_change_obo_resource(monkeypatch):
     )
     with (
         patch(
-            "auth_server.providers.entra.obo_exchange",
+            "common.providers.entra.obo_exchange",
             new_callable=AsyncMock,
             return_value=_OBO_RESULT,
         ) as exchange,
@@ -1050,7 +1050,7 @@ async def test_graph_proxy_obo_uses_sovereign_login_resource(
     )
     with (
         patch(
-            "auth_server.providers.entra.obo_exchange",
+            "common.providers.entra.obo_exchange",
             new_callable=AsyncMock,
             return_value=_OBO_RESULT,
         ) as exchange,
@@ -1082,11 +1082,11 @@ async def test_membership_cache_isolated_by_verified_tenant_and_object(entra_pro
     graph_client.__aenter__.return_value = graph_client
     with (
         patch(
-            "auth_server.providers.entra.obo_exchange",
+            "common.providers.entra.obo_exchange",
             new_callable=AsyncMock,
             return_value=_OBO_RESULT,
         ) as obo,
-        patch("auth_server.providers.entra.guarded_async_client", return_value=graph_client),
+        patch("common.providers.entra.guarded_async_client", return_value=graph_client),
     ):
         recover = entra_provider.recover_bearer_groups
         for tid, oid, expected in (
@@ -1133,8 +1133,8 @@ async def test_transient_failed_recovery_is_not_cached(entra_provider, failure):
     recover = entra_provider.recover_bearer_groups
     result = _verified_result(_delegated())
     with (
-        patch("auth_server.providers.entra.obo_exchange", obo),
-        patch("auth_server.providers.entra.guarded_async_client", return_value=graph_client),
+        patch("common.providers.entra.obo_exchange", obo),
+        patch("common.providers.entra.guarded_async_client", return_value=graph_client),
     ):
         with pytest.raises(GraphGroupLookupError):
             await recover(result, "subject-token")
@@ -1161,7 +1161,7 @@ async def test_graph_lookup_sends_token_from_real_obo_exchange(entra_provider, m
         )
     )
     monkeypatch.setattr(
-        "registry.utils.url_guard.shared_guarded_async_client",
+        "common.url_guard.shared_guarded_async_client",
         lambda **_kwargs: idp_client,
     )
     graph_client = AsyncMock()
@@ -1171,7 +1171,7 @@ async def test_graph_lookup_sends_token_from_real_obo_exchange(entra_provider, m
         request=httpx.Request("GET", "https://graph.microsoft.com/v1.0/me/transitiveMemberOf"),
     )
     graph_client.__aenter__.return_value = graph_client
-    with patch("auth_server.providers.entra.guarded_async_client", return_value=graph_client):
+    with patch("common.providers.entra.guarded_async_client", return_value=graph_client):
         groups = await entra_provider.recover_bearer_groups(
             _verified_result(_delegated()), "ingress-token"
         )

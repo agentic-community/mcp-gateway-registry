@@ -35,7 +35,7 @@ from models import (
 )
 from settings import ContainerSettings
 
-from registry.utils import url_guard
+from common import url_guard
 
 logger = logging.getLogger(__name__)
 

@@ -587,7 +587,7 @@ storage_backend = "documentdb"
 #   storage_backend = "mongodb-atlas"
 #   mongodb_connection_string_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:mongodb-atlas-uri-XXXXXX"
 #
-# Accepted storage_backend values (must match registry/core/config.py):
+# Accepted storage_backend values (must match common/config.py):
 #   "documentdb"    - Provision AWS DocumentDB (this module manages the cluster)
 #   "mongodb-ce"    - External MongoDB CE, URI via mongodb_connection_string*
 #   "mongodb"       - Alias for mongodb-ce

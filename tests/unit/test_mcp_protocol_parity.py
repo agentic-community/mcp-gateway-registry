@@ -1,4 +1,4 @@
-"""The Lua router's MCP 2026-07-28 constants match registry/common/mcp_protocol.py.
+"""The Lua router's MCP 2026-07-28 constants match common/mcp_protocol.py.
 
 nginx Lua cannot import Python, so docker/lua/virtual_router.lua keeps its own
 copy of these values. This test fails when the two copies drift apart.

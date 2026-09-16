@@ -8,7 +8,9 @@ from typing import Any
 from motor.motor_asyncio import AsyncIOMotorCollection
 from pymongo.errors import DuplicateKeyError
 
-from ...exceptions import AssetIdConflictError
+from common.exceptions import AssetIdConflictError
+from common.storage.client import get_collection_name, get_documentdb_client
+
 from ...schemas.agent_models import AgentCard
 from ...utils.url_normalize import ENTITY_TYPE_AGENT, NORMALIZED_IDENTITY_URL_FIELD
 from ..interfaces import AgentRepositoryBase
@@ -24,7 +26,6 @@ from ._unique_id_index import (
     ensure_unique_id_index,
     find_doc_by_id,
 )
-from .client import get_collection_name, get_documentdb_client
 
 logger = logging.getLogger(__name__)
 

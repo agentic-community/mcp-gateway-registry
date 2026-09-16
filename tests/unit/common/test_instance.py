@@ -8,7 +8,7 @@ degrades gracefully rather than breaking token minting or audit logging.
 
 from unittest.mock import patch
 
-from registry.common.instance import resolve_instance_id
+from common.instance import resolve_instance_id
 
 
 class TestResolveInstanceId:
@@ -55,7 +55,7 @@ class TestResolveInstanceId:
             clear=False,
         ):
             with patch(
-                "registry.common.instance.socket.gethostname",
+                "common.instance.socket.gethostname",
                 return_value="bare-metal-host",
             ):
                 assert resolve_instance_id() == "bare-metal-host"
@@ -68,7 +68,7 @@ class TestResolveInstanceId:
             clear=False,
         ):
             with patch(
-                "registry.common.instance.socket.gethostname",
+                "common.instance.socket.gethostname",
                 return_value="",
             ):
                 assert resolve_instance_id() == "unknown"
@@ -81,7 +81,7 @@ class TestResolveInstanceId:
             clear=False,
         ):
             with patch(
-                "registry.common.instance.socket.gethostname",
+                "common.instance.socket.gethostname",
                 side_effect=OSError("no hostname"),
             ):
                 assert resolve_instance_id() == "unknown"

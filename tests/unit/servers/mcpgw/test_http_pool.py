@@ -7,7 +7,7 @@ cookie persistence, a clean rebuild after close, and the single transparent retr
 when a pooled keep-alive was closed while idle.
 
 The mcpgw image does not contain the `registry` package, so this module is a
-deliberate port of registry/utils/url_guard.py's pooled accessors; these tests are
+deliberate port of common/url_guard.py's pooled accessors; these tests are
 the mcpgw-side counterpart of tests/unit/utils/test_shared_http_clients.py.
 """
 
@@ -162,7 +162,7 @@ async def test_pool_limits_read_env(monkeypatch):
 
 
 async def test_max_keepalive_clamped_to_max_connections(monkeypatch):
-    # Same clamp as registry/core/config.py: httpx must never hold more idle
+    # Same clamp as common/config.py: httpx must never hold more idle
     # connections than the pool ceiling allows. Asserted on the LIVE pool, because
     # a correct helper is worthless if the client does not receive its value.
     monkeypatch.setenv("EGRESS_HTTP_POOL_MAX_CONNECTIONS", "5")
@@ -961,7 +961,7 @@ async def test_url_userinfo_is_rejected(captured_requests):
 
 
 async def test_credential_endpoint_set_matches_url_guard():
-    from registry.utils import url_guard
+    from common import url_guard
 
     assert http_pool._CREDENTIAL_ENDPOINT_IPS == url_guard._CREDENTIAL_ENDPOINT_IPS
 
@@ -993,7 +993,7 @@ async def test_classifier_matches_url_guard_allow_private_profile(address):
     # mcpgw's classifier must stay equivalent to the registry's with allow_private=True
     # (its EGRESS_UPSTREAM_PROFILE semantics). This pins the intended relationship, so
     # a new denial added on either side cannot silently skip the other.
-    from registry.utils import url_guard
+    from common import url_guard
 
     ip = ipaddress.ip_address(address)
     assert http_pool._ip_denial_reason(ip) == url_guard._ip_denial_reason(ip, allow_private=True)
@@ -1019,7 +1019,7 @@ async def test_classifier_matches_url_guard_allow_private_profile(address):
 async def test_reserved_cidr_relaxation_matches_url_guard(address, cidr):
     # #2018: an operator SSRF_ALLOWED_CIDRS range must admit the same reserved
     # addresses in mcpgw as in the registry, and nothing more.
-    from registry.utils import url_guard
+    from common import url_guard
 
     ip = ipaddress.ip_address(address)
     nets = (ipaddress.ip_network(cidr),)

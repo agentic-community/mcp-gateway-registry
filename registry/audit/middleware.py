@@ -15,22 +15,22 @@ from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
-from ..common.instance import resolve_instance_id
-from ..utils.request_utils import get_client_ip
-from .models import (
+from common.audit.models import (
     Action,
     Authorization,
     Identity,
     RegistryApiAccessRecord,
 )
-from .models import (
+from common.audit.models import (
     Request as AuditRequest,
 )
-from .models import (
+from common.audit.models import (
     Response as AuditResponse,
 )
-from .request_id import new_audit_request_id, sanitize_correlation_id
-from .service import AuditLogger
+from common.audit.request_id import new_audit_request_id, sanitize_correlation_id
+from common.audit.service import AuditLogger
+from common.instance import resolve_instance_id
+from common.request_utils import get_client_ip
 
 logger = logging.getLogger(__name__)
 
@@ -238,6 +238,7 @@ class AuditMiddleware(BaseHTTPMiddleware):
         Returns None on missing, duplicated, tampered, expired, or legacy-format
         cookies so callers can stamp anonymous identity.
         """
+
         from ..auth.dependencies import resolve_session_from_cookie
         from ..auth.session_cookie import request_session_cookie
 

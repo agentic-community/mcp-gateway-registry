@@ -12,12 +12,13 @@ from typing import (
     Optional,
 )
 
-from ..auth.tool_filter import filter_tools_for_user
-from ..core.mcp_apps import is_model_visible
-from ..exceptions import (
+from common.exceptions import (
     VirtualServerNotFoundError,
     VirtualServerValidationError,
 )
+
+from ..auth.tool_filter import filter_tools_for_user
+from ..core.mcp_apps import is_model_visible
 from ..repositories.factory import (
     get_search_repository,
     get_server_repository,

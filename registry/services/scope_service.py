@@ -12,10 +12,11 @@ from typing import (
 
 import httpx
 
-from ..auth.internal import generate_internal_token
-from ..auth.privileged_constants import PRIVILEGED_SCOPE_NAMES
-from ..core.config import settings
-from ..repositories.factory import get_scope_repository
+from common.auth.internal import generate_internal_token
+from common.auth.privileged_constants import PRIVILEGED_SCOPE_NAMES
+from common.config import settings
+from common.scopes.factory import get_scope_repository
+
 from .server_service import server_service
 
 # Configure logging
@@ -49,7 +50,7 @@ STANDARD_METHODS: list[str] = [
     "skills/get",
 ]
 
-# PRIVILEGED_SCOPE_NAMES is imported from registry.auth.privileged_constants
+# PRIVILEGED_SCOPE_NAMES is imported from common.auth.privileged_constants
 # (single source of truth, shared with the repository-layer guard and the
 # admin-derivation rule). Re-exported here so existing callers/tests that import
 # it from this module keep working.

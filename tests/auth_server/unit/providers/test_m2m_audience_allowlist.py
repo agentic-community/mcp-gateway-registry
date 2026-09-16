@@ -22,8 +22,8 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 
-from auth_server.providers.okta import OktaProvider
-from auth_server.providers.pingfederate import PingFederateProvider
+from common.providers.okta import OktaProvider
+from common.providers.pingfederate import PingFederateProvider
 
 pytestmark = [pytest.mark.unit, pytest.mark.auth]
 
@@ -158,7 +158,7 @@ class TestOktaM2MAudienceAllowlist:
             return real_decode(*args, **kwargs)
 
         with patch.object(provider, "get_jwks", return_value=jwks):
-            with patch("auth_server.providers.okta.jwt.decode", side_effect=_spy_decode):
+            with patch("common.providers.okta.jwt.decode", side_effect=_spy_decode):
                 provider.validate_token(token)
 
         # The signature-verifying decode call (options carrying verify_aud) must
@@ -178,7 +178,7 @@ class TestAllowedAudienceParsing:
     """The factory parses the allowlist env var and wires it into the provider."""
 
     def test_parse_comma_and_space_separated(self):
-        from auth_server.providers.factory import _parse_allowed_audiences
+        from common.providers.factory import _parse_allowed_audiences
 
         with patch.dict(
             "os.environ",
@@ -191,7 +191,7 @@ class TestAllowedAudienceParsing:
             ]
 
     def test_unset_env_yields_empty_list(self):
-        from auth_server.providers.factory import _parse_allowed_audiences
+        from common.providers.factory import _parse_allowed_audiences
 
         with patch.dict("os.environ", {}, clear=True):
             assert _parse_allowed_audiences("OKTA_M2M_ALLOWED_AUDIENCES") == []
@@ -202,7 +202,7 @@ class TestAllowedAudienceParsing:
         monkeypatch.setenv("OKTA_CLIENT_SECRET", "test-cs")
         monkeypatch.setenv("OKTA_M2M_ALLOWED_AUDIENCES", "api://ai-registry")
 
-        from auth_server.providers.factory import get_auth_provider
+        from common.providers.factory import get_auth_provider
 
         provider = get_auth_provider("okta")
         assert isinstance(provider, OktaProvider)
@@ -214,7 +214,7 @@ class TestAllowedAudienceParsing:
         monkeypatch.setenv("PINGFEDERATE_CLIENT_SECRET", "test-cs")
         monkeypatch.setenv("PINGFEDERATE_M2M_ALLOWED_AUDIENCES", "api://a,api://b")
 
-        from auth_server.providers.factory import get_auth_provider
+        from common.providers.factory import get_auth_provider
 
         provider = get_auth_provider("pingfederate")
         assert isinstance(provider, PingFederateProvider)
@@ -309,9 +309,7 @@ class TestPingFederateM2MAudienceAllowlist:
             provider, "_get_openid_configuration", return_value={"issuer": "https://pf.example.com"}
         ):
             with patch.object(provider, "get_jwks", return_value=jwks):
-                with patch(
-                    "auth_server.providers.pingfederate.jwt.decode", side_effect=_spy_decode
-                ):
+                with patch("common.providers.pingfederate.jwt.decode", side_effect=_spy_decode):
                     provider.validate_token(token)
 
         aud_options = [o for o in seen_options if "verify_aud" in o]

@@ -21,7 +21,7 @@ from pydantic import (
     model_validator,
 )
 
-from ..utils.header_validation import validate_header_name
+from common.header_validation import validate_header_name
 
 OpenApiAuthScheme = Literal["none", "api_key_header", "api_key_query", "bearer", "basic"]
 # shared: one admin-entered credential for every caller. per_user: each user

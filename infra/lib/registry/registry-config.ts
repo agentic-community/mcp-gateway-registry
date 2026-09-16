@@ -267,7 +267,7 @@ export interface CognitoConfig {
    * Cognito hosted-UI domain PREFIX, not a hostname. The auth-server appends
    * `.auth.<region>.amazoncognito.com`, so `my-pool` yields
    * `my-pool.auth.us-west-2.amazoncognito.com`. Empty derives the prefix from
-   * the user pool id (auth_server/providers/cognito.py,
+   * the user pool id (common/providers/cognito.py,
    * resolve_cognito_domain_prefix), which works only if the pool's domain uses
    * that prefix.
    */
@@ -300,7 +300,7 @@ export interface PingFederateConfig {
   /**
    * ARN of an existing secret holding a SEPARATE M2M client secret. Optional:
    * the provider falls back to the web client secret when this is unset
-   * (auth_server/providers/pingfederate.py), so leaving it empty injects
+   * (common/providers/pingfederate.py), so leaving it empty injects
    * nothing rather than injecting an empty value.
    */
   m2mClientSecretArn: string;
@@ -316,7 +316,7 @@ export interface PingFederateConfig {
    * `aud` against the union of `clientId`, `m2mClientId`,
    * `applicationIdUri` and this list, so an empty list accepts only the
    * configured client ids and application id URI
-   * (auth_server/providers/pingfederate.py). Add to it when an M2M token's
+   * (common/providers/pingfederate.py). Add to it when an M2M token's
    * audience is some other resource identifier.
    */
   m2mAllowedAudiences: string;
@@ -356,7 +356,7 @@ export interface EgressConfig {
    * Credential store backend. Only 'secrets-manager' is supported here.
    *
    * The application accepts 'secrets-manager' or 'openbao'
-   * (registry/core/config.py, `secret_store_backend`), and this stack
+   * (common/config.py, `secret_store_backend`), and this stack
    * provisions no OpenBao, so there is nothing else to offer.
    */
   secretStoreBackend: string;
@@ -1116,7 +1116,7 @@ function _hasSlashProblem(value: string): boolean {
 /**
  * Storage backends the application treats as Mongo-family.
  *
- * Source of truth: `MONGODB_BACKENDS` in registry/core/config.py. Asserted in
+ * Source of truth: `MONGODB_BACKENDS` in common/config.py. Asserted in
  * test/registry-config.test.ts so a drift here is visible.
  */
 const MONGO_STORAGE_BACKENDS = ['documentdb', 'mongodb', 'mongodb-ce', 'mongodb-atlas'];
@@ -1125,7 +1125,7 @@ const MONGO_STORAGE_BACKENDS = ['documentdb', 'mongodb', 'mongodb-ce', 'mongodb-
  * Egress secret-store backends this stack supports.
  *
  * The application accepts `secrets-manager` and `openbao`
- * (registry/core/config.py, `secret_store_backend`). This stack provisions no
+ * (common/config.py, `secret_store_backend`). This stack provisions no
  * OpenBao, so `secrets-manager` is the only value it can honor. Anything else,
  * including a Mongo backend name, is rejected here rather than passed through
  * for the application to reject at startup.
@@ -1185,7 +1185,7 @@ function _validateCognito(config: RegistryConfig): void {
   // cognito.domain is not required: the auth-server derives the prefix from
   // the user pool id when it is empty, for both the browser login URLs and
   // the token endpoints (resolve_cognito_domain_prefix in
-  // auth_server/providers/cognito.py).
+  // common/providers/cognito.py).
   const missing: string[] = [];
   if (!config.cognito.userPoolId) missing.push('cognito.userPoolId');
   if (!config.cognito.clientId) missing.push('cognito.clientId');
@@ -1251,7 +1251,7 @@ function _validatePingFederate(config: RegistryConfig): void {
   // m2mClientId. The provider always validates `aud` against the union of the
   // client ids, applicationIdUri and this list, so an empty list accepts only
   // the configured client ids and is already fail-closed
-  // (auth_server/providers/pingfederate.py). Requiring it would block a
+  // (common/providers/pingfederate.py). Requiring it would block a
   // configuration both Terraform and the application support.
 
   if (!config.pingfederate.groupsClaim) {

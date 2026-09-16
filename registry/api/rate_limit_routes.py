@@ -14,13 +14,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ValidationError
 
-from registry.audit.context import set_audit_action
-from registry.auth.csrf import verify_csrf_token_flexible
-from registry.auth.dependencies import nginx_proxied_auth
-from registry.core.config import settings
-from registry.rate_limiting.definitions_repository import DefinitionsRepository
-from registry.rate_limiting.memberships_repository import MembershipsRepository
-from registry.rate_limiting.models import (
+from common.config import settings
+from common.rate_limiting.definitions_repository import DefinitionsRepository
+from common.rate_limiting.memberships_repository import MembershipsRepository
+from common.rate_limiting.models import (
     CALLER_SUBJECT_TYPES,
     GROUP_AXES,
     QUARANTINE_CALLER_GROUP,
@@ -32,6 +29,9 @@ from registry.rate_limiting.models import (
     RateLimitMembership,
     normalize_target_subject,
 )
+from registry.audit.context import set_audit_action
+from registry.auth.csrf import verify_csrf_token_flexible
+from registry.auth.dependencies import nginx_proxied_auth
 
 logger = logging.getLogger(__name__)
 
@@ -505,7 +505,7 @@ async def _resolve_caller_authz_groups(
     """
     if subject_type == "client":
         # M2M client groups live in idp_m2m_clients (keyed by client_id or name).
-        from registry.repositories.documentdb.client import get_documentdb_client
+        from common.storage.client import get_documentdb_client
 
         db = await get_documentdb_client()
         doc = await db["idp_m2m_clients"].find_one(

@@ -12,8 +12,8 @@ from unittest.mock import MagicMock, patch
 import certifi
 import pytest
 
+from common import url_guard
 from registry.core import mcp_client
-from registry.utils import url_guard
 
 
 @pytest.fixture(autouse=True)
@@ -52,7 +52,7 @@ class _RecordingTransport:
 
 @pytest.fixture
 def recording_transport(monkeypatch):
-    from registry.utils import url_guard_httpx2
+    from common import url_guard_httpx2
 
     _RecordingTransport.built = []
     monkeypatch.setattr(url_guard_httpx2, "GuardedHttpx2AsyncTransport", _RecordingTransport)

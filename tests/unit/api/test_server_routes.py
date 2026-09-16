@@ -20,7 +20,7 @@ import pytest
 from fastapi.templating import Jinja2Templates
 from fastapi.testclient import TestClient
 
-from registry.auth.internal import generate_internal_token
+from common.auth.internal import generate_internal_token
 from registry.schemas.registration_gate_models import RegistrationGateResult
 
 logger = logging.getLogger(__name__)
@@ -1146,7 +1146,7 @@ class TestRegisterService:
 
         The route's catch-all used to turn the UrlValidationError into a bare 500.
         """
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         mock_server_service.get_server_info = AsyncMock(return_value=None)
         mock_server_service.register_server = AsyncMock(

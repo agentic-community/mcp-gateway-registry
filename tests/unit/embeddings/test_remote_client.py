@@ -15,15 +15,15 @@ import httpx
 import numpy as np
 import pytest
 
-from registry.embeddings.client import (
-    LiteLLMClient,
-    RemoteEmbeddingsClient,
-)
-from registry.utils.embeddings_provider import (
+from common.embeddings_provider import (
     PROVIDER_AZURE,
     PROVIDER_BEDROCK_COHERE,
     PROVIDER_BEDROCK_TITAN,
     PROVIDER_OPENAI,
+)
+from registry.embeddings.client import (
+    LiteLLMClient,
+    RemoteEmbeddingsClient,
 )
 
 API_BASE: str = "https://embeddings.example.com/v1"

@@ -233,7 +233,7 @@ class TestBuildScanHeadersDestinationRevalidation:
         from registry.api.server_routes import _build_scan_headers_from_credentials
 
         with (
-            patch("registry.utils.url_guard.validate_url", return_value=["1.2.3.4"]),
+            patch("common.url_guard.validate_url", return_value=["1.2.3.4"]),
             patch(
                 "registry.utils.credential_encryption.decrypt_credential",
                 return_value="s3cret",
@@ -245,13 +245,13 @@ class TestBuildScanHeadersDestinationRevalidation:
         assert "Bearer s3cret" in headers_json
 
     def test_unsafe_destination_refuses_credential(self):
+        from common.exceptions import UrlValidationError
         from registry.api.server_routes import _build_scan_headers_from_credentials
-        from registry.exceptions import UrlValidationError
 
         decrypt = AsyncMock()  # sentinel; must never be called
         with (
             patch(
-                "registry.utils.url_guard.validate_url",
+                "common.url_guard.validate_url",
                 side_effect=UrlValidationError("https://169.254.169.254", "blocked"),
             ),
             patch(
@@ -265,8 +265,8 @@ class TestBuildScanHeadersDestinationRevalidation:
         decrypt.assert_not_called()
 
     def test_unsafe_mcp_endpoint_refuses_credential(self):
+        from common.exceptions import UrlValidationError
         from registry.api.server_routes import _build_scan_headers_from_credentials
-        from registry.exceptions import UrlValidationError
 
         server = self._server_with_credential()
         server["mcp_endpoint"] = "http://10.0.0.5/mcp"
@@ -277,7 +277,7 @@ class TestBuildScanHeadersDestinationRevalidation:
             return ["1.2.3.4"]
 
         with (
-            patch("registry.utils.url_guard.validate_url", side_effect=_validate),
+            patch("common.url_guard.validate_url", side_effect=_validate),
             patch(
                 "registry.utils.credential_encryption.decrypt_credential",
                 return_value="s3cret",

@@ -29,16 +29,24 @@ from fastapi import (
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 
+from common.audit.request_id import sanitize_correlation_id
+from common.auth.resource_binding import normalize_request_path
+from common.config import settings
+from common.exceptions import AssetIdConflictError, UrlValidationError
+from common.log_redaction import redact_headers, redact_mapping, redact_url
+from common.request_utils import get_client_ip
+from common.url_guard import (
+    PROXY_PROFILE,
+    guarded_async_client,
+    normalize_url_identity,
+    validate_agent_url,
+)
+
 from ..audit import set_audit_action
-from ..audit.request_id import sanitize_correlation_id
 from ..auth.asset_permissions import user_has_asset_permission
 from ..auth.csrf import verify_csrf_token_flexible
 from ..auth.dependencies import nginx_proxied_auth
-from ..auth.resource_binding import normalize_request_path
-from ..common.log_redaction import redact_headers, redact_mapping, redact_url
-from ..core.config import settings
-from ..core.metrics import ASSET_ID_SUPPLIED_TOTAL
-from ..exceptions import AssetIdConflictError, UrlValidationError
+from ..observability.meters import registry_asset_id_supplied_total
 from ..repositories.factory import get_search_repository
 from ..repositories.interfaces import SearchRepositoryBase
 from ..schemas.agent_models import (
@@ -93,13 +101,6 @@ from ..utils.metadata import (
 from ..utils.metadata_limits import (
     MetadataLimitError,
     validate_metadata_limits,
-)
-from ..utils.request_utils import get_client_ip
-from ..utils.url_guard import (
-    PROXY_PROFILE,
-    guarded_async_client,
-    normalize_url_identity,
-    validate_agent_url,
 )
 from ._etag_utils import (
     parse_if_match,
@@ -1665,7 +1666,7 @@ async def register_agent(
     try:
         success = await agent_service.register_agent(agent_card)
         if success and request.id is not None:
-            ASSET_ID_SUPPLIED_TOTAL.labels(asset_type="agent").inc()
+            registry_asset_id_supplied_total.labels(asset_type="agent").inc()
     except AssetIdConflictError as e:
         logger.warning(f"Agent registration id conflict: {e}")
         return JSONResponse(
@@ -3437,7 +3438,7 @@ async def discover_agents_semantic(
         logger.info(f"Semantic search returned {len(accessible_results)} agents")
 
         # Increment semantic search counter (fail-silent)
-        from ..repositories.stats_repository import increment_search_counter
+        from common.storage.stats_repository import increment_search_counter
 
         await increment_search_counter()
 

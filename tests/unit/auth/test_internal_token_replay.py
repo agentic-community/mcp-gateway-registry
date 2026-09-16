@@ -1,6 +1,6 @@
 """Unit tests for single-use enforcement on internal service tokens.
 
-Internal service JWTs (``registry/auth/internal.py``) are short-lived HS256
+Internal service JWTs (``common/auth/internal.py``) are short-lived HS256
 tokens minted right before a single service-to-service call. Before this change
 they carried only ``iat``/``exp``, so a network-adjacent attacker who captured
 one could replay it any number of times within the TTL window on the internal
@@ -37,8 +37,8 @@ from pymongo import ASCENDING
 from pymongo.errors import DuplicateKeyError
 from starlette.requests import Request
 
-from registry.auth import internal_replay_store
-from registry.auth.internal import (
+from common.auth import internal_replay_store
+from common.auth.internal import (
     _INTERNAL_JWT_AUDIENCE,
     _INTERNAL_JWT_ISSUER,
     _INTERNAL_JWT_TTL_SECONDS,
@@ -48,7 +48,7 @@ from registry.auth.internal import (
     generate_internal_token,
     validate_internal_auth,
 )
-from registry.auth.internal_replay_store import (
+from common.auth.internal_replay_store import (
     _JTI_RETENTION_MARGIN_SECONDS,
     consume_jti,
 )
@@ -325,11 +325,11 @@ class TestIndexCreation:
 
         with (
             patch(
-                "registry.repositories.documentdb.client.get_documentdb_client",
+                "common.storage.client.get_documentdb_client",
                 AsyncMock(return_value=fake_db),
             ),
             patch(
-                "registry.repositories.documentdb.client.get_collection_name",
+                "common.storage.client.get_collection_name",
                 return_value="internal_token_jti_default",
             ),
         ):
@@ -359,11 +359,11 @@ class TestIndexCreation:
 
         with (
             patch(
-                "registry.repositories.documentdb.client.get_documentdb_client",
+                "common.storage.client.get_documentdb_client",
                 get_client,
             ),
             patch(
-                "registry.repositories.documentdb.client.get_collection_name",
+                "common.storage.client.get_collection_name",
                 return_value="internal_token_jti_default",
             ),
         ):
@@ -414,7 +414,7 @@ class TestExpIatFallback:
             return True
 
         # internal.py imports consume_jti at module scope, so patch it there.
-        with patch("registry.auth.internal.consume_jti", _fake_consume):
+        with patch("common.auth.internal.consume_jti", _fake_consume):
             await _enforce_single_use({"jti": "no-exp-iat"})
 
         assert captured["ttl"] == _INTERNAL_JWT_TTL_SECONDS
@@ -427,7 +427,7 @@ class TestExpIatFallback:
             captured["ttl"] = ttl_seconds
             return True
 
-        with patch("registry.auth.internal.consume_jti", _fake_consume):
+        with patch("common.auth.internal.consume_jti", _fake_consume):
             # exp < iat is nonsensical -> ignore it, use the nominal TTL.
             await _enforce_single_use({"jti": "bad", "iat": 1000, "exp": 900})
 
@@ -447,7 +447,7 @@ class TestExpIatFallback:
             captured["ttl"] = ttl_seconds
             return True
 
-        with patch("registry.auth.internal.consume_jti", _fake_consume):
+        with patch("common.auth.internal.consume_jti", _fake_consume):
             await _enforce_single_use({"jti": "eq", "iat": 1000, "exp": 1000})
 
         assert captured["ttl"] == _INTERNAL_JWT_TTL_SECONDS
@@ -460,7 +460,7 @@ class TestExpIatFallback:
             captured["ttl"] = ttl_seconds
             return True
 
-        with patch("registry.auth.internal.consume_jti", _fake_consume):
+        with patch("common.auth.internal.consume_jti", _fake_consume):
             await _enforce_single_use({"jti": "ok", "iat": 1000, "exp": 1045})
 
         assert captured["ttl"] == 45

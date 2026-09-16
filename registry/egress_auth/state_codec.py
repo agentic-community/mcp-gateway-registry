@@ -5,7 +5,7 @@ merely signed, before it round-trips through the provider as the ``state`` query
 param: a signed-only state is base64 *plaintext* and exposes the PKCE verifier
 in the URL bar / Referer / provider logs / browser history, which defeats PKCE.
 We AES-GCM-encrypt with a key derived from ``SECRET_KEY`` via
-HKDF with a purpose-specific ``info`` -- mirroring ``registry.auth.session_crypto``
+HKDF with a purpose-specific ``info`` -- mirroring ``common.auth.session_crypto``
 but with a distinct ``info`` so the egress-state key is cryptographically
 independent of the session-id-token key and the PBKDF2 credential key.
 
@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from registry.egress_auth.schemas import OAuthState
+from common.egress_auth.schemas import OAuthState
 
 # Distinct from session_crypto's HKDF_INFO so a leak of one key does not expose
 # the other.

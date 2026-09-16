@@ -7,11 +7,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
+from common.storage.client import get_documentdb_client
+
 from ..audit.context import set_audit_action
 from ..auth.csrf import verify_csrf_token_flexible
 from ..auth.dependencies import nginx_proxied_auth
-from ..core.metrics import M2M_ORPHAN_CLEANUPS_TOTAL
-from ..repositories.documentdb.client import get_documentdb_client
+from ..observability.meters import m2m_orphan_cleanups_total
 from ..schemas.management import (
     GroupCreateRequest,
     GroupDeleteResponse,
@@ -503,7 +504,7 @@ async def management_delete_user(
         )
 
     if mongo_deleted:
-        M2M_ORPHAN_CLEANUPS_TOTAL.labels(idp_had_record=str(idp_deleted).lower()).inc()
+        m2m_orphan_cleanups_total.labels(idp_had_record=str(idp_deleted).lower()).inc()
         if not idp_deleted:
             set_audit_action(
                 request,

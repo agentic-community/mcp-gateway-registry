@@ -9,19 +9,20 @@ from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorCollection
 
-from ...core.config import embedding_config, settings
+from common.config import embedding_config, settings
+from common.embeddings_provider import default_retry_max_input_chars
+from common.storage.client import get_collection_name, get_documentdb_client
+
 from ...core.mcp_apps import (
     model_visible_tools,
     stored_ui_resource_uri,
 )
 from ...schemas.agent_models import AgentCard
 from ...utils.embedding_text import EmbeddingText
-from ...utils.embeddings_provider import default_retry_max_input_chars
 from ...utils.metadata import flatten_metadata_to_text
 from ...utils.tool_annotations import stored_tool_annotations
 from ...utils.vector import cosine_similarity
 from ..interfaces import SearchRepositoryBase
-from .client import get_collection_name, get_documentdb_client
 
 logger = logging.getLogger(__name__)
 

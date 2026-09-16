@@ -4,7 +4,7 @@ Provides console + file handlers with the same JSONL format as registry and
 auth-server. Does not depend on registry/* modules or MongoDB; configuration
 comes from environment variables (APP_LOG_DIR, APP_LOG_FILE_FORMAT, etc.).
 
-Why duplicate instead of importing registry.utils.logging_setup?
+Why duplicate instead of importing common.logging_setup?
 The mcpgw image is built from docker/Dockerfile.mcp-server and does not copy
 the registry/ source tree. It also does not carry a MongoDB client. A small
 standalone module with the same schema keeps the container image minimal and
@@ -27,7 +27,7 @@ SERVICE_NAME = "ai-registry-tools"
 class JsonlFormatter(logging.Formatter):
     """JSONL formatter matching docs/logging-standard.md.
 
-    Kept in sync with registry.utils.logging_setup.JsonlFormatter. Both emit
+    Kept in sync with common.logging_setup.JsonlFormatter. Both emit
     the same 8 mandatory fields plus 3 exception fields.
     """
 

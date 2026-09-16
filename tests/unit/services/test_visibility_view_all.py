@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from registry.core.config import DeploymentMode
+from common.config import DeploymentMode
 from registry.services.visibility import (
     can_skip_read_visibility,
     should_redact_backend_urls,

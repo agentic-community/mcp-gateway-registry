@@ -10,8 +10,8 @@ from typing import Any
 
 import httpx
 
-from ...common.log_redaction import redact_url
-from ...utils.url_guard import FEDERATION_PROFILE, guarded_client
+from common.log_redaction import redact_url
+from common.url_guard import FEDERATION_PROFILE, guarded_client
 
 logging.basicConfig(
     level=logging.INFO,
@@ -111,8 +111,8 @@ class BaseFederationClient(ABC):
         # is no TOCTOU window it can miss. Federation requests carry a bearer
         # credential in ``headers``, so the token can never reach a
         # private/loopback/link-local/metadata address.
-        from ...exceptions import UrlValidationError
-        from ...utils.url_guard import FEDERATION_PROFILE, validate_url
+        from common.exceptions import UrlValidationError
+        from common.url_guard import FEDERATION_PROFILE, validate_url
 
         try:
             validate_url(url, profile=FEDERATION_PROFILE)

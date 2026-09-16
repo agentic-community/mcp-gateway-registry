@@ -43,15 +43,15 @@ from pymongo.errors import ServerSelectionTimeoutError
 
 import registry.api.egress_auth_routes as routes
 import registry.api.egress_oauth_facade_routes as facade
+from common.egress_auth.schemas import OAuthState
+from common.secrets.interfaces import SecretStoreBase
 from registry.egress_auth import (
     oauth_engine,
     state_codec,
 )
 from registry.egress_auth.factory import _MongoReplayGuard
 from registry.egress_auth.providers import resolve_provider
-from registry.egress_auth.schemas import OAuthState
 from registry.egress_auth.service import EgressAuthService
-from registry.secrets.interfaces import SecretStoreBase
 from registry.utils.credential_encryption import encrypt_credential
 
 _CONSENTING_USER = "alice"

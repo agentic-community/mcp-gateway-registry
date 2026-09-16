@@ -2,7 +2,7 @@
 
 import pytest
 
-from registry.core.config import (
+from common.config import (
     DeploymentMode,
     RegistryMode,
     Settings,

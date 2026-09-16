@@ -24,9 +24,9 @@ The invariants these tests protect:
 
 import pytest
 
+from common.exceptions import UrlValidationError
+from common.url_guard import validate_server_path
 from registry.audit.middleware import AuditMiddleware, _is_health_check_path
-from registry.exceptions import UrlValidationError
-from registry.utils.url_guard import validate_server_path
 
 
 class TestGenuineHealthEndpointsStillSuppressed:

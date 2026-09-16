@@ -16,12 +16,8 @@ import asyncio
 import logging
 from collections import defaultdict
 
-# Dual-path import: in-container the auth_server package is flattened into /app,
-# under pytest it is rooted at the repo. Mirrors metrics_middleware.py.
-try:
-    from observability.meters import auth_path_flush_total
-except ImportError:
-    from auth_server.observability.meters import auth_path_flush_total
+from auth_server.observability.meters import auth_path_flush_total
+from common.auth_paths import KNOWN_AUTH_PATHS
 
 logger = logging.getLogger(__name__)
 
@@ -29,29 +25,6 @@ logger = logging.getLogger(__name__)
 # much a graceless kill loses, and against a 24-hour window neither side of that
 # trade is deployment-specific.
 _FLUSH_INTERVAL_SECONDS = 60
-
-# Every value the /validate handler can report as its `method`: the twelve named
-# paths plus the middleware's own default for a request that completed no path.
-# A closed set is what keeps this bounded -- `method` reaches here from a
-# response header, and an unrecognized value would otherwise mint a key in the
-# accumulator, in the stats document, and in the telemetry payload.
-KNOWN_AUTH_PATHS: frozenset[str] = frozenset(
-    {
-        "session_cookie",
-        "self_signed",
-        "jwt",
-        "boto3",
-        "federation-static",
-        "network-trusted",
-        "cognito",
-        "keycloak",
-        "entra",
-        "okta",
-        "auth0",
-        "pingfederate",
-        "unknown",
-    }
-)
 
 # Counts since the last flush. Only the event loop touches this, so the drain in
 # flush_once needs no lock: the swap has no await between read and rebind.
@@ -86,7 +59,7 @@ async def flush_once() -> None:
         # Imported here rather than at module scope, as search_routes.py does
         # for the search counter, so importing this module does not drag the
         # registry's repository stack into the auth-server's import graph.
-        from registry.repositories.stats_repository import increment_auth_path_counters
+        from common.storage.stats_repository import increment_auth_path_counters
 
         await increment_auth_path_counters(dict(drained))
         auth_path_flush_total.add(1, {"outcome": "ok"})

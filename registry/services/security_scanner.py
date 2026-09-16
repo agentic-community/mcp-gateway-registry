@@ -19,13 +19,14 @@ from typing import Any
 
 import certifi
 
+from common.config import settings
+from common.log_redaction import redact_url
+from common.observability.outbound_trace_context import disable_tracing_for_subprocess
+
 from ..auth.openapi_mcp_sync import ADMISSION_HEADER
-from ..common.log_redaction import redact_url
-from ..core.config import settings
 from ..core.endpoint_utils import get_endpoint_url
 from ..repositories.factory import get_security_scan_repository
 from ..schemas.security import SecurityScanConfig, SecurityScanResult
-from ..utils.outbound_trace_context import disable_tracing_for_subprocess
 from .openapi_ownership import admission_headers
 from .scanner_llm_analyzer import (
     MCP_SCANNER_LITELLM_STANDIN,
@@ -357,8 +358,8 @@ class SecurityScannerService:
         # in depth against stored data predating validation, and a live
         # resolve catches a host that has since been pointed at an internal
         # address). Raises UrlValidationError -> surfaced by the caller.
-        from ..exceptions import UrlValidationError
-        from ..utils.url_guard import proxy_profile_for_entity_target, validate_url
+        from common.exceptions import UrlValidationError
+        from common.url_guard import proxy_profile_for_entity_target, validate_url
 
         # Select the SSRF profile by the server's registered identity. The bundled
         # airegistry-tools server targets the internal mcpgw-server host, which the

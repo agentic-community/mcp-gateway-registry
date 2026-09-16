@@ -23,7 +23,7 @@ class TestAssertFetchable:
             g.assert_fetchable("https:///nohost")
 
     def test_allows_public_ip(self):
-        with patch("registry.utils.url_guard.socket.getaddrinfo", _resolve_to("93.184.216.34")):
+        with patch("common.url_guard.socket.getaddrinfo", _resolve_to("93.184.216.34")):
             assert g.assert_fetchable("https://acme.com/x") == "https://acme.com/x"
 
     @pytest.mark.parametrize(
@@ -53,13 +53,13 @@ class TestAssertFetchable:
         def stub(host, port, **kw):
             return [(family, 1, 6, "", (ip, port))]
 
-        with patch("registry.utils.url_guard.socket.getaddrinfo", stub):
+        with patch("common.url_guard.socket.getaddrinfo", stub):
             with pytest.raises(ArdValidationError):
                 g.assert_fetchable("https://evil.example/x")
 
     def test_blocks_cgnat_shared_address_space(self):
         """Carrier-grade NAT (100.64.0.0/10, RFC 6598) must be blocked."""
-        with patch("registry.utils.url_guard.socket.getaddrinfo", _resolve_to("100.64.0.1")):
+        with patch("common.url_guard.socket.getaddrinfo", _resolve_to("100.64.0.1")):
             with pytest.raises(ArdValidationError):
                 g.assert_fetchable("https://evil.example/x")
 
@@ -67,16 +67,16 @@ class TestAssertFetchable:
         """Pin the exact CGNAT range at its canonical home."""
         import ipaddress
 
-        from registry.utils import url_guard
+        from common import url_guard
 
         assert url_guard._CGNAT_NET == ipaddress.ip_network("100.64.0.0/10")
 
     def test_same_domain_allows_subdomain(self):
-        with patch("registry.utils.url_guard.socket.getaddrinfo", _resolve_to("93.184.216.34")):
+        with patch("common.url_guard.socket.getaddrinfo", _resolve_to("93.184.216.34")):
             assert g.assert_fetchable("https://sub.acme.com/x", allowed_domain="acme.com")
 
     def test_same_domain_blocks_other_domain(self):
-        with patch("registry.utils.url_guard.socket.getaddrinfo", _resolve_to("93.184.216.34")):
+        with patch("common.url_guard.socket.getaddrinfo", _resolve_to("93.184.216.34")):
             with pytest.raises(ArdValidationError):
                 g.assert_fetchable("https://evil.com/x", allowed_domain="acme.com")
 

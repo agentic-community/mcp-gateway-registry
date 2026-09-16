@@ -9,7 +9,18 @@ from typing import Any
 from motor.motor_asyncio import AsyncIOMotorCollection
 from pymongo.errors import DuplicateKeyError
 
-from ...exceptions import AssetIdConflictError
+from common.exceptions import AssetIdConflictError
+from common.storage.client import get_collection_name, get_documentdb_client
+from common.storage.server_tools import (
+    get_blocked_tools as _get_blocked_tools,
+)
+from common.storage.server_tools import (
+    get_tool_overrides as _get_tool_overrides,
+)
+from common.storage.server_tools import (
+    server_path_variants,
+)
+
 from ...utils.metadata import build_metadata_set_stage, project_metadata
 from ...utils.url_normalize import ENTITY_TYPE_SERVER, NORMALIZED_IDENTITY_URL_FIELD
 from ..interfaces import ServerRepositoryBase
@@ -25,7 +36,6 @@ from ._unique_id_index import (
     ensure_unique_id_index,
     find_doc_by_id,
 )
-from .client import get_collection_name, get_documentdb_client
 
 logger = logging.getLogger(__name__)
 
@@ -754,45 +764,16 @@ class DocumentDBServerRepository(ServerRepositoryBase):
 
     @staticmethod
     def _path_variants(path: str) -> list[str]:
-        """Both trailing-slash forms of a server path, the caller's form first.
-
-        Server ``_id``s are stored inconsistently (e.g. ``/airegistry-tools/``),
-        and callers may pass a bare name. Matching both forms in one query is
-        equivalent to the alternate-path fallback in ``get``, without the
-        second round trip.
-
-        The caller's own spelling sorts first so a sequential resolver (``get``,
-        ``update``) probes the most likely ``_id`` before its variant and wins
-        deterministically when both documents exist; an ``$in`` filter ignores
-        the order.
-        """
-        stem = "/" + path.strip("/")
-        variants = [stem, stem + "/"]
-        if path in variants:
-            variants.remove(path)
-            variants.insert(0, path)
-        return variants
+        """Return both trailing-slash forms, with the caller's form first."""
+        return server_path_variants(path)
 
     async def get_tool_overrides(self, path: str) -> dict[str, Any]:
         """Get the raw tool_overrides map for a server ({} when unset)."""
-        collection = await self._get_collection()
-        doc = await collection.find_one(
-            {"_id": {"$in": self._path_variants(path)}},
-            {"tool_overrides": 1},
-        )
-        if not doc:
-            return {}
-        overrides = doc.get("tool_overrides") or {}
-        return overrides if isinstance(overrides, dict) else {}
+        return await _get_tool_overrides(await self._get_collection(), path)
 
     async def get_blocked_tools(self, path: str) -> set[str]:
         """Get the set of currently blocked tool names for a server."""
-        overrides = await self.get_tool_overrides(path)
-        return {
-            name
-            for name, entry in overrides.items()
-            if isinstance(entry, dict) and entry.get("blocked") is True
-        }
+        return await _get_blocked_tools(await self._get_collection(), path)
 
     async def set_tool_override(
         self,

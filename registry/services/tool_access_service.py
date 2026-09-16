@@ -24,7 +24,15 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..auth.access_resolver import access_from_rules
+from common.scopes.access import access_from_rules
+from common.scopes.factory import get_scope_repository
+from common.tool_grants import (
+    SERVER_WILDCARD,
+    normalize_server_name,
+    rule_grants_mcp_method,
+    rule_grants_tool_call,
+)
+
 from ..auth.asset_permissions import can_view_all
 from ..auth.dependencies import (
     _user_is_admin,
@@ -32,13 +40,6 @@ from ..auth.dependencies import (
     ui_permissions_from_configs,
 )
 from ..auth.tool_filter import tool_visible_without_audit
-from ..common.tool_grants import (
-    SERVER_WILDCARD,
-    normalize_server_name,
-    rule_grants_mcp_method,
-    rule_grants_tool_call,
-)
-from ..repositories.factory import get_scope_repository
 from ..schemas.tool_access_models import (
     AccessCondition,
     AccessSummary,

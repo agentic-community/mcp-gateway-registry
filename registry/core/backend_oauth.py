@@ -31,11 +31,11 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from registry.core.config import settings
+from common.config import settings
+from common.egress_auth.schemas import OAuthProviderConfig, TokenEndpointAuthStyle
+from common.secrets import keys
 from registry.egress_auth import oauth_engine
-from registry.egress_auth.schemas import OAuthProviderConfig, TokenEndpointAuthStyle
 from registry.egress_auth.upstream_binding import selected_upstream
-from registry.secrets import keys
 from registry.utils.credential_encryption import decrypt_credential
 
 logger = logging.getLogger(__name__)

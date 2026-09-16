@@ -10,9 +10,9 @@ from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 
+from common.config import Settings
 from registry.auth import routes
 from registry.auth.routes import _build_external_url
-from registry.core.config import Settings
 
 
 @pytest.fixture(autouse=True)

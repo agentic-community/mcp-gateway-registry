@@ -6,9 +6,7 @@ mock JWT tokens, JWKS endpoints, and authentication providers.
 """
 
 import logging
-import sys
 import time
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import jwt
@@ -25,32 +23,13 @@ logger = logging.getLogger(__name__)
 
 
 # =============================================================================
-# AUTO-MOCKING FOR AUTH SERVER DEPENDENCIES
+# AUTH SERVER TEST FIXTURES
 # =============================================================================
-
-
-def _setup_auth_server_mocks() -> None:
-    """
-    Set up automatic mocking for auth server dependencies.
-
-    This must run BEFORE importing auth_server modules to avoid
-    missing dependency errors.
-    """
-    # Add auth_server to Python path
-    auth_server_path = Path(__file__).parent.parent.parent / "auth_server"
-    if str(auth_server_path) not in sys.path:
-        sys.path.insert(0, str(auth_server_path))
-        logger.info(f"Added auth_server to Python path: {auth_server_path}")
-
-    # Mock metrics_middleware
-    mock_metrics = MagicMock()
-    mock_metrics.add_auth_metrics_middleware = MagicMock()
-    sys.modules["metrics_middleware"] = mock_metrics
-    logger.info("Auto-mocked: metrics_middleware")
-
-
-# Execute auto-mocking setup
-_setup_auth_server_mocks()
+#
+# Nothing to bootstrap: the auth-server ships as the ``auth_server`` package
+# (``uvicorn auth_server.server:app``), the same way the tests import it, so
+# there is no flat-module sys.path shim and no stub for
+# ``auth_server.metrics_middleware`` here.
 
 
 @pytest.fixture(autouse=True)
@@ -65,7 +44,7 @@ def _accept_internal_token_replay_check():
     single-use / replay-rejection behaviour itself is covered by the dedicated
     suite in ``tests/unit/auth/test_internal_token_replay.py``.
     """
-    with patch("registry.auth.internal.consume_jti", new=AsyncMock(return_value=True)):
+    with patch("common.auth.internal.consume_jti", new=AsyncMock(return_value=True)):
         yield
 
 
@@ -542,7 +521,7 @@ def valid_session_cookie(auth_env_vars) -> str:
 def valid_session_id() -> str:
     """The session_id embedded in `valid_session_cookie`.
 
-    Use with `patch("auth_server.session_store.resolve_session", ...)` to
+    Use with `patch("common.session.store.resolve_session", ...)` to
     return a hydrated record for this id.
     """
     return "test-session-id"

@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from registry.exceptions import SkillUrlValidationError
+from common.exceptions import SkillUrlValidationError
 from registry.schemas.skill_models import (
     ContentIntegrity,
     FileHash,
@@ -401,7 +401,7 @@ class TestSkillService:
         mock_search_repository,
     ):
         """A caller-supplied id colliding with an existing skill raises (#1276)."""
-        from registry.exceptions import AssetIdConflictError
+        from common.exceptions import AssetIdConflictError
         from registry.schemas.skill_models import SkillRegistrationRequest
         from registry.services.skill_service import SkillService
 

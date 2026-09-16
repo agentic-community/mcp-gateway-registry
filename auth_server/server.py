@@ -16,7 +16,6 @@ import secrets
 import socket
 
 # Import shared scopes loader and repository factory from registry common module
-import sys
 import time
 import urllib.parse
 import uuid
@@ -40,9 +39,28 @@ import yaml
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from jwt.api_jwk import PyJWK
+from pydantic import (
+    BaseModel,
+    Field,
+    StrictStr,
+    ValidationInfo,
+    field_validator,
+)
+from starlette.background import BackgroundTask
 
-# Import metrics middleware
-from internal_request_token import (
+from auth_server.auth_path_stats import flush_loop as auth_path_flush_loop
+from auth_server.auth_path_stats import flush_once as auth_path_flush_once
+from auth_server.egress_obo import (
+    OboConfigError,
+    OboConsentRequired,
+    OboExchangeError,
+    OboReauthRequired,
+    OboUnsupportedIdpError,
+    obo_exchange,
+)
+from auth_server.internal_request_token import (
     VALIDATE_RESPONSE_HEADER_BUDGET,
     InternalTokenTooLargeError,
     mint_generic_proxy_token,
@@ -51,109 +69,53 @@ from internal_request_token import (
     verify_generic_proxy_token,
     verify_mcp_proxy_token,
 )
-from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
-from jsonrpc_body import (
+from auth_server.jsonrpc_body import (
     AmbiguousJsonRpcBodyError,
     parse_jsonrpc_body,
 )
-from jwt.api_jwk import PyJWK
-from mcp_apps_domain import RESOURCES_READ_METHOD as MCP_APPS_RESOURCES_READ_METHOD
-from mcp_apps_domain import claude_ui_domain as mcp_apps_claude_ui_domain
-from mcp_apps_domain import rewrite_ui_domains as mcp_apps_rewrite_ui_domains
-from mcp_apps_domain import trusted_connector_url as mcp_apps_trusted_connector_url
-from mcp_private_results import (
-    mark_results_private,
-    should_mark_private,
+from auth_server.mcp_apps_domain import RESOURCES_READ_METHOD as MCP_APPS_RESOURCES_READ_METHOD
+from auth_server.mcp_apps_domain import claude_ui_domain as mcp_apps_claude_ui_domain
+from auth_server.mcp_apps_domain import rewrite_ui_domains as mcp_apps_rewrite_ui_domains
+from auth_server.mcp_apps_domain import trusted_connector_url as mcp_apps_trusted_connector_url
+from auth_server.mcp_private_results import mark_results_private, should_mark_private
+from auth_server.metrics_middleware import add_auth_metrics_middleware
+from auth_server.observability.mcp_tracing import (
+    THREAD_CLASSIFY_BYTES,
+    AuthorizationOutcome,
+    ForwardOutcome,
+    McpSpanContext,
+    authorization_outcome_for_status,
+    current_trace_claim,
+    parse_trace_claim,
 )
-from metrics_middleware import add_auth_metrics_middleware
-from starlette.background import BackgroundTask
-
-try:
-    from auth_path_stats import flush_loop as auth_path_flush_loop
-    from auth_path_stats import flush_once as auth_path_flush_once
-    from observability.mcp_tracing import (
-        THREAD_CLASSIFY_BYTES,
-        AuthorizationOutcome,
-        ForwardOutcome,
-        McpSpanContext,
-        authorization_outcome_for_status,
-        current_trace_claim,
-        parse_trace_claim,
-    )
-    from observability.meters import (
-        audit_integrity_degraded_total,
-        record_generic_proxy_request,
-        record_generic_proxy_slot_rejected,
-        record_generic_proxy_stream_outcome,
-        record_mcp_upstream_duration,
-        redirect_rejected_total,
-        token_mint_total,
-        zero_init_metrics,
-    )
-except ImportError:
-    from auth_server.auth_path_stats import flush_loop as auth_path_flush_loop
-    from auth_server.auth_path_stats import flush_once as auth_path_flush_once
-    from auth_server.observability.mcp_tracing import (
-        THREAD_CLASSIFY_BYTES,
-        AuthorizationOutcome,
-        ForwardOutcome,
-        McpSpanContext,
-        authorization_outcome_for_status,
-        current_trace_claim,
-        parse_trace_claim,
-    )
-    from auth_server.observability.meters import (
-        audit_integrity_degraded_total,
-        record_generic_proxy_request,
-        record_generic_proxy_slot_rejected,
-        record_generic_proxy_stream_outcome,
-        record_mcp_upstream_duration,
-        redirect_rejected_total,
-        token_mint_total,
-        zero_init_metrics,
-    )
-try:
-    from egress_obo import (
-        OboConfigError,
-        OboConsentRequired,
-        OboExchangeError,
-        OboReauthRequired,
-        OboUnsupportedIdpError,
-        obo_exchange,
-    )
-except ImportError:
-    from auth_server.egress_obo import (
-        OboConfigError,
-        OboConsentRequired,
-        OboExchangeError,
-        OboReauthRequired,
-        OboUnsupportedIdpError,
-        obo_exchange,
-    )
-
-# Import provider factory
-from providers.base import normalize_groups_claim
-from providers.cognito import resolve_cognito_domain_prefix
-from providers.factory import get_auth_provider
-from providers.keycloak import _extract_keycloak_groups
-from pydantic import (
-    BaseModel,
-    Field,
-    StrictStr,
-    ValidationInfo,
-    field_validator,
+from auth_server.observability.meters import (
+    audit_integrity_degraded_total,
+    record_generic_proxy_request,
+    record_generic_proxy_slot_rejected,
+    record_generic_proxy_stream_outcome,
+    record_mcp_upstream_duration,
+    redirect_rejected_total,
+    token_mint_total,
+    zero_init_metrics,
 )
+from common.audit import models as audit_models
+from common.audit.mcp_logger import MCPLogger
+from common.audit.models import Identity, MCPServer, TokenMintAuditRecord
+from common.audit.request_id import new_audit_request_id, sanitize_correlation_id
+from common.audit.service import AuditLogger, NonDurableAuditError, enforce_durable_audit_sink
+from common.audit.sink import emit_audit_event
+from common.auth.egress_principal import canonical_auth_method
+from common.auth.internal import _INTERNAL_JWT_ISSUER as JWT_ISSUER
+from common.auth.internal import validate_internal_auth
+from common.config import settings
+from common.egress_auth.fallback_key import is_fallback_shaped, username_fallback_key
+from common.egress_auth.session_vault_user import session_vault_user_id
+from common.exceptions import UrlValidationError
+from common.log_redaction import SENSITIVE_HEADER_SUBSTRINGS, redact_url
+from common.logging_setup import setup_logging as _setup_logging
 
-sys.path.insert(0, "/app")
-# Import MCP audit logging components
-from registry.audit import models as audit_models
-from registry.audit.mcp_logger import MCPLogger
-from registry.audit.models import Identity, MCPServer, TokenMintAuditRecord
-from registry.audit.request_id import new_audit_request_id, sanitize_correlation_id
-from registry.audit.service import AuditLogger, NonDurableAuditError, enforce_durable_audit_sink
-from registry.audit.sink import emit_audit_event
-from registry.common.log_redaction import redact_url
-from registry.common.mcp_protocol import (
+# These registry-domain helpers have not yet been extracted by this commit.
+from common.mcp_protocol import (
     DENIED_BY_SCOPES,
     DENIED_NO_SCOPES,
     DENIED_ORIGIN,
@@ -163,45 +125,40 @@ from registry.common.mcp_protocol import (
     request_meta,
     shape_result,
 )
-from registry.common.request_origin import (
-    origin_of_url,
-    origin_refusal,
-)
-from registry.common.response_redaction import (
+from common.observability.outbound_trace_context import outbound_trace_context_allowed
+from common.providers.base import normalize_groups_claim
+from common.providers.cognito import resolve_cognito_domain_prefix
+from common.providers.entra import GraphGroupLookupError, configure_obo_exchange
+from common.providers.factory import get_auth_provider
+from common.providers.keycloak import _extract_keycloak_groups
+from common.request_origin import origin_of_url, origin_refusal
+from common.request_utils import get_client_ip
+from common.response_redaction import (
     REDACTED,
     StreamRedactor,
     header_value_secrets,
     redact,
     secret_forms,
 )
-from registry.common.scopes_loader import reload_scopes_config
-from registry.common.secret_key import validate_secret_key, validate_signing_secret
-from registry.common.session_cookie import (
+from common.scopes.factory import get_scope_repository
+from common.scopes.loader import reload_scopes_config
+from common.secret_key import validate_secret_key, validate_signing_secret
+from common.session_cookie import (
     SessionCookieAttributes,
     join_cookie_fields,
     session_cookie_attributes,
     session_cookie_values,
     single_session_cookie,
 )
-from registry.common.tool_grants import (
+from common.storage.server_tools import load_blocked_tools
+from common.tool_grants import (
     has_wildcard,
     normalize_name_list,
     normalize_server_name,
     server_names_match,
     tool_call_allowed,
 )
-from registry.core.config import settings
-from registry.egress_auth.fallback_key import is_fallback_shaped, username_fallback_key
-from registry.egress_auth.service import canonical_auth_method
-from registry.egress_auth.session_vault_user import session_vault_user_id
-
-# Configure logging using shared module (RotatingFileHandler + optional MongoDB)
-from registry.exceptions import UrlValidationError
-from registry.repositories.factory import get_scope_repository, get_server_repository
-from registry.utils.logging_setup import setup_logging as _setup_logging
-from registry.utils.outbound_trace_context import outbound_trace_context_allowed
-from registry.utils.request_utils import get_client_ip
-from registry.utils.url_guard import (
+from common.url_guard import (
     PROXY_PROFILE,
     decoded_subpath_reject_reason,
     guarded_async_client,
@@ -216,22 +173,36 @@ _auth_log_file = _setup_logging(service_name="auth-server")
 logger = logging.getLogger(__name__)
 logger.info(f"Auth-server logging configured. Writing to file: {_auth_log_file}")
 
-# Import JWT constants from shared internal auth module.
-#
-# The issuer is shared (the same auth server issues both user and internal
-# tokens). The AUDIENCE is deliberately NOT shared: user tokens use
-# ``_USER_JWT_AUDIENCE`` ("mcp-registry") below, while internal service tokens
-# use ``_INTERNAL_JWT_AUDIENCE`` ("mcp-internal"). Historically this file
-# borrowed ``_INTERNAL_JWT_AUDIENCE`` for user tokens too, which collapsed the
-# trust boundary between user and internal tokens (Security Finding 1). Keep
-# these two audiences distinct.
-from registry.auth.internal import (
-    _INTERNAL_JWT_ISSUER as JWT_ISSUER,
-)
-from registry.auth.internal import validate_internal_auth
+
+async def _entra_obo_exchange(
+    provider: Any,
+    **kwargs: Any,
+) -> tuple[str, int]:
+    """Adapt auth-server OBO errors to the shared provider's bounded reasons."""
+    try:
+        return await obo_exchange(provider, **kwargs)
+    except OboConsentRequired as exc:
+        raise GraphGroupLookupError(
+            "Microsoft Graph token exchange failed", reason="consent"
+        ) from exc
+    except OboConfigError as exc:
+        raise GraphGroupLookupError(
+            "Microsoft Graph token exchange failed", reason="configuration"
+        ) from exc
+    except OboExchangeError as exc:
+        raise GraphGroupLookupError(
+            "Microsoft Graph token exchange failed", reason="token_exchange"
+        ) from exc
+
+
+configure_obo_exchange(_entra_obo_exchange)
 
 # Audience for end-user access tokens. MUST stay distinct from
-# registry.auth.internal._INTERNAL_JWT_AUDIENCE ("mcp-internal").
+# ``common.auth.internal._INTERNAL_JWT_AUDIENCE`` ("mcp-internal"): the JWT
+# issuer is shared (the same auth server issues both user and internal tokens)
+# but the audiences are not. Historically this file borrowed
+# ``_INTERNAL_JWT_AUDIENCE`` for user tokens too, which collapsed the trust
+# boundary between user and internal tokens (Security Finding 1).
 _USER_JWT_AUDIENCE: str = "mcp-registry"
 
 # Spellings accepted for ENTRA_ENABLED, matching the registry's Pydantic bool
@@ -242,7 +213,7 @@ _ENTRA_ENABLED_FALSE: frozenset[str] = frozenset({"false", "0", "no", "off", "f"
 # MCP access-token lifetimes are operator-configurable via the registry Settings
 # (MCP_TOKEN_MAX_TTL_HOURS / MCP_TOKEN_DEFAULT_TTL_HOURS), defaulting to 24h max
 # and 8h default. `settings` already clamps the max to a hardcoded 7-day absolute
-# ceiling (see registry.core.config.MCP_TOKEN_ABSOLUTE_MAX_TTL_HOURS) and floors
+# ceiling (see common.config.MCP_TOKEN_ABSOLUTE_MAX_TTL_HOURS) and floors
 # both at 1h, so no unbounded or non-positive lifetime is possible regardless of
 # config. Sourced from the settings singleton at import (same pattern as
 # MAX_TOKENS_PER_USER_PER_HOUR below). Issue #1477.
@@ -271,7 +242,7 @@ MAX_TOKENS_PER_USER_PER_HOUR = int(os.environ.get("MAX_TOKENS_PER_USER_PER_HOUR"
 
 # MCP tools/list filter configuration (Issue #1026).
 #
-# Prefer the canonical registry.core.config.settings fields when they
+# Prefer the canonical common.config.settings fields when they
 # exist; fall back to env vars so this module stays importable during
 # the rollout window in which the Settings class may not yet carry the
 # new fields (parallel agent work).
@@ -448,7 +419,7 @@ def _canonical_egress_user(validation_result: dict) -> str:
     Resolution (first hit wins):
       0. A session cookie (``method == "session_cookie"``): the key the login
          stored on the session, read through ``session_vault_user_id``
-         (``registry/egress_auth/session_vault_user.py``) and nothing else. The
+         (``common/egress_auth/session_vault_user.py``) and nothing else. The
          registry's raw cookie path (``enhanced_auth``) and the token mint read
          the session through the same function, so no other session field (its
          ``provider`` or ``username``, which each service projects on its own)
@@ -1481,7 +1452,7 @@ def _read_propagate_trace_context() -> bool:
     generic proxy. Off by default: a trace id tells a third-party backend that the
     call exists in the operator's tracing system. Turn it on for backends that
     export spans into the same tracing backend. Calls the registry makes by itself
-    never send trace context (see ``registry.utils.outbound_trace_context``).
+    never send trace context (see ``common.observability.outbound_trace_context``).
     """
     return bool(getattr(settings, "propagate_trace_context_to_backends", False))
 
@@ -2309,7 +2280,7 @@ def _mask_sensitive_dict(
 # has its value masked, so a new credential header (e.g. ``X-Auth-Credential``,
 # ``X-Api-Key``) forwarded on the auth subrequest is never logged in plaintext.
 #
-# KEEP IN SYNC with ``registry.common.log_redaction.SENSITIVE_HEADER_SUBSTRINGS``
+# KEEP IN SYNC with ``common.log_redaction.SENSITIVE_HEADER_SUBSTRINGS``
 # -- this is a duplicate because the auth server is a separate deployable and
 # cannot import the registry package. ``test_header_substrings_match_shared_redactor``
 # (tests/auth_server/unit/test_server.py) fails if the two lists drift apart.
@@ -2332,9 +2303,15 @@ _SENSITIVE_HEADER_SUBSTRINGS: tuple[str, ...] = (
 
 
 def _is_sensitive_header_name(name: str) -> bool:
-    """Return True when a header name should be masked before logging."""
+    """Return True when a header name should be masked before logging.
+
+    The marker list is ``common.log_redaction.SENSITIVE_HEADER_SUBSTRINGS`` --
+    shared with the registry so a new credential header (``X-Auth-Credential``,
+    ``X-Api-Key``, ...) is masked on both sides of the hop at once. Matching is
+    fail-closed: any header whose name contains a marker has its value masked.
+    """
     lowered = name.lower()
-    return any(marker in lowered for marker in _SENSITIVE_HEADER_SUBSTRINGS)
+    return any(marker in lowered for marker in SENSITIVE_HEADER_SUBSTRINGS)
 
 
 def mask_headers(headers: dict) -> dict:
@@ -2488,7 +2465,7 @@ async def validate_session_cookie(cookie_value: str) -> dict[str, Any]:
         if not isinstance(payload, str):
             raise ValueError("Legacy session cookie format; please re-login")
 
-        from session_store import resolve_session
+        from common.session.store import resolve_session
 
         session_data = await resolve_session(payload)
         if not session_data or not session_data.get("username"):
@@ -2642,13 +2619,9 @@ async def _enforce_rate_limit(
     (the limiter itself already fails open per-gate); rate limiting must never
     turn into a 500 on the auth path.
     """
-    # Dual import context (matches the observability/egress_obo pattern above):
-    # the deployed container runs server.py with /app as the module root (top-level
-    # import), while the repo-root/test context sees the auth_server package.
-    try:
-        from rate_limiting_config import RATE_LIMITING_ENABLED, get_rate_limiter
-    except ImportError:
-        from auth_server.rate_limiting_config import RATE_LIMITING_ENABLED, get_rate_limiter
+    # Imported lazily: the rate-limiting stack pulls in the DocumentDB backend,
+    # so /validate stays importable and cheap when the feature is disabled.
+    from auth_server.rate_limiting_config import RATE_LIMITING_ENABLED, get_rate_limiter
 
     if not RATE_LIMITING_ENABLED:
         return
@@ -2769,7 +2742,7 @@ async def _resolve_server_path(server_name: str) -> str:
 async def _get_blocked_tools(server_name: str) -> set[str]:
     """Fresh, fail-closed read of the blocked-tool set for a server."""
     path = await _resolve_server_path(server_name)
-    return await get_server_repository().get_blocked_tools(path)
+    return await load_blocked_tools(path)
 
 
 # Synthetic per-server "connect" tool (issue #1860). While a user has not yet
@@ -3405,12 +3378,14 @@ def _build_obo_cache():
             from obo_token_cache import OboTokenCache
         except ImportError:
             from auth_server.obo_token_cache import OboTokenCache
-        from registry.egress_auth.factory import get_egress_lease_manager
-        from registry.egress_auth.service import _InProcessLeaseManager
-        from registry.secrets.factory import get_secret_store
+        from common.egress_auth.lease import (
+            InProcessLeaseManager,
+            get_egress_lease_manager,
+        )
+        from common.secrets.factory import get_secret_store
 
         lease_mgr = get_egress_lease_manager()
-        if isinstance(lease_mgr, _InProcessLeaseManager):
+        if isinstance(lease_mgr, InProcessLeaseManager):
             logger.warning(
                 "OBO token cache: cross-replica lease manager unavailable; "
                 "single-flight is per-replica only (a cold-miss herd across "
@@ -3476,7 +3451,7 @@ async def lifespan(app: FastAPI):
     # surfacing as a certificate error on the first proxied runtime hop. The
     # auth-server needs this as much as the registry: the egress-credential-
     # injected tool call and the OBO token exchange both run here.
-    from registry.utils.url_guard import validate_forward_proxy_config
+    from common.url_guard import validate_forward_proxy_config
 
     validate_forward_proxy_config()
 
@@ -3518,7 +3493,7 @@ async def lifespan(app: FastAPI):
 
     # Shutdown: close the pooled egress HTTP clients (built lazily on first use).
     try:
-        from registry.utils.url_guard import aclose_shared_clients
+        from common.url_guard import aclose_shared_clients
 
         await aclose_shared_clients()
     except Exception as e:  # noqa: BLE001 - best-effort teardown
@@ -3605,10 +3580,10 @@ class TokenValidationResponse(BaseModel):
 
 
 # Resource-binding enforcement helpers. Single source of truth
-# lives in ``registry.auth.resource_binding``; both the registry's pre-mint
+# lives in ``common.auth.resource_binding``; both the registry's pre-mint
 # check and the auth-server's /validate guard call the same functions so
 # they can never disagree on what is blocked or how a URL classifies.
-from registry.auth.resource_binding import (
+from common.auth.resource_binding import (
     INVALID_VERSION_SENTINEL,
     RESOURCE_ID_CLAIM,
     RESOURCE_TYPE_CLAIM,
@@ -4162,7 +4137,7 @@ def _get_a2a_agent_path(
 # _user_is_admin): both the "mcp-registry-admin" scope and the "registry-admins"
 # bootstrap group/scope count as admin. Sourced from the shared single source of
 # truth so this cannot drift from the other layers that gate on admin groups.
-from registry.auth.privileged_constants import ADMIN_GROUP_MARKERS as _A2A_ADMIN_MARKERS
+from common.auth.privileged_constants import ADMIN_GROUP_MARKERS as _A2A_ADMIN_MARKERS
 
 
 async def validate_a2a_agent_access(
@@ -4331,7 +4306,7 @@ def _server_advertises_per_server_prm() -> bool:
     """
     # `entra_forces_per_server_prm` is the shared source of truth mirrored by the
     # registry's `server_needs_per_server_prm` (keep the two in sync).
-    from registry.auth.oauth_metadata import entra_forces_per_server_prm
+    from common.auth.oauth_metadata import entra_forces_per_server_prm
 
     provider = os.environ.get("AUTH_PROVIDER", "") or getattr(settings, "auth_provider", "") or ""
     if entra_forces_per_server_prm(provider):
@@ -4381,7 +4356,7 @@ def _obo_extra_audiences(server_name_from_url: str | None) -> list[str]:
     if not any(base_urls):
         return []
     try:
-        from registry.auth.oauth_metadata import build_per_server_resource_url
+        from common.auth.oauth_metadata import build_per_server_resource_url
     except Exception:
         return []
     # server_name_from_url is already the registered path, not a transport URL.
@@ -5066,7 +5041,7 @@ async def _validate_request(request: Request):
         # Ask the provider that verified the bearer whether it needs delegated
         # group recovery before machine-client enrichment runs.
         if auth_provider is not None:
-            from providers.entra import GraphGroupLookupError
+            from common.providers.entra import GraphGroupLookupError
 
             try:
                 recovered_groups = await auth_provider.recover_bearer_groups(
@@ -5088,7 +5063,10 @@ async def _validate_request(request: Request):
                     headers={"Connection": "close", "X-Entra-Group-Lookup-Unavailable": "1"},
                 ) from e
             if recovered_groups is not None:
-                from group_filter import ScopeGroupMappingsUnavailable, filter_session_groups
+                from auth_server.group_filter import (
+                    ScopeGroupMappingsUnavailable,
+                    filter_session_groups,
+                )
 
                 try:
                     filtered_groups = await filter_session_groups(
@@ -5110,7 +5088,7 @@ async def _validate_request(request: Request):
                 # registry token that encodes these groups, into a finite nginx
                 # buffer. Refuse oversized unfiltered membership sets rather than
                 # dropping arbitrary group grants.
-                from providers.entra import GRAPH_GROUP_MAX_BYTES, graph_group_bytes
+                from common.providers.entra import GRAPH_GROUP_MAX_BYTES, graph_group_bytes
 
                 if graph_group_bytes(filtered_groups) > GRAPH_GROUP_MAX_BYTES:
                     logger.warning("Entra recovered group set exceeds the safe token size")
@@ -5122,13 +5100,13 @@ async def _validate_request(request: Request):
                 validation_result["groups"] = filtered_groups
                 # recover_bearer_groups also returns [] when recovery is disabled;
                 # only an enabled delegated lookup establishes Graph membership.
-                from providers.entra import _group_recovery_enabled
+                from common.providers.entra import _group_recovery_enabled
 
                 entra_graph_groups_resolved = delegated_provider_user and _group_recovery_enabled()
 
         # Enrich groups from MongoDB if empty (for M2M clients)
         try:
-            from mongodb_groups_enrichment import (
+            from auth_server.mongodb_groups_enrichment import (
                 enrich_groups_from_mongodb,
                 should_enrich_groups,
             )
@@ -5164,7 +5142,7 @@ async def _validate_request(request: Request):
         # IDP_USER_GROUP_FALLBACK_ENABLED_PROVIDERS so unrelated IdPs are not
         # affected.
         try:
-            from mongodb_groups_enrichment import (
+            from auth_server.mongodb_groups_enrichment import (
                 enrich_user_groups_from_mongodb,
                 should_enrich_user_groups,
             )
@@ -6379,7 +6357,7 @@ async def _reconcile_context_against_session(
             body_subject = ""
         return body_groups, body_scopes, body_subject, False
 
-    from session_store import resolve_session
+    from common.session.store import resolve_session
 
     session_data = await resolve_session(session_id)
     if not session_data:
@@ -6445,7 +6423,7 @@ async def generate_user_token(
 
     Authentication is enforced at the router level: every route on
     ``internal_router`` requires a Bearer JWT signed with the shared
-    ``SECRET_KEY`` (see ``registry.auth.internal.generate_internal_token``).
+    ``SECRET_KEY`` (see ``common.auth.internal.generate_internal_token``).
     The ``caller`` parameter re-declares the same dependency so the
     identity is available for audit logging and the Authorization
     header appears in OpenAPI. FastAPI caches per-request dependencies,
@@ -6937,7 +6915,7 @@ def _resolve_okta_endpoints(
     okta_domain = os.environ.get("OKTA_DOMAIN", "")
     if not okta or not okta_domain:
         return
-    from providers.okta import okta_oauth2_base_url
+    from common.providers.okta import okta_oauth2_base_url
 
     base = okta_oauth2_base_url(okta_domain, os.environ.get("OKTA_AUTH_SERVER_ID", ""))
     for field in ("auth_url", "token_url", "user_info_url", "logout_url"):
@@ -7014,7 +6992,7 @@ def load_oauth2_config():
     entra = config.get("providers", {}).get("entra")
     entra_on = _entra_enabled()
     if entra and entra_on:
-        from providers.entra import (
+        from common.providers.entra import (
             _entra_login_base,
             _group_cache_ttl_seconds,
             _group_recovery_enabled,
@@ -7141,7 +7119,7 @@ def get_mcp_logger() -> MCPLogger | None:
                 mongodb_enabled = getattr(settings, "audit_log_mongodb_enabled", False)
                 if mongodb_enabled:
                     try:
-                        from registry.repositories.audit_repository import DocumentDBAuditRepository
+                        from common.audit.repository import DocumentDBAuditRepository
 
                         _mcp_audit_repository = DocumentDBAuditRepository()
                         audit_repository = _mcp_audit_repository
@@ -7761,7 +7739,7 @@ async def oauth2_callback(
             # supply this flow's verified nonce and group claims.
             try:
                 if "id_token" in token_data:
-                    from providers.entra import EntraIdProvider, GraphGroupLookupError
+                    from common.providers.entra import EntraIdProvider
 
                     # Verify signature/issuer/audience/expiry against the tenant
                     # JWKS before trusting any claim. A present but unverifiable
@@ -7790,7 +7768,7 @@ async def oauth2_callback(
                         # resolve_groups returns only a list. Distinguish a Graph
                         # result from an inline claim or disabled recovery before
                         # allowing the local user-group fallback below.
-                        from providers.entra import _group_recovery_enabled
+                        from common.providers.entra import _group_recovery_enabled
 
                         entra_graph_groups_resolved = (
                             graph_requested
@@ -8036,7 +8014,7 @@ async def oauth2_callback(
         # sessions remain consistent.
         session_groups = mapped_user.get("groups", []) or []
         try:
-            from mongodb_groups_enrichment import (
+            from auth_server.mongodb_groups_enrichment import (
                 enrich_user_groups_from_mongodb,
                 should_enrich_user_groups,
             )
@@ -8070,12 +8048,12 @@ async def oauth2_callback(
 
         # Filter the (possibly enriched) group list down to the scope-relevant
         # subset BEFORE persisting it. IdPs such as Entra ID can return hundreds
-        # or thousands of groups, and every session-backed request resolves the
-        # stored list. The filter never changes the user's scopes, but it does drop
-        # groups that only group-restricted visibility (allowed_groups) would match;
-        # see the group_filter module docstring. Runs after enrichment so the final
-        # set is filtered.
-        from group_filter import filter_session_groups
+        # or thousands of groups; storing them all bloats the X-Groups header
+        # (nginx buffer overflow -> 500s) and makes the per-request groups->scopes
+        # lookup do one DB query per group. Filtering here is lossless for
+        # authorization because unmapped groups never produce scopes. Runs after
+        # enrichment so the final set is filtered.
+        from auth_server.group_filter import filter_session_groups
 
         session_groups = await filter_session_groups(
             session_groups,
@@ -8083,7 +8061,7 @@ async def oauth2_callback(
         )
 
         if provider == "entra":
-            from providers.entra import GRAPH_GROUP_MAX_BYTES, graph_group_bytes
+            from common.providers.entra import GRAPH_GROUP_MAX_BYTES, graph_group_bytes
 
             if graph_group_bytes(session_groups) > GRAPH_GROUP_MAX_BYTES:
                 logger.warning("Entra session group set exceeds the safe membership size")
@@ -8096,7 +8074,7 @@ async def oauth2_callback(
         session_max_age = settings.session_max_age_seconds
         # id_token is encrypted at rest server-side and required for OIDC SSO
         # logout (id_token_hint).
-        from session_store import create_session
+        from common.session.store import create_session
 
         session_id = await create_session(
             username=mapped_user["username"],
@@ -8201,7 +8179,7 @@ async def exchange_code_for_token(
     # Entra sends a client secret and code to an HTTPS token endpoint. Use the
     # credentialed OAuth guard to pin its public DNS answer or an explicitly
     # trusted IdP proxy host. In-cluster IdPs keep their existing plain client.
-    from registry.utils.url_guard import (
+    from common.url_guard import (
         CREDENTIALED_OAUTH_PROFILE,
         shared_guarded_async_client,
         shared_plain_async_client,
@@ -8239,7 +8217,7 @@ async def get_user_info(access_token: str, provider_config: dict) -> dict:
     """Get user information from OAuth2 provider"""
     # Same operator-configured IdP as exchange_code_for_token (userinfo endpoint), so
     # the pooled PLAIN client is used here too (5s timeout preserved).
-    from registry.utils.url_guard import shared_plain_async_client
+    from common.url_guard import shared_plain_async_client
 
     client = shared_plain_async_client()
     headers = {"Authorization": f"Bearer {access_token}"}
@@ -9067,8 +9045,8 @@ class EgressVendUnavailable(Exception):
 
 # The vend hop's HTTP timeout is coupled to the registry's transient-retry
 # budget: the registry rides out a Vault/OpenBao leader election with a bounded
-# backoff (registry.secrets.openbao.store.transient_retry_budget_seconds, ~7.5s
-# of sleeps today) before answering. If our timeout were shorter we would abandon
+# backoff (``common.vault_retry.transient_retry_budget_seconds``, ~7.5s of
+# sleeps today) before answering. If our timeout were shorter we would abandon
 # the call -- and fail the vend -- while the registry is still legitimately
 # retrying. Derive the timeout from that budget (single source of truth) plus
 # headroom for the per-attempt request time, so the two cannot silently drift
@@ -9082,7 +9060,7 @@ def _egress_vend_timeout_seconds() -> float:
     registry's transient Vault-retry budget (+ headroom). See the module note on
     ``_EGRESS_VEND_TIMEOUT_HEADROOM_SECONDS``."""
     try:
-        from registry.secrets.openbao.store import transient_retry_budget_seconds
+        from common.vault_retry import transient_retry_budget_seconds
 
         return transient_retry_budget_seconds() + _EGRESS_VEND_TIMEOUT_HEADROOM_SECONDS
     except Exception as exc:  # defensive; keep a sane coupled default
@@ -9177,7 +9155,7 @@ async def _vend_egress_token(
     tokenless. Returns None only for a terminal, non-retryable error (e.g. the
     feature is off or the internal token was rejected).
     """
-    from registry.auth.internal import generate_internal_token
+    from common.auth.internal import generate_internal_token
 
     base = settings.egress_registry_internal_url.rstrip("/")
     try:
@@ -9195,11 +9173,11 @@ async def _vend_egress_token(
         # Flat-first import: the container flattens auth_server/* into /app, so
         # the packaged form resolves only when running from the repo root (tests).
         try:
-            from observability.meters import record_egress_conn_reset
+            from auth_server.observability.meters import record_egress_conn_reset
         except ImportError:
             from auth_server.observability.meters import record_egress_conn_reset
 
-        from registry.utils.url_guard import post_with_reconnect, shared_plain_async_client
+        from common.url_guard import post_with_reconnect, shared_plain_async_client
 
         client = shared_plain_async_client()
         resp = await post_with_reconnect(
@@ -9256,7 +9234,7 @@ async def _vend_generic_upstream_headers(
     must not forward the request unauthenticated when the entity was flagged as
     having upstream auth but the vend failed.
     """
-    from registry.auth.internal import generate_internal_token
+    from common.auth.internal import generate_internal_token
 
     base = settings.egress_registry_internal_url.rstrip("/")
     try:
@@ -9284,11 +9262,11 @@ async def _vend_generic_upstream_headers(
         # Flat-first import: the container flattens auth_server/* into /app, so
         # the packaged form resolves only when running from the repo root (tests).
         try:
-            from observability.meters import record_egress_conn_reset
+            from auth_server.observability.meters import record_egress_conn_reset
         except ImportError:
             from auth_server.observability.meters import record_egress_conn_reset
 
-        from registry.utils.url_guard import post_with_reconnect, shared_plain_async_client
+        from common.url_guard import post_with_reconnect, shared_plain_async_client
 
         client = shared_plain_async_client()
         resp = await post_with_reconnect(
@@ -10324,7 +10302,7 @@ def _egress_upstream_profile(
     /s/<slug>/mcp path there (issue #2022). Every other upstream keeps the
     egress-upstream profile.
     """
-    from registry.utils.url_guard import (
+    from common.url_guard import (
         BUILTIN_OPENAPI_MCP_PROFILE,
         is_builtin_openapi_mcp_target,
     )
@@ -10901,8 +10879,8 @@ async def _mcp_proxy_hop(
     # health check therefore passes here, and nothing else does. The
     # egress-injected hop carries a third-party credential and keeps the
     # credential-bearing egress profile.
-    from registry.exceptions import UrlValidationError
-    from registry.utils.url_guard import (
+    from common.exceptions import UrlValidationError
+    from common.url_guard import (
         EGRESS_UPSTREAM_PROFILE,
         proxy_profile_for_mcp_hop,
         shared_guarded_async_client,
@@ -11877,9 +11855,9 @@ async def initialize_generic_proxy_feature() -> None:
 def _set_egress_unverified_metric(value: int) -> None:
     """Best-effort emit of the gateway_egress_policy_unverified gauge."""
     try:
-        from registry.core.metrics import GATEWAY_EGRESS_POLICY_UNVERIFIED
+        from common.observability.meters import gateway_egress_policy_unverified
 
-        GATEWAY_EGRESS_POLICY_UNVERIFIED.set(value)
+        gateway_egress_policy_unverified.set(value)
     except Exception as exc:  # noqa: BLE001 - metric emission must never break startup
         logger.debug("could not set gateway_egress_policy_unverified: %s", exc)
 
@@ -12358,83 +12336,17 @@ async def _audit_legacy_scopes_on_startup() -> int:
     """Emit one WARN per legacy scope row with a missing or invalid tools
     allowlist.
 
-    Prefers the canonical helper from registry.auth.access_resolver when
-    it is importable; falls back to a local shim that uses the same
-    scope_repo auth_server already talks to. Never raises; returns the
+    Delegates to the shared helper in ``common.scopes.access`` (the registry
+    runs the same audit against the same collection). Never raises; returns the
     number of warnings emitted so tests / startup logs can assert.
     """
-    try:
-        from registry.auth.access_resolver import (
-            audit_legacy_scopes_on_startup as _canonical_audit,
-        )
-    except Exception:
-        _canonical_audit = None
+    from common.scopes.access import audit_legacy_scopes_on_startup
 
-    if _canonical_audit is not None:
-        try:
-            return await _canonical_audit()
-        except Exception as exc:
-            logger.error(
-                f"Legacy scope audit (canonical) failed: {exc}",
-                exc_info=True,
-            )
-            return 0
-
-    # Local shim: same shape as the LLD helper, using list_groups to
-    # enumerate scope names.
-    warnings_emitted = 0
     try:
-        scope_repo = get_scope_repository()
+        return await audit_legacy_scopes_on_startup()
     except Exception as exc:
-        logger.error(f"Legacy scope audit: cannot obtain scope repo: {exc}")
+        logger.error(f"Legacy scope audit failed: {exc}", exc_info=True)
         return 0
-
-    try:
-        groups = await scope_repo.list_groups()
-    except Exception as exc:
-        logger.error(f"Legacy scope audit: list_groups failed: {exc}")
-        return 0
-
-    for scope_name in groups.keys():
-        try:
-            rules = await scope_repo.get_server_scopes(scope_name)
-        except Exception as exc:
-            logger.warning(f"Legacy scope audit: get_server_scopes({scope_name}) failed: {exc}")
-            continue
-        for rule in rules or []:
-            if not isinstance(rule, dict) or "server" not in rule:
-                continue
-            server_name = rule.get("server")
-            tools = rule.get("tools")
-            methods = rule.get("methods") or []
-            if tools is None:
-                logger.warning(
-                    f"legacy_scope_missing_tools scope={scope_name} "
-                    f"server={server_name} methods={methods} "
-                    "(post-upgrade this will deny all tools/list and "
-                    "tools/call; migrate to tools: ['all'] if wildcard "
-                    "was intended)"
-                )
-                warnings_emitted += 1
-            elif (
-                isinstance(tools, list)
-                and not tools
-                and ("tools/call" in methods or "all" in methods or "*" in methods)
-            ):
-                logger.warning(
-                    f"empty_tools_list_with_call_method scope={scope_name} server={server_name}"
-                )
-                warnings_emitted += 1
-
-    if warnings_emitted:
-        logger.warning(
-            f"Legacy scope audit: {warnings_emitted} warnings. See log lines "
-            "above for specific scope/server pairs. Update the mcp-scopes "
-            "collection before upgrading."
-        )
-    else:
-        logger.info("Legacy scope audit: no issues found.")
-    return warnings_emitted
 
 
 # Startup work is owned by ``lifespan`` above. Do not add

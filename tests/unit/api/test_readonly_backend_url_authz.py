@@ -131,7 +131,7 @@ def client_regular(mock_settings, regular_user_context, mock_server_service):
 
 def _force_with_gateway():
     """Patch the deployment mode at the helper's read site to with-gateway."""
-    from registry.core.config import DeploymentMode
+    from common.config import DeploymentMode
 
     return patch(
         "registry.services.visibility.settings.deployment_mode",
@@ -141,7 +141,7 @@ def _force_with_gateway():
 
 def _force_registry_only():
     """Patch the deployment mode at the helper's read site to registry-only."""
-    from registry.core.config import DeploymentMode
+    from common.config import DeploymentMode
 
     return patch(
         "registry.services.visibility.settings.deployment_mode",

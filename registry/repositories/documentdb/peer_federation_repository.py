@@ -15,6 +15,8 @@ from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorCollection
 
+from common.storage.client import get_collection_name, get_documentdb_client
+
 from ...schemas.peer_federation_schema import (
     PeerRegistryConfig,
     PeerSyncStatus,
@@ -24,7 +26,6 @@ from ...utils.federation_encryption import (
     encrypt_token_in_peer_dict,
 )
 from ..interfaces import PeerFederationRepositoryBase
-from .client import get_collection_name, get_documentdb_client
 
 logger = logging.getLogger(__name__)
 

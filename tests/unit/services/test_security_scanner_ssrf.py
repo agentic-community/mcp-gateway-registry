@@ -52,7 +52,7 @@ async def test_scan_blocked_when_mcp_endpoint_targets_private_host():
 
     with (
         patch("registry.services.security_scanner.subprocess.run") as mock_run,
-        patch("registry.utils.url_guard.socket.getaddrinfo", side_effect=_resolve),
+        patch("common.url_guard.socket.getaddrinfo", side_effect=_resolve),
     ):
         # proxy_pass_url is public, but the mcp_endpoint override is private.
         # The block must be attributable to the mcp_endpoint re-check.
@@ -76,7 +76,7 @@ async def test_scan_blocked_when_mcp_endpoint_is_metadata_literal():
     with (
         patch("registry.services.security_scanner.subprocess.run") as mock_run,
         patch(
-            "registry.utils.url_guard.socket.getaddrinfo",
+            "common.url_guard.socket.getaddrinfo",
             side_effect=_resolve_to("93.184.216.34"),
         ),
     ):
@@ -105,7 +105,7 @@ async def test_scan_runs_for_valid_public_endpoint():
             "registry.services.security_scanner.subprocess.run", return_value=completed
         ) as mock_run,
         patch(
-            "registry.utils.url_guard.socket.getaddrinfo",
+            "common.url_guard.socket.getaddrinfo",
             side_effect=_resolve_to("93.184.216.34"),
         ),
     ):
@@ -128,7 +128,7 @@ async def test_scan_failure_omits_query_and_raw_exception_detail(caplog):
 
     with (
         patch(
-            "registry.utils.url_guard.socket.getaddrinfo",
+            "common.url_guard.socket.getaddrinfo",
             side_effect=_resolve_to("93.184.216.34"),
         ),
         patch.object(
@@ -201,7 +201,7 @@ async def test_scan_builtin_server_uses_exact_identity_profile():
             "registry.services.security_scanner.subprocess.run", return_value=completed
         ) as mock_run,
         patch(
-            "registry.utils.url_guard.socket.getaddrinfo",
+            "common.url_guard.socket.getaddrinfo",
             side_effect=_resolve_to("172.18.0.9"),
         ),
     ):
@@ -222,14 +222,14 @@ async def test_scan_blocked_for_non_builtin_internal_target():
     """The built-in exemption is exact-identity only, not a general internal bypass:
     a server at the same internal host but a DIFFERENT registered path gets
     PROXY_PROFILE and is refused (no subprocess)."""
-    from registry.exceptions import UrlValidationError
+    from common.exceptions import UrlValidationError
 
     service = _make_service()
 
     with (
         patch("registry.services.security_scanner.subprocess.run") as mock_run,
         patch(
-            "registry.utils.url_guard.socket.getaddrinfo",
+            "common.url_guard.socket.getaddrinfo",
             side_effect=_resolve_to("172.18.0.9"),
         ),
         pytest.raises(UrlValidationError),

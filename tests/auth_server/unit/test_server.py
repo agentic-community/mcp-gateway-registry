@@ -117,24 +117,24 @@ class TestMaskingFunctions:
         assert masked["Accept"] == "application/json"
         assert "super-secret-token" not in str(masked)
 
-    def test_header_substrings_match_shared_redactor(self):
-        """auth-server and registry header-substring sets must stay identical.
+    def test_masking_uses_the_shared_marker_list(self):
+        """The auth-server masks on the same marker list the registry redacts with.
 
-        The credential-bearing substring list is duplicated across two
-        deployables (the auth server and the registry cannot import each
-        other), so nothing at runtime catches the two drifting apart. If one
-        gains a marker the other lacks, a credential header masked in one
-        service would leak in the other. Pin them equal here so any edit to
-        one copy without the other fails this test.
+        The list used to be duplicated here because the auth server could not
+        import the registry; it now comes from ``common.log_redaction``, so a
+        marker added for one service applies to both. Pin the wiring so a future
+        edit cannot quietly reintroduce a private copy.
         """
-        from auth_server.server import _SENSITIVE_HEADER_SUBSTRINGS
-        from registry.common.log_redaction import SENSITIVE_HEADER_SUBSTRINGS
+        import auth_server.server as server_module
+        from common.log_redaction import SENSITIVE_HEADER_SUBSTRINGS
 
-        assert set(_SENSITIVE_HEADER_SUBSTRINGS) == set(SENSITIVE_HEADER_SUBSTRINGS), (
-            "auth_server._SENSITIVE_HEADER_SUBSTRINGS has drifted from "
-            "registry.common.log_redaction.SENSITIVE_HEADER_SUBSTRINGS; keep them "
-            "identical so a credential header is masked consistently in both services"
+        assert not hasattr(server_module, "_SENSITIVE_HEADER_SUBSTRINGS"), (
+            "auth_server.server must not keep its own credential-marker list; "
+            "use common.log_redaction.SENSITIVE_HEADER_SUBSTRINGS"
         )
+        assert server_module.SENSITIVE_HEADER_SUBSTRINGS is SENSITIVE_HEADER_SUBSTRINGS
+        for marker in SENSITIVE_HEADER_SUBSTRINGS:
+            assert server_module._is_sensitive_header_name(f"X-{marker}-Header")
 
     def test_anonymize_ip_ipv4(self):
         """Test IPv4 anonymization."""
@@ -781,7 +781,7 @@ class TestSessionCookieValidation:
 
         with (
             patch("auth_server.server.signer", test_signer),
-            patch("session_store.resolve_session", _fake_resolve),
+            patch("common.session.store.resolve_session", _fake_resolve),
         ):
             result = await validate_session_cookie(valid_session_cookie)
 
@@ -1395,7 +1395,7 @@ class TestValidateEndpoint:
                 return_value=mock_scope_repository_with_data,
             ),
             patch("auth_server.server.signer", test_signer),
-            patch("session_store.resolve_session", _fake_resolve),
+            patch("common.session.store.resolve_session", _fake_resolve),
             patch(
                 "auth_server.server._gateway_trusted_origins",
                 return_value=frozenset({"https://example.com"}),
@@ -1480,10 +1480,10 @@ def _internal_auth_headers(auth_env_vars: dict) -> dict:
 
     ``/internal/tokens`` and ``/internal/reload-scopes`` both require a
     Bearer JWT signed with the shared SECRET_KEY (see
-    ``registry.auth.internal.generate_internal_token``). Tests that POST
+    ``common.auth.internal.generate_internal_token``). Tests that POST
     to either endpoint must attach this header.
     """
-    from registry.auth.internal import generate_internal_token
+    from common.auth.internal import generate_internal_token
 
     token = generate_internal_token(
         subject="test-suite",
@@ -1972,7 +1972,7 @@ class TestGenerateTokenEndpointInternalAuth:
 class TestReloadScopesEndpoint:
     """Tests for /internal/reload-scopes endpoint."""
 
-    @patch("registry.common.scopes_loader.reload_scopes_config")
+    @patch("common.scopes.loader.reload_scopes_config")
     @patch("auth_server.server.get_auth_provider")
     def test_reload_scopes_success_with_jwt(
         self, mock_get_provider, mock_reload_scopes, auth_env_vars
@@ -1990,7 +1990,7 @@ class TestReloadScopesEndpoint:
         mock_reload_scopes.return_value = {"group_mappings": {}}
 
         import auth_server.server as server_module
-        from registry.auth.internal import generate_internal_token
+        from common.auth.internal import generate_internal_token
 
         # Patch module-level SECRET_KEY to match the test env var
         # (it may already be set to a different value from earlier test imports)
@@ -2050,7 +2050,7 @@ class TestReloadScopesEndpoint:
         # Assert
         assert response.status_code == 401
 
-    @patch("registry.common.scopes_loader.reload_scopes_config")
+    @patch("common.scopes.loader.reload_scopes_config")
     @patch("auth_server.server.get_auth_provider")
     def test_reload_scopes_basic_auth_rejected(self, mock_get_provider, auth_env_vars):
         """Test that Basic Auth is rejected (no longer supported)."""
@@ -2771,7 +2771,7 @@ class TestOAuth2CallbackTokenStorage:
                     "groups": [],
                 },
             ),
-            patch("session_store.create_session", _fake_create_session),
+            patch("common.session.store.create_session", _fake_create_session),
         ):
             response = client.get(
                 "/oauth2/callback/github",
@@ -2931,7 +2931,7 @@ class TestOAuth2CallbackIdTokenVerification:
                 return_value=mock_token_data,
             ),
             patch("auth_server.server.get_auth_provider", return_value=fake_provider),
-            patch("session_store.create_session", _fake_create_session),
+            patch("common.session.store.create_session", _fake_create_session),
         ):
             response = client.get(
                 f"/oauth2/callback/{provider}",
@@ -2950,9 +2950,9 @@ class TestOAuth2CallbackIdTokenVerification:
         """
         # Import the error via the SAME module path the server uses at runtime
         # (auth_server/ is on sys.path, so the server imports `providers.base`).
-        # Using a different path (`auth_server.providers.base`) would create a
+        # Using a different path (`common.providers.base`) would create a
         # distinct class object that the server's `except` would not catch.
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         forged_claims_groups = ["mcp-registry-admin"]
 
@@ -3008,9 +3008,8 @@ class TestEntraCallbackGroups:
         requested_scopes="openid email profile User.Read",
         allow_local_fallback=False,
     ):
-        from providers.entra import EntraIdProvider
-
         from auth_server.mongodb_groups_enrichment import should_enrich_user_groups
+        from common.providers.entra import EntraIdProvider
 
         graph = (
             AsyncMock(side_effect=graph_error)
@@ -3124,7 +3123,7 @@ class TestEntraCallbackGroups:
         graph.assert_not_awaited()
 
     def test_overage_session_refuses_oversized_recovered_group_set(self):
-        from providers.entra import GRAPH_GROUP_MAX_BYTES
+        from common.providers.entra import GRAPH_GROUP_MAX_BYTES
 
         claims = {"sub": "alice", "tid": "tenant", "oid": "alice", "hasgroups": True}
         response, created, session, graph = self._callback(
@@ -3218,7 +3217,7 @@ class TestEntraCallbackGroups:
             with (
                 patch.object(server, "signer", URLSafeTimedSerializer(auth_env_vars["SECRET_KEY"])),
                 patch.object(server, "get_scope_repository", return_value=repo),
-                patch("session_store.resolve_session", resolve_session),
+                patch("common.session.store.resolve_session", resolve_session),
                 patch(
                     "mongodb_groups_enrichment.should_enrich_user_groups",
                     wraps=should_enrich_user_groups,
@@ -3285,7 +3284,7 @@ class TestEntraCallbackGroups:
         ],
     )
     def test_graph_error_denies_login_without_storing_stale_claims(self, claims):
-        from providers.entra import GraphGroupLookupError
+        from common.providers.entra import GraphGroupLookupError
 
         response, created, session, graph = self._callback(
             claims, graph_error=GraphGroupLookupError("Graph unavailable")
@@ -3521,9 +3520,8 @@ class TestEntraBrowserOAuthCloudEndpoints:
 
     @pytest.mark.parametrize("login", ["", "https://login.microsoftonline.com/"])
     def test_blank_or_slash_login_origin_matches_provider_and_browser(self, monkeypatch, login):
-        from providers.entra import EntraIdProvider
-
         from auth_server.server import load_oauth2_config
+        from common.providers.entra import EntraIdProvider
 
         monkeypatch.setenv("ENTRA_ENABLED", "true")
 
@@ -3537,9 +3535,8 @@ class TestEntraBrowserOAuthCloudEndpoints:
         assert browser["user_info_url"] == provider.userinfo_url
 
     def test_trailing_slash_graph_proxy_matches_provider_userinfo(self, monkeypatch):
-        from providers.entra import EntraIdProvider
-
         from auth_server.server import load_oauth2_config
+        from common.providers.entra import EntraIdProvider
 
         monkeypatch.setenv("ENTRA_ENABLED", "true")
 
@@ -3577,9 +3574,8 @@ class TestOktaBrowserAuthorizationServer:
         returns an id_token whose issuer and signing keys the provider refuses,
         so every login fails with "ID token verification failed".
         """
-        from providers.okta import OktaProvider
-
         from auth_server.server import load_oauth2_config
+        from common.providers.okta import OktaProvider
 
         monkeypatch.setenv("OKTA_DOMAIN", "dev-123456.okta.com")
         if auth_server_id:
@@ -3707,7 +3703,7 @@ class TestOAuth2PkceAndNonce:
             patch.object(srv, "OAUTH2_CONFIG", patched_config),
             patch("auth_server.server.exchange_code_for_token", exchange_mock),
             patch("auth_server.server.get_auth_provider", return_value=fake_provider),
-            patch("session_store.create_session", _fake_create_session),
+            patch("common.session.store.create_session", _fake_create_session),
         ):
             response = client.get(
                 f"/oauth2/callback/{provider}",
@@ -3741,7 +3737,7 @@ class TestOAuth2PkceAndNonce:
 
     def test_callback_rejects_id_token_with_nonce_mismatch(self):
         """A validly signed id_token whose nonce != stored is rejected (replay)."""
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         temp_session_data = {
             "state": "test-state",
@@ -3892,7 +3888,7 @@ class TestKeycloakLoginGroupPaths:
         }
 
     def test_id_token_full_path_admin_group_kept_and_subgroup_dropped(self):
-        from registry.auth.privileged_constants import ADMIN_GROUP_MARKERS
+        from common.auth.privileged_constants import ADMIN_GROUP_MARKERS
 
         response, filter_input, session_kwargs = self._login(
             {"access_token": "at", "id_token": "it"},
@@ -3907,7 +3903,7 @@ class TestKeycloakLoginGroupPaths:
         assert ADMIN_GROUP_MARKERS.intersection(session_kwargs["groups"]) == {"registry-admins"}
 
     def test_id_token_admin_named_subgroup_alone_grants_no_admin(self):
-        from registry.auth.privileged_constants import ADMIN_GROUP_MARKERS
+        from common.auth.privileged_constants import ADMIN_GROUP_MARKERS
 
         response, _filter_input, session_kwargs = self._login(
             {"access_token": "at", "id_token": "it"},
@@ -5563,7 +5559,7 @@ def _capture_upstream_headers():
         with (
             patch("auth_server.server.httpx.AsyncClient", return_value=mock_client),
             patch(
-                "registry.utils.url_guard.shared_guarded_async_client",
+                "common.url_guard.shared_guarded_async_client",
                 return_value=mock_client,
             ),
         ):
@@ -5594,7 +5590,7 @@ def _keycloak_obo_provider():
     from cryptography.hazmat.primitives.asymmetric import rsa as _rsa
     from jwt.algorithms import RSAAlgorithm as _RSAAlgorithm
 
-    from auth_server.providers.keycloak import KeycloakProvider
+    from common.providers.keycloak import KeycloakProvider
 
     provider = KeycloakProvider(
         keycloak_url="https://kc.example.com",
@@ -6380,13 +6376,13 @@ class TestMcpProxyOboExchange:
 
         # Both the engine's IdP token POST (egress_obo) and the upstream proxy
         # stream now flow through the pooled ``shared_guarded_async_client`` in
-        # registry.utils.url_guard (imported lazily inside both call sites). One
+        # common.url_guard (imported lazily inside both call sites). One
         # unified fake client serves the .post and .stream calls.
         with (
             patch.object(server_module.settings, "egress_auth_enabled", True),
             patch.object(server_module, "_vend_egress_token", self._obo_directive_vend),
             patch.object(server_module, "get_auth_provider", lambda *a, **k: _FakeEntraProvider()),
-            patch("registry.utils.url_guard.shared_guarded_async_client", _unified_client),
+            patch("common.url_guard.shared_guarded_async_client", _unified_client),
             patch.object(server_module, "_read_mcp_filter_enabled", return_value=False),
             _patch_scope_repo_allow_all(),
         ):
@@ -6472,7 +6468,7 @@ class TestMcpProxyOboExchange:
             patch.object(server_module, "_vend_egress_token", self._keycloak_obo_directive_vend),
             patch.object(server_module, "get_auth_provider", lambda *a, **k: provider),
             patch.object(provider, "get_jwks", return_value=jwks),
-            patch("registry.utils.url_guard.shared_guarded_async_client", _unified_client),
+            patch("common.url_guard.shared_guarded_async_client", _unified_client),
             patch.object(server_module, "_read_mcp_filter_enabled", return_value=False),
             _patch_scope_repo_allow_all(),
         ):
@@ -6735,7 +6731,7 @@ class TestLogScopesLoaded:
     """Tests for _log_scopes_loaded empty-vs-populated startup logging.
 
     The auth-server reconfigures the root logger with custom handlers
-    (registry.utils.logging_setup), which makes pytest's caplog fixture
+    (common.logging_setup), which makes pytest's caplog fixture
     unreliable here. Patch the module logger directly and assert on the calls.
     """
 
@@ -8275,7 +8271,7 @@ def _patch_vend_httpx(*, status_code=None, json_body=None, raise_exc=None):
         resp.status_code = status_code
         resp.json = MagicMock(return_value=json_body)
         mock_client.post = AsyncMock(return_value=resp)
-    return patch("registry.utils.url_guard.shared_plain_async_client", return_value=mock_client)
+    return patch("common.url_guard.shared_plain_async_client", return_value=mock_client)
 
 
 class TestVendEgressTokenTransientClassification:
@@ -8289,7 +8285,7 @@ class TestVendEgressTokenTransientClassification:
         return (
             patch.object(server_module.settings, "egress_registry_internal_url", "http://reg"),
             patch(
-                "registry.auth.internal.generate_internal_token",
+                "common.auth.internal.generate_internal_token",
                 return_value="svc-token",
             ),
         )
@@ -8360,7 +8356,7 @@ class TestEgressVendTimeoutCoupling:
 
     def test_timeout_exceeds_registry_retry_budget(self):
         import auth_server.server as server_module
-        from registry.secrets.openbao.store import transient_retry_budget_seconds
+        from common.vault_retry import transient_retry_budget_seconds
 
         budget = transient_retry_budget_seconds()
         timeout = server_module._egress_vend_timeout_seconds()
@@ -8673,7 +8669,7 @@ class TestToolsListFilterDiagnostics:
 @pytest.mark.asyncio
 async def test_entra_code_exchange_uses_credentialed_guard():
     from auth_server.server import exchange_code_for_token
-    from registry.utils.url_guard import CREDENTIALED_OAUTH_PROFILE
+    from common.url_guard import CREDENTIALED_OAUTH_PROFILE
 
     config = {
         "grant_type": "authorization_code",
@@ -8684,8 +8680,8 @@ async def test_entra_code_exchange_uses_credentialed_guard():
     client = MagicMock()
     client.post = AsyncMock(return_value=MagicMock(json=lambda: {"access_token": "token"}))
     with (
-        patch("registry.utils.url_guard.shared_guarded_async_client", return_value=client) as guard,
-        patch("registry.utils.url_guard.shared_plain_async_client") as plain,
+        patch("common.url_guard.shared_guarded_async_client", return_value=client) as guard,
+        patch("common.url_guard.shared_plain_async_client") as plain,
     ):
         token = await exchange_code_for_token(
             "entra", "code", config, auth_server_url="https://gateway.example.com"
@@ -8711,7 +8707,7 @@ async def test_callback_uses_pooled_plain_client_not_closed(monkeypatch):
     mock_client.post = AsyncMock(return_value=mock_resp)
     mock_client.get = AsyncMock(return_value=mock_resp)
     mock_client.aclose = AsyncMock()
-    monkeypatch.setattr("registry.utils.url_guard.shared_plain_async_client", lambda: mock_client)
+    monkeypatch.setattr("common.url_guard.shared_plain_async_client", lambda: mock_client)
 
     provider_config = {
         "grant_type": "authorization_code",
@@ -9006,7 +9002,7 @@ def _patch_upstream_client(mock_upstream_response: MagicMock):
         with (
             patch("auth_server.server.httpx.AsyncClient", return_value=mock_client),
             patch(
-                "registry.utils.url_guard.shared_guarded_async_client",
+                "common.url_guard.shared_guarded_async_client",
                 return_value=mock_client,
             ),
         ):

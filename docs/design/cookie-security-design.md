@@ -26,7 +26,7 @@ Sharing the session cookie across subdomains is a feature these deployments may 
 
 ### Environment Variables
 
-Five environment variables control the session cookie. The registry and the auth server both read them from the shared settings in `registry/core/config.py`, so set the same values on both. The `session` block of `auth_server/oauth2_providers.yml` sets none of them.
+Five environment variables control the session cookie. The registry and the auth server both read them from the shared settings in `common/config.py`, so set the same values on both. The `session` block of `auth_server/oauth2_providers.yml` sets none of them.
 
 1. **`SESSION_COOKIE_SECURE`** (default: `true`)
    - On an HTTPS request the session cookie is Secure exactly when this is `true`. On plain HTTP it is never Secure, because a browser drops a Secure cookie set over HTTP, except with `SESSION_COOKIE_HOST_PREFIX=true`, which always sets Secure.
@@ -68,7 +68,7 @@ Earlier releases read `secure`, `max_age_seconds`, `samesite` and `httponly` fro
 - **Solution**: Auth server checks `X-Forwarded-Proto` header to detect original protocol
 - **Behavior**: Cookie `secure` flag is set based on **original request protocol**, not backend protocol
 
-**Code Logic** (`session_cookie_attributes` in `registry/common/session_cookie.py`, called by the login in `auth_server/server.py` and by `clear_session_cookie` in `registry/auth/session_cookie.py`): one pure function returns the attributes the login sets the cookie with and the expiry of every variant a browser may hold (the host-only cookie, then the one on `SESSION_COOKIE_DOMAIN`). Every attribute but the value and `Max-Age` is the same on a set and on each expiry, so the two services' headers match byte for byte. Its Secure flag comes from:
+**Code Logic** (`session_cookie_attributes` in `common/session_cookie.py`, called by the login in `auth_server/server.py` and by `clear_session_cookie` in `registry/auth/session_cookie.py`): one pure function returns the attributes the login sets the cookie with and the expiry of every variant a browser may hold (the host-only cookie, then the one on `SESSION_COOKIE_DOMAIN`). Every attribute but the value and `Max-Age` is the same on a set and on each expiry, so the two services' headers match byte for byte. Its Secure flag comes from:
 ```python
 def session_cookie_secure_flag(is_https, setting_secure, host_prefix):
     if host_prefix:
@@ -104,7 +104,7 @@ The prefix stops cookie tossing. Without it, a page on any other subdomain of th
 
 The setting is off by default for two reasons. It needs HTTPS and a host-only cookie, which rules out deployments that serve the auth server and the registry on different subdomains and share the cookie through `SESSION_COOKIE_DOMAIN`. It also renames the cookie, so turning it on signs every user out once.
 
-The old cookie stays in each browser until it expires. It carries the parent `Domain`, so every host under that domain keeps receiving it, and its value is the signed id of a session that is still live. With the prefix on, both services sign and check the session cookie with a salt that names the cookie (`session_cookie_signing_salt` in `registry/common/session_cookie.py`), so a value signed under the old name, or any other name, is refused when someone presents it as the `__Host-` cookie. With the prefix off the salt is the serializer's default, so cookies signed before this setting existed stay valid. The old sessions themselves stay in the auth server's session collection (`oauth_sessions_<namespace>`) until their lifetime ends; delete them when you turn the prefix on to end them at once, since every user signs in again anyway. Changing the name back later makes a host-only cookie still in the browser under that name valid again until it expires; such a cookie only ever reaches the gateway's own host.
+The old cookie stays in each browser until it expires. It carries the parent `Domain`, so every host under that domain keeps receiving it, and its value is the signed id of a session that is still live. With the prefix on, both services sign and check the session cookie with a salt that names the cookie (`session_cookie_signing_salt` in `common/session_cookie.py`), so a value signed under the old name, or any other name, is refused when someone presents it as the `__Host-` cookie. With the prefix off the salt is the serializer's default, so cookies signed before this setting existed stay valid. The old sessions themselves stay in the auth server's session collection (`oauth_sessions_<namespace>`) until their lifetime ends; delete them when you turn the prefix on to end them at once, since every user signs in again anyway. Changing the name back later makes a host-only cookie still in the browser under that name valid again until it expires; such a cookie only ever reaches the gateway's own host.
 
 To turn it on, set on both the registry and the auth server:
 
@@ -121,7 +121,7 @@ The egress consent cookie (`egress_consent_<digest>`, see [the egress credential
 <a id="duplicate-session-cookies"></a>
 ### Duplicate session cookies
 
-When the `Cookie` header carries the session cookie name more than once, the auth server's `/validate` and every registry read of the session cookie treat the request as having no session cookie. They refuse two copies with equal values too, and log one warning with the count (never a value). `/validate` then tries the request's other credentials, such as a bearer token, exactly as it would with no cookie. Both services read the header with one function, `single_session_cookie` in `registry/common/session_cookie.py`, which matches the exact name, so a cookie such as `old_mcp_gateway_session` is not the session.
+When the `Cookie` header carries the session cookie name more than once, the auth server's `/validate` and every registry read of the session cookie treat the request as having no session cookie. They refuse two copies with equal values too, and log one warning with the count (never a value). `/validate` then tries the request's other credentials, such as a bearer token, exactly as it would with no cookie. Both services read the header with one function, `single_session_cookie` in `common/session_cookie.py`, which matches the exact name, so a cookie such as `old_mcp_gateway_session` is not the session.
 
 Neither copy is safe to pick. A browser orders cookies of one name by longer `Path` first and then by older creation time, so whoever sets the second cookie can make theirs come first or last. The two services could also pick different copies, because Starlette's `request.cookies` keeps the last one and a parser that stops at the first match keeps the first.
 
@@ -273,10 +273,10 @@ AUTH_SERVER_EXTERNAL_URL=https://auth.example.com  # External URL
 
 The cookie security implementation is found in:
 
-- **Configuration:** `registry/core/config.py`, read by both services
+- **Configuration:** `common/config.py`, read by both services
   - `session_cookie_secure`, `session_cookie_domain`, `session_cookie_host_prefix`, `session_max_age_seconds`, and `session_cookie_name` with `session_cookie_effective_name`
 
-- **Shared attributes and reader:** `registry/common/session_cookie.py`
+- **Shared attributes and reader:** `common/session_cookie.py`
   - `session_cookie_attributes`: the set attributes and the expiry of every variant
   - `single_session_cookie` and `join_cookie_fields`: the one reader of the `Cookie` header
 

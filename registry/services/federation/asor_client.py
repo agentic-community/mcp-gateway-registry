@@ -10,9 +10,9 @@ import os
 from datetime import UTC, datetime
 from typing import Any
 
-from registry.core.config import settings
+from common.config import settings
+from common.log_redaction import redact_url
 
-from ...common.log_redaction import redact_url
 from ...schemas.federation_schema import AsorAgentConfig
 from .base_client import BaseFederationClient
 

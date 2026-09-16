@@ -11,12 +11,21 @@ import logging
 
 from pymongo.errors import PyMongoError
 
-from registry.core.config import settings
+from common.config import settings
+from common.egress_auth.lease import (
+    MongoLeaseManager as _MongoLeaseManager,
+)
+from common.egress_auth.lease import (
+    get_egress_lease_manager as get_egress_lease_manager,
+)
+from common.egress_auth.lease import (
+    reset_egress_lease_manager,
+)
+from common.secrets.factory import get_secret_store
 from registry.egress_auth.service import (
     EgressAuthService,
     ReplayGuardUnavailable,
 )
-from registry.secrets.factory import get_secret_store
 
 logger = logging.getLogger(__name__)
 
@@ -43,19 +52,6 @@ class _MongoReplayGuard:
             ) from exc
 
 
-class _MongoLeaseManager:
-    """LeaseManager adapter over the Mongo operational-state repository."""
-
-    def __init__(self, repo) -> None:
-        self._repo = repo
-
-    async def acquire(self, key: str, holder: str, ttl_seconds: int) -> bool:
-        return await self._repo.acquire_lease(key, holder, ttl_seconds)
-
-    async def release(self, key: str, holder: str) -> None:
-        await self._repo.release_lease(key, holder)
-
-
 def get_egress_auth_service() -> EgressAuthService:
     """Get the EgressAuthService singleton."""
     global _egress_service
@@ -71,7 +67,7 @@ def get_egress_auth_service() -> EgressAuthService:
     replay_guard = None
     lease_manager = None
     try:
-        from registry.repositories.documentdb.egress_operational_repository import (
+        from common.storage.egress_operational_repository import (
             EgressOperationalRepository,
         )
 
@@ -96,38 +92,8 @@ def get_egress_auth_service() -> EgressAuthService:
     return _egress_service
 
 
-_lease_manager = None
-
-
-def get_egress_lease_manager():
-    """Return the cross-replica single-flight lease manager (Mongo-backed).
-
-    Reused by the auth-server OBO token cache. Falls back to an
-    in-process lease (per-replica single-flight only) when the Mongo operational
-    repo is unavailable, so the cache still functions in single-replica/dev.
-    """
-    global _lease_manager
-    if _lease_manager is not None:
-        return _lease_manager
-    try:
-        from registry.repositories.documentdb.egress_operational_repository import (
-            EgressOperationalRepository,
-        )
-
-        _lease_manager = _MongoLeaseManager(EgressOperationalRepository())
-    except Exception as exc:  # pragma: no cover - dev/file-backend fallback
-        from registry.egress_auth.service import _InProcessLeaseManager
-
-        logger.warning(
-            "Egress operational repo unavailable (%s); OBO cache single-flight is per-replica only",
-            exc,
-        )
-        _lease_manager = _InProcessLeaseManager()
-    return _lease_manager
-
-
 def reset_egress_auth_service() -> None:
     """Reset the singletons. USE ONLY IN TESTS."""
-    global _egress_service, _lease_manager
+    global _egress_service
     _egress_service = None
-    _lease_manager = None
+    reset_egress_lease_manager()

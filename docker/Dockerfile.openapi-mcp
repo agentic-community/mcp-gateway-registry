@@ -43,25 +43,25 @@ RUN CUTOFF=$(awk '/^\[options\]/{o=1;next} /^\[/{o=0} o&&/^exclude-newer/{gsub(/
     if [ -n "$CUTOFF" ]; then export UV_EXCLUDE_NEWER="$CUTOFF"; echo "Using UV_EXCLUDE_NEWER=$CUTOFF from uv.lock"; fi && \
     uv sync --locked --no-dev
 
-# The registry modules the container imports, and nothing else from registry/.
-COPY --chown=appuser:appuser registry/exceptions.py               /app/registry/exceptions.py
-COPY --chown=appuser:appuser registry/utils/__init__.py           /app/registry/utils/__init__.py
-COPY --chown=appuser:appuser registry/utils/url_guard.py          /app/registry/utils/url_guard.py
-COPY --chown=appuser:appuser registry/utils/outbound_trace_context.py /app/registry/utils/outbound_trace_context.py
-COPY --chown=appuser:appuser registry/utils/branding_files.py     /app/registry/utils/branding_files.py
-COPY --chown=appuser:appuser registry/utils/logging_setup.py      /app/registry/utils/logging_setup.py
-COPY --chown=appuser:appuser registry/common/__init__.py          /app/registry/common/__init__.py
-COPY --chown=appuser:appuser registry/common/log_redaction.py     /app/registry/common/log_redaction.py
-COPY --chown=appuser:appuser registry/common/response_redaction.py /app/registry/common/response_redaction.py
-COPY --chown=appuser:appuser registry/common/secret_key.py        /app/registry/common/secret_key.py
-COPY --chown=appuser:appuser registry/auth/__init__.py            /app/registry/auth/__init__.py
-COPY --chown=appuser:appuser registry/auth/openapi_mcp_sync.py    /app/registry/auth/openapi_mcp_sync.py
+# The shared modules the bridge imports, plus its narrow registry sync contract.
+COPY --chown=appuser:appuser common/__init__.py                     /app/common/__init__.py
+COPY --chown=appuser:appuser common/branding.py                     /app/common/branding.py
+COPY --chown=appuser:appuser common/exceptions.py                   /app/common/exceptions.py
+COPY --chown=appuser:appuser common/log_redaction.py                /app/common/log_redaction.py
+COPY --chown=appuser:appuser common/logging_setup.py                /app/common/logging_setup.py
+COPY --chown=appuser:appuser common/response_redaction.py           /app/common/response_redaction.py
+COPY --chown=appuser:appuser common/secret_key.py                   /app/common/secret_key.py
+COPY --chown=appuser:appuser common/url_guard.py                    /app/common/url_guard.py
+COPY --chown=appuser:appuser common/observability/__init__.py       /app/common/observability/__init__.py
+COPY --chown=appuser:appuser common/observability/outbound_trace_context.py /app/common/observability/outbound_trace_context.py
+COPY --chown=appuser:appuser registry/auth/__init__.py              /app/registry/auth/__init__.py
+COPY --chown=appuser:appuser registry/auth/openapi_mcp_sync.py      /app/registry/auth/openapi_mcp_sync.py
 
 # Container source last. Tests stay out of the image.
 COPY --chown=appuser:appuser servers/openapi-mcp/*.py /app/
 
 # Fail the build if a copied module grew an import the image does not carry.
-RUN .venv/bin/python -c "import server, logging_setup, registry.utils.url_guard, registry.auth.openapi_mcp_sync"
+RUN .venv/bin/python -c "import server, logging_setup, common.url_guard, registry.auth.openapi_mcp_sync"
 
 ARG BUILD_VERSION="1.0.0"
 ENV BUILD_VERSION=$BUILD_VERSION

@@ -287,8 +287,8 @@ class TestSkillScannerDownloadSSRF:
     )
     def test_download_rejects_unsafe_url(self, bad_url):
         """A private/metadata/bad-scheme URL is rejected before any HTTP call."""
-        from registry.exceptions import UrlValidationError
-        from registry.utils import url_guard
+        from common import url_guard
+        from common.exceptions import UrlValidationError
 
         url_guard._skill_allowlist.cache_clear()
         service = _create_service()

@@ -10,11 +10,12 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 
+from common.config import DeploymentMode, RegistryMode, settings
+from common.request_utils import get_client_ip
+
 from ..auth.dependencies import enhanced_auth
-from ..core.config import DeploymentMode, RegistryMode, settings
-from ..core.metrics import CONFIG_EXPORT_REQUESTS, CONFIG_VIEW_REQUESTS
+from ..observability.meters import config_export_requests_total, config_view_requests_total
 from ..schemas.registry_card import LifecycleStatus
-from ..utils.request_utils import get_client_ip
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -823,7 +824,7 @@ async def get_full_config(
             detail="Rate limit exceeded. Try again later.",
         )
 
-    CONFIG_VIEW_REQUESTS.labels(user_type="admin").inc()
+    config_view_requests_total.labels(user_type="admin").inc()
 
     # Audit log. Use the trusted-hop resolver so the recorded IP is the real
     # client behind the proxy, not the proxy's loopback peer.
@@ -841,15 +842,15 @@ async def get_full_config(
             import uuid
             from datetime import datetime
 
-            from ..audit.models import (
+            from common.audit.models import (
                 Action,
                 Identity,
                 RegistryApiAccessRecord,
             )
-            from ..audit.models import (
+            from common.audit.models import (
                 Request as AuditRequest,
             )
-            from ..audit.models import (
+            from common.audit.models import (
                 Response as AuditResponse,
             )
 
@@ -900,7 +901,7 @@ async def _build_rate_limit_definitions_group() -> dict[str, Any] | None:
     none exist, or None on error (fail-soft so the config view still renders).
     """
     try:
-        from ..rate_limiting.definitions_repository import DefinitionsRepository
+        from common.rate_limiting.definitions_repository import DefinitionsRepository
 
         repository = DefinitionsRepository()
         definitions = await repository.list_all()
@@ -1341,7 +1342,7 @@ async def export_config(
             detail="Rate limit exceeded. Try again later.",
         )
 
-    CONFIG_EXPORT_REQUESTS.labels(
+    config_export_requests_total.labels(
         format=format.value,
         includes_sensitive=str(include_sensitive),
     ).inc()
@@ -1364,15 +1365,15 @@ async def export_config(
             import uuid
             from datetime import datetime
 
-            from ..audit.models import (
+            from common.audit.models import (
                 Action,
                 Identity,
                 RegistryApiAccessRecord,
             )
-            from ..audit.models import (
+            from common.audit.models import (
                 Request as AuditRequest,
             )
-            from ..audit.models import (
+            from common.audit.models import (
                 Response as AuditResponse,
             )
 

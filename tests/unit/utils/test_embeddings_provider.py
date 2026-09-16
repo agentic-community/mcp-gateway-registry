@@ -2,7 +2,7 @@
 
 import pytest
 
-from registry.utils.embeddings_provider import (
+from common.embeddings_provider import (
     PROVIDER_AZURE,
     PROVIDER_BEDROCK_COHERE,
     PROVIDER_BEDROCK_TITAN,

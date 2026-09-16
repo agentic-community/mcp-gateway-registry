@@ -4,7 +4,7 @@ These patch the collection accessor so no real DocumentDB is needed; the focus i
 the cache behavior (hit / miss / invalidation) and malformed-doc resilience.
 """
 
-from registry.rate_limiting.definitions_repository import DefinitionsRepository
+from common.rate_limiting.definitions_repository import DefinitionsRepository
 
 
 class _FakeCursor:

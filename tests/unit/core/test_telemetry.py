@@ -181,7 +181,7 @@ class TestPayloadBuilding:
         with (
             patch("registry.core.telemetry.settings") as mock_settings,
             patch(
-                "registry.repositories.stats_repository.get_search_counts",
+                "common.storage.stats_repository.get_search_counts",
                 new_callable=AsyncMock,
                 return_value={"total": 42, "last_24h": 5, "last_1h": 1},
             ),
@@ -221,7 +221,7 @@ class TestPayloadBuilding:
         with (
             patch("registry.core.telemetry.settings") as mock_settings,
             patch(
-                "registry.repositories.stats_repository.get_search_counts",
+                "common.storage.stats_repository.get_search_counts",
                 new_callable=AsyncMock,
                 return_value={"total": 0, "last_24h": 0, "last_1h": 0},
             ),
@@ -263,7 +263,7 @@ class TestPayloadBuilding:
             patch("registry.repositories.factory.get_peer_federation_repository") as mock_peer_repo,
             patch("registry.core.telemetry.settings") as mock_settings,
             patch(
-                "registry.repositories.stats_repository.get_search_counts",
+                "common.storage.stats_repository.get_search_counts",
                 new_callable=AsyncMock,
                 return_value={"total": 99, "last_24h": 10, "last_1h": 2},
             ),
@@ -318,7 +318,7 @@ class TestPayloadBuilding:
             patch("registry.repositories.factory.get_peer_federation_repository") as mock_peer_repo,
             patch("registry.core.telemetry.settings") as mock_settings,
             patch(
-                "registry.repositories.stats_repository.get_search_counts",
+                "common.storage.stats_repository.get_search_counts",
                 new_callable=AsyncMock,
                 return_value={"total": 0, "last_24h": 0, "last_1h": 0},
             ),
@@ -359,7 +359,7 @@ class TestInstanceID:
         with (
             patch("registry.core.telemetry.settings") as mock_settings,
             patch(
-                "registry.repositories.documentdb.client.get_documentdb_client",
+                "common.storage.client.get_documentdb_client",
                 side_effect=ConnectionError("mongodb unreachable"),
             ),
         ):
@@ -377,7 +377,7 @@ class TestInstanceID:
         with (
             patch("registry.core.telemetry.settings") as mock_settings,
             patch(
-                "registry.repositories.documentdb.client.get_documentdb_client",
+                "common.storage.client.get_documentdb_client",
                 side_effect=ConnectionError("mongodb unreachable"),
             ),
         ):
@@ -399,7 +399,7 @@ class TestLockAcquisition:
             mock_settings.storage_backend = "mongodb-ce"
 
             with patch(
-                "registry.repositories.documentdb.client.get_documentdb_client",
+                "common.storage.client.get_documentdb_client",
                 side_effect=ConnectionError("mongodb unreachable"),
             ):
                 result = await _acquire_telemetry_lock("startup", 60)
@@ -412,9 +412,7 @@ class TestLockAcquisition:
             mock_settings.storage_backend = "mongodb-ce"
 
             # Mock MongoDB client
-            with patch(
-                "registry.repositories.documentdb.client.get_documentdb_client"
-            ) as mock_get_client:
+            with patch("common.storage.client.get_documentdb_client") as mock_get_client:
                 mock_db = MagicMock()
                 mock_collection = MagicMock()
                 mock_db.__getitem__.return_value = mock_collection
@@ -436,9 +434,7 @@ class TestLockAcquisition:
             mock_settings.storage_backend = "mongodb-ce"
 
             # Mock MongoDB client
-            with patch(
-                "registry.repositories.documentdb.client.get_documentdb_client"
-            ) as mock_get_client:
+            with patch("common.storage.client.get_documentdb_client") as mock_get_client:
                 mock_db = MagicMock()
                 mock_collection = MagicMock()
                 mock_db.__getitem__.return_value = mock_collection
@@ -627,9 +623,7 @@ class TestInitialization:
         with patch("registry.core.telemetry.settings") as mock_settings:
             mock_settings.storage_backend = "mongodb-ce"
 
-            with patch(
-                "registry.repositories.documentdb.client.get_documentdb_client"
-            ) as mock_get_client:
+            with patch("common.storage.client.get_documentdb_client") as mock_get_client:
                 mock_db = MagicMock()
                 mock_collection = MagicMock()
 
@@ -722,7 +716,7 @@ class TestRepositoryFailures:
             patch("registry.repositories.factory.get_peer_federation_repository") as mock_peer_repo,
             patch("registry.core.telemetry.settings") as mock_settings,
             patch(
-                "registry.repositories.stats_repository.get_search_counts",
+                "common.storage.stats_repository.get_search_counts",
                 new_callable=AsyncMock,
                 return_value={"total": 0, "last_24h": 0, "last_1h": 0},
             ),
@@ -880,7 +874,7 @@ class TestEmbeddingsTelemetryFields:
         with (
             patch("registry.core.telemetry.settings") as mock_settings,
             patch(
-                "registry.repositories.stats_repository.get_search_counts",
+                "common.storage.stats_repository.get_search_counts",
                 new_callable=AsyncMock,
                 return_value={"total": 0, "last_24h": 0, "last_1h": 0},
             ),
@@ -910,7 +904,7 @@ class TestEmbeddingsTelemetryFields:
         with (
             patch("registry.core.telemetry.settings") as mock_settings,
             patch(
-                "registry.repositories.stats_repository.get_search_counts",
+                "common.storage.stats_repository.get_search_counts",
                 new_callable=AsyncMock,
                 return_value={"total": 0, "last_24h": 0, "last_1h": 0},
             ),
@@ -960,7 +954,7 @@ class TestEmbeddingsTelemetryFields:
             patch("registry.repositories.factory.get_peer_federation_repository") as mock_peer_repo,
             patch("registry.core.telemetry.settings") as mock_settings,
             patch(
-                "registry.repositories.stats_repository.get_search_counts",
+                "common.storage.stats_repository.get_search_counts",
                 new_callable=AsyncMock,
                 return_value={"total": 0, "last_24h": 0, "last_1h": 0},
             ),
@@ -1029,9 +1023,7 @@ class TestStorageBackendAliasRouting:
         with patch("registry.core.telemetry.settings") as mock_settings:
             mock_settings.storage_backend = alias
 
-            with patch(
-                "registry.repositories.documentdb.client.get_documentdb_client"
-            ) as mock_get_client:
+            with patch("common.storage.client.get_documentdb_client") as mock_get_client:
                 mock_db = MagicMock()
                 mock_collection = MagicMock()
                 mock_db.__getitem__.return_value = mock_collection
@@ -1053,9 +1045,7 @@ class TestStorageBackendAliasRouting:
         with patch("registry.core.telemetry.settings") as mock_settings:
             mock_settings.storage_backend = alias
 
-            with patch(
-                "registry.repositories.documentdb.client.get_documentdb_client"
-            ) as mock_get_client:
+            with patch("common.storage.client.get_documentdb_client") as mock_get_client:
                 mock_db = MagicMock()
                 mock_collection = MagicMock()
                 mock_db.list_collection_names = AsyncMock(return_value=[])

@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import registry.api.egress_auth_routes as routes
-from registry.secrets import keys
+from common.secrets import keys
 
 
 class _StubRepo:
@@ -283,7 +283,7 @@ class TestInternalEgressTokenRoute:
         # vend must NOT masquerade as a clean miss (consent_required) -- that would
         # wrongly tell the user to reconnect. It fails closed with a retryable 503
         # so the auth-server vend hop can surface "temporarily unavailable, retry".
-        from registry.secrets.interfaces import SecretStoreError
+        from common.secrets.interfaces import SecretStoreError
 
         client = make_client(_claims(), _server())
 
@@ -304,9 +304,9 @@ class TestInternalEgressTokenRoute:
 # repointed proxy_pass_url is refused end-to-end through the vend route: the live
 # cross-check passes (record + minted upstream claim move together) yet the
 # write-time binding still fail-closes to consent.
-from registry.egress_auth.schemas import StoredToken  # noqa: E402
+from common.egress_auth.schemas import StoredToken  # noqa: E402
+from common.secrets.interfaces import SecretStoreBase  # noqa: E402
 from registry.egress_auth.service import EgressAuthService  # noqa: E402
-from registry.secrets.interfaces import SecretStoreBase  # noqa: E402
 
 _REGISTERED = "https://api.githubcopilot.com/mcp"
 _NEW_UPSTREAM = "https://new-upstream.example/mcp"

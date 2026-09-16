@@ -225,7 +225,7 @@ async def _m2m_admin_identities(admin_group_names: set[str]) -> list[frozenset[s
     Returns:
         One alias frozenset per M2M client whose groups confer admin.
     """
-    from ..repositories.documentdb.client import get_documentdb_client
+    from common.storage.client import get_documentdb_client
 
     m2m_admins: list[frozenset[str]] = []
     try:
@@ -267,7 +267,7 @@ def _record_enabled(doc: dict) -> bool:
 
 def user_group_fallback_active() -> bool:
     """Return True if the auth server reads ``idp_user_groups`` for this IdP."""
-    from ..core.config import settings
+    from common.config import settings
 
     provider = (settings.auth_provider or "").lower()
     return provider in settings.idp_user_group_fallback_enabled_providers
@@ -288,7 +288,7 @@ async def _user_group_admin_usernames(admin_group_names: set[str]) -> set[str]:
     if not user_group_fallback_active():
         return set()
 
-    from ..repositories.documentdb.client import get_documentdb_client
+    from common.storage.client import get_documentdb_client
 
     try:
         db = await get_documentdb_client()

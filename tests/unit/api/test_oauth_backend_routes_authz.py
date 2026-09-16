@@ -400,7 +400,7 @@ class TestDiscoveryDesignationIsNotStolen:
     def _egress_on(self, monkeypatch):
         """PUT /oauth-discovery requires EGRESS_AUTH_ENABLED (it designates a vault
         principal), so every designation case runs with the feature on."""
-        from registry.core.config import settings
+        from common.config import settings
 
         monkeypatch.setattr(settings, "egress_auth_enabled", True, raising=False)
 
@@ -411,7 +411,7 @@ class TestDiscoveryDesignationIsNotStolen:
         is no vend path and no mounted consent route, so accepting the designation
         would just persist config that silently never authenticates.
         """
-        from registry.core.config import settings
+        from common.config import settings
 
         monkeypatch.setattr(settings, "egress_auth_enabled", False, raising=False)
         ctx = _ctx(OWNER)
@@ -646,7 +646,7 @@ class TestRouterTopology:
         drifting back to a handler that claims independence the deployment cannot honour.
         This records that coupling so it stays a decision rather than a surprise.
         """
-        from registry.core.config import settings
+        from common.config import settings
         from registry.main import app
 
         published = "/oauth2/egress/connect" in app.openapi()["paths"]

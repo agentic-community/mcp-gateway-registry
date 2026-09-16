@@ -24,9 +24,10 @@ from fastapi import (
     status,
 )
 
+from common.config import settings
+
 from ..auth.asset_permissions import can_view_all
 from ..auth.dependencies import nginx_proxied_auth
-from ..core.config import settings
 from ..schemas.tool_access_models import (
     AccessSummary,
     GroupRef,

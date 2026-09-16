@@ -128,7 +128,7 @@ def _proxy_patches(vend: dict | None):
         patch("auth_server.server.get_scope_repository", return_value=_limited_scope_repo()),
         patch("auth_server.server._get_blocked_tools", new=AsyncMock(return_value=set())),
         patch("auth_server.server.httpx.AsyncClient", plain_client),
-        patch("registry.utils.url_guard.shared_guarded_async_client", guarded_client),
+        patch("common.url_guard.shared_guarded_async_client", guarded_client),
     ):
         yield {"plain": plain_client, "guarded": guarded_client}
 

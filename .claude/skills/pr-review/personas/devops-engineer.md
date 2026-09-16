@@ -43,7 +43,7 @@
 
 ### 6. Configuration Parameter Propagation
 
-**CRITICAL CHECK**: Any new configuration parameter introduced in the application must be propagated to **all deployment surfaces** listed below. When a PR adds new settings to `registry/core/config.py`, verify they are present in every applicable surface.
+**CRITICAL CHECK**: Any new configuration parameter introduced in the application must be propagated to **all deployment surfaces** listed below. When a PR adds new settings to `common/config.py`, verify they are present in every applicable surface.
 
 If a PR adds config params to only some of these locations, flag it as a **blocker** or require a follow-up issue to track the missing propagation before merge.
 

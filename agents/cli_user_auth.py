@@ -30,7 +30,7 @@ from urllib.parse import parse_qs, urlencode
 import requests
 from dotenv import load_dotenv
 
-from registry.common.secret_key import validate_secret_key
+from common.secret_key import validate_secret_key
 
 # Configure logging
 logging.basicConfig(
@@ -230,7 +230,7 @@ class OAuthCallbackHandler(BaseHTTPRequestHandler):
         To use this CLI, drive the auth server's OAuth flow from the browser
         (it sets the cookie and writes the session record together) or
         rewrite this tool to write to the session store directly via the
-        registry's auth_server/session_store.create_session() helper.
+        shared common/session/store.create_session() helper.
         """
         raise NotImplementedError(
             "cli_user_auth's local cookie minting is incompatible with the "

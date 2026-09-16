@@ -74,7 +74,7 @@ class TestPutRateLimit:
 
     def test_put_valid_definition(self, client, mock_auth_admin, mock_repository):
         """A valid definition whose body matches the URL id is stored."""
-        from registry.rate_limiting.models import RateLimitDefinition
+        from common.rate_limiting.models import RateLimitDefinition
 
         definition = RateLimitDefinition(
             axis="caller",
@@ -98,7 +98,7 @@ class TestPutRateLimit:
 
     def test_put_valid_server_group(self, client, mock_auth_admin, mock_repository):
         """A server_group target with members is stored and echoes members back."""
-        from registry.rate_limiting.models import RateLimitDefinition
+        from common.rate_limiting.models import RateLimitDefinition
 
         definition = RateLimitDefinition(
             axis="target",
@@ -217,7 +217,7 @@ class TestPutRateLimit:
 
     def test_put_low_limit_allowed_on_daily_window(self, client, mock_auth_admin, mock_repository):
         """A low limit is allowed on a long (daily) window -- floor only applies to <=60s."""
-        from registry.rate_limiting.models import RateLimitDefinition
+        from common.rate_limiting.models import RateLimitDefinition
 
         definition = RateLimitDefinition(
             axis="caller",
@@ -256,7 +256,7 @@ class TestListAndDelete:
 
     def test_list_returns_definitions(self, client, mock_auth_admin, mock_repository):
         """List returns the repository's definitions."""
-        from registry.rate_limiting.models import RateLimitDefinition
+        from common.rate_limiting.models import RateLimitDefinition
 
         mock_repository.list_all.return_value = [
             RateLimitDefinition(
@@ -291,7 +291,7 @@ class TestGetAndToggle:
 
     def test_get_present(self, client, mock_auth_admin, mock_repository):
         """Reading an existing group definition returns it."""
-        from registry.rate_limiting.models import RateLimitDefinition
+        from common.rate_limiting.models import RateLimitDefinition
 
         mock_repository.get_by_id.return_value = RateLimitDefinition(
             axis="caller",
@@ -313,7 +313,7 @@ class TestGetAndToggle:
 
     def test_disable_toggles_in_place(self, client, mock_auth_admin, mock_repository):
         """Disabling flips enabled=false without re-specifying the definition."""
-        from registry.rate_limiting.models import RateLimitDefinition
+        from common.rate_limiting.models import RateLimitDefinition
 
         mock_repository.set_enabled.return_value = RateLimitDefinition(
             axis="target",
@@ -346,7 +346,7 @@ class TestMemberships:
 
     def test_put_valid_membership(self, client, mock_auth_admin, mock_memberships_repository):
         """A valid membership whose body matches the URL id is stored."""
-        from registry.rate_limiting.models import RateLimitMembership
+        from common.rate_limiting.models import RateLimitMembership
 
         membership = RateLimitMembership(subject_type="user", subject="alice", groups=["devs"])
         mock_memberships_repository.upsert.return_value = membership
@@ -374,7 +374,7 @@ class TestMemberships:
 
     def test_list_memberships(self, client, mock_auth_admin, mock_memberships_repository):
         """List returns the repository's memberships."""
-        from registry.rate_limiting.models import RateLimitMembership
+        from common.rate_limiting.models import RateLimitMembership
 
         mock_memberships_repository.list_all.return_value = [
             RateLimitMembership(subject_type="client", subject="agent-1", groups=["agents"])
@@ -409,7 +409,7 @@ class TestCallerTargetAxisRoute:
     """PUT accepts the caller_target axis and applies the caller floor."""
 
     def test_put_caller_target_definition(self, client, mock_auth_admin, mock_repository):
-        from registry.rate_limiting.models import RateLimitDefinition
+        from common.rate_limiting.models import RateLimitDefinition
 
         definition = RateLimitDefinition(
             axis="caller_target",
@@ -468,7 +468,7 @@ class TestQuarantineEndpoints:
     """Quarantine add/remove/list convenience endpoints."""
 
     def test_add_caller_quarantine(self, client, mock_auth_admin, mock_memberships_repository):
-        from registry.rate_limiting.models import RateLimitMembership
+        from common.rate_limiting.models import RateLimitMembership
 
         mock_memberships_repository.get_by_id.return_value = None
         stored = RateLimitMembership(
@@ -514,7 +514,7 @@ class TestQuarantineEndpoints:
         mock_memberships_repository.upsert.assert_not_called()
 
     def test_add_target_quarantine(self, client, mock_auth_admin, mock_memberships_repository):
-        from registry.rate_limiting.models import RateLimitMembership
+        from common.rate_limiting.models import RateLimitMembership
 
         stored = RateLimitMembership(
             subject_type="server", subject="mcpgw", groups=["quarantine-targets"]
@@ -535,7 +535,7 @@ class TestQuarantineEndpoints:
         'aws-kb', so a subject stored as '/aws-kb' would never match. The route must
         upsert the normalized 'aws-kb'.
         """
-        from registry.rate_limiting.models import RateLimitMembership
+        from common.rate_limiting.models import RateLimitMembership
 
         mock_memberships_repository.upsert.return_value = RateLimitMembership(
             subject_type="server", subject="aws-kb", groups=["quarantine-targets"]
@@ -552,7 +552,7 @@ class TestQuarantineEndpoints:
         self, client, mock_auth_admin, mock_memberships_repository
     ):
         """An agent subject is normalized to the leading-slash form the classifier uses."""
-        from registry.rate_limiting.models import RateLimitMembership
+        from common.rate_limiting.models import RateLimitMembership
 
         mock_memberships_repository.upsert.return_value = RateLimitMembership(
             subject_type="agent", subject="/booking-agent", groups=["quarantine-targets"]
@@ -573,7 +573,7 @@ class TestQuarantineEndpoints:
     def test_remove_quarantine_target_deletes(
         self, client, mock_auth_admin, mock_memberships_repository
     ):
-        from registry.rate_limiting.models import RateLimitMembership
+        from common.rate_limiting.models import RateLimitMembership
 
         mock_memberships_repository.get_by_id.return_value = RateLimitMembership(
             subject_type="server", subject="mcpgw", groups=["quarantine-targets"]
@@ -594,7 +594,7 @@ class TestQuarantineEndpoints:
         assert resp.json()["removed"] is False
 
     def test_list_quarantine(self, client, mock_auth_admin, mock_memberships_repository):
-        from registry.rate_limiting.models import RateLimitMembership
+        from common.rate_limiting.models import RateLimitMembership
 
         mock_memberships_repository.list_group_members.side_effect = [
             [

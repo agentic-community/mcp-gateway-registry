@@ -11,6 +11,8 @@ from typing import (
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
+from common.config import DeploymentMode, RegistryMode, settings
+
 from ..audit import set_audit_action
 from ..auth.asset_permissions import (
     can_view_all,
@@ -19,7 +21,6 @@ from ..auth.asset_permissions import (
 from ..auth.dependencies import nginx_proxied_auth
 from ..auth.tool_filter import filter_tools_for_user, tool_allowed_for_user
 from ..constants import DeploymentType
-from ..core.config import DeploymentMode, RegistryMode, settings
 from ..repositories.factory import get_search_repository, get_skill_repository
 from ..repositories.interfaces import SearchRepositoryBase
 from ..services.agent_service import agent_service
@@ -1376,7 +1377,7 @@ async def semantic_search(
     # nothing is indexed unless the feature is on.
 
     # Increment semantic search counter (fail-silent)
-    from ..repositories.stats_repository import increment_search_counter
+    from common.storage.stats_repository import increment_search_counter
 
     await increment_search_counter()
 

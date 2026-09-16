@@ -75,7 +75,7 @@ REGISTRY_EXTERNAL_URL = os.getenv("REGISTRY_EXTERNAL_URL", "")
 # uses to reach mcpgw. That name is "mcpgw-server" across every surface (Docker
 # Compose service name, ECS Service Connect alias, Kubernetes Service name) --
 # the same canonical value the registry's SSRF guard trusts as the built-in
-# proxy target (registry/utils/url_guard.py::_BUILTIN_PROXY_ALLOWED_HOSTS). The
+# proxy target (common/url_guard.py::_BUILTIN_PROXY_ALLOWED_HOSTS). The
 # port is stripped by FastMCP before matching, and 127.0.0.1/localhost are
 # always allowed by FastMCP's built-in defaults, so those are not listed here.
 # Operators who front mcpgw under a different name override the comma-separated

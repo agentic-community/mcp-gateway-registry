@@ -5,9 +5,9 @@ callers from each other, that the gate is skipped without a classified target,
 and that admins bypass it (fake backend, no DB).
 """
 
-from registry.rate_limiting.backend import IncrResult, RateLimiterBackend
-from registry.rate_limiting.limiter import RateLimiter
-from registry.rate_limiting.models import RateLimitDefinition
+from common.rate_limiting.backend import IncrResult, RateLimiterBackend
+from common.rate_limiting.limiter import RateLimiter
+from common.rate_limiting.models import RateLimitDefinition
 
 
 class _FakeBackend(RateLimiterBackend):

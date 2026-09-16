@@ -1,4 +1,4 @@
-"""Unit tests for auth_server/session_store.py and the shared session_crypto helpers.
+"""Unit tests for common/session/store.py and the shared session_crypto helpers.
 
 The collection layer is mocked with an in-memory dict, so these tests exercise:
   - the encrypt/decrypt round-trip (real AES-GCM)
@@ -19,8 +19,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from cryptography.exceptions import InvalidTag
 
-from auth_server import session_store
-from registry.auth import session_crypto
+from common.auth import session_crypto
+from common.session import store as session_store
 
 pytestmark = [pytest.mark.unit, pytest.mark.auth]
 
@@ -62,7 +62,7 @@ def fake_collection(monkeypatch):
     collection.find_one = AsyncMock(side_effect=find_one)
     collection.delete_one = AsyncMock(side_effect=delete_one)
 
-    async def _fake_get_collection():
+    async def _fake_get_collection(*, ensure_indexes: bool = False):
         return collection
 
     monkeypatch.setattr(session_store, "_get_collection", _fake_get_collection)
@@ -331,3 +331,78 @@ class TestDeleteSession:
 
         monkeypatch.setattr(session_store, "_get_collection", boom)
         assert await session_store.delete_session("any") is False
+
+
+class TestIndexOwnership:
+    """Index creation is a writer-side concern.
+
+    The auth server (create_session) ensures the unique/TTL indexes exist; a
+    reader-only process (registry: resolve_session / delete_session) must never
+    create them as a side effect.
+    """
+
+    @pytest.fixture
+    def mongo_collection(self, monkeypatch):
+        collection = MagicMock()
+        collection.name = "oauth_sessions_test"
+        collection.create_index = AsyncMock()
+        collection.insert_one = AsyncMock()
+        collection.find_one = AsyncMock(return_value=None)
+        collection.delete_one = AsyncMock(return_value=MagicMock(deleted_count=0))
+
+        db = MagicMock()
+        db.get_collection = MagicMock(return_value=collection)
+
+        async def _fake_client():
+            return db
+
+        monkeypatch.setattr(session_store, "get_documentdb_client", _fake_client)
+        monkeypatch.setattr(session_store, "get_collection_name", lambda base: f"{base}_test")
+        return collection
+
+    @pytest.mark.asyncio
+    async def test_resolve_does_not_create_indexes(self, mongo_collection):
+        assert await session_store.resolve_session("nobody") is None
+        mongo_collection.create_index.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_delete_does_not_create_indexes(self, mongo_collection):
+        assert await session_store.delete_session("nobody") is False
+        mongo_collection.create_index.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_create_session_ensures_indexes_once(self, mongo_collection):
+        for _ in range(2):
+            await session_store.create_session(
+                username="alice",
+                email=None,
+                name=None,
+                groups=[],
+                provider="keycloak",
+                auth_method="oauth2",
+                egress_user="subject-alice",
+                max_age_seconds=60,
+            )
+
+        index_names = {
+            call.kwargs["name"] for call in mongo_collection.create_index.await_args_list
+        }
+        assert index_names == {"ux_session_id", "ttl_expires_at"}
+
+    @pytest.mark.asyncio
+    async def test_create_session_ensures_indexes_after_a_reader_cached_collection(
+        self, mongo_collection
+    ):
+        """A resolve that warms the collection cache must not skip index setup."""
+        await session_store.resolve_session("nobody")
+        await session_store.create_session(
+            username="alice",
+            email=None,
+            name=None,
+            groups=[],
+            provider="keycloak",
+            auth_method="oauth2",
+            egress_user="subject-alice",
+            max_age_seconds=60,
+        )
+        assert mongo_collection.create_index.await_count == 2

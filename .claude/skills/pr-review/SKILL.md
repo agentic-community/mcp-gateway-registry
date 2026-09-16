@@ -39,7 +39,7 @@ Based on the files changed, determine which personas should review:
 |---------------|-------------------|
 | `/frontend/**` | Merge Specialist, Frontend Developer, Chief Architect |
 | `/registry/**` | Merge Specialist, Backend Developer, Security Engineer, SRE, Chief Architect |
-| `/registry/core/config.py`, `/registry/api/config_routes.py` | Merge Specialist, Backend Developer, **DevOps Engineer**, Security Engineer, Chief Architect |
+| `/common/config.py`, `/registry/api/config_routes.py` | Merge Specialist, Backend Developer, **DevOps Engineer**, Security Engineer, Chief Architect |
 | `/auth_server/**` | Merge Specialist, Backend Developer, Security Engineer, Chief Architect |
 | `/terraform/**`, `/charts/**`, `/docker/**` | Merge Specialist, DevOps Engineer, SRE, Chief Architect |
 | `/agents/**`, `/servers/**` | Merge Specialist, AI/Agent Developer, Backend Developer, Chief Architect |

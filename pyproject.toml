@@ -104,7 +104,7 @@ docs = [
 ]
 
 [tool.setuptools]
-packages = ["registry"]
+packages = ["registry", "common"]
 
 # Pytest Configuration
 [tool.pytest.ini_options]
@@ -113,6 +113,7 @@ addopts = [
     "--strict-markers",
     "--strict-config",
     "--cov=registry",
+    "--cov=common",
     "--cov-report=term-missing",
     "--cov-report=html:htmlcov",
     "--cov-report=xml:coverage.xml",
@@ -148,7 +149,7 @@ markers = [
 
 # Coverage Configuration
 [tool.coverage.run]
-source = ["registry"]
+source = ["registry", "common"]
 branch = true
 parallel = true
 omit = [
@@ -164,7 +165,9 @@ omit = [
 [tool.coverage.paths]
 source = [
     "registry/",
+    "common/",
     "*/site-packages/registry/",
+    "*/site-packages/common/",
 ]
 
 [tool.coverage.report]

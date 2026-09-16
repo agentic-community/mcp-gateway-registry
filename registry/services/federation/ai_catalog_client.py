@@ -27,10 +27,11 @@ from urllib.parse import urljoin, urlparse
 import httpx
 from pydantic import ValidationError
 
-from ...common.log_redaction import redact_url
-from ...exceptions import UrlValidationError
+from common.exceptions import UrlValidationError
+from common.log_redaction import redact_url
+from common.url_guard import SKILL_PROFILE, guarded_client
+
 from ...schemas.ard_models import AICatalogManifest
-from ...utils.url_guard import SKILL_PROFILE, guarded_client
 from ..ard_net_guard import assert_fetchable
 from ..ard_search_service import ArdValidationError
 

@@ -13,8 +13,9 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from ..core.config import RegistryMode, settings
-from ..core.metrics import MODE_BLOCKED_REQUESTS
+from common.config import RegistryMode, settings
+
+from ..observability.meters import mode_blocked_requests_total
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +169,7 @@ class RegistryModeMiddleware(BaseHTTPMiddleware):
 
             # Increment metrics counter
             category = _get_path_category(path)
-            MODE_BLOCKED_REQUESTS.labels(path_category=category, mode=mode.value).inc()
+            mode_blocked_requests_total.labels(path_category=category, mode=mode.value).inc()
 
             return JSONResponse(
                 status_code=403,

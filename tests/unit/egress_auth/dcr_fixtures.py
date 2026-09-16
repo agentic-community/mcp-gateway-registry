@@ -1,6 +1,6 @@
 """Test-local dynamic-client-registration provider for the egress-auth unit tests."""
 
-from registry.egress_auth.schemas import OAuthProviderConfig, TokenEndpointAuthStyle
+from common.egress_auth.schemas import OAuthProviderConfig, TokenEndpointAuthStyle
 
 DCR_TEST_PROVIDER = "dcr-test"
 DCR_TEST_PRM_URL = "https://mcp.example.com/.well-known/oauth-protected-resource/v2/mcp"

@@ -50,7 +50,7 @@ describe('nginx marker secret', () => {
   });
 
   it('generates the marker with no punctuation and at least 32 characters', () => {
-    // registry/core/config.py rejects a marker under 32 bytes or carrying a
+    // common/config.py rejects a marker under 32 bytes or carrying a
     // character outside printable ASCII minus `$`.
     template.hasResourceProperties('AWS::SecretsManager::Secret', {
       Description: Match.stringLikeRegexp('marker'),
@@ -317,7 +317,7 @@ describe('egress with the OBO cache enabled', () => {
   });
 
   it('grants the cache exactly the four calls the secret store makes', () => {
-    // registry/secrets/secrets_manager/store.py calls get, put, create and
+    // common/secrets/secrets_manager/store.py calls get, put, create and
     // delete, and nothing else. Terraform's OBO policy grants the same four.
     const policies = template.findResources('AWS::IAM::ManagedPolicy');
     const cachePolicy = Object.values(policies).find((p) =>

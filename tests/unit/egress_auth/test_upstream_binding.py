@@ -2,15 +2,15 @@
 
 import pytest
 
+from common.egress_auth.schemas import StoredToken
+from common.secrets import keys
+from common.secrets.interfaces import SecretStoreBase
 from registry.egress_auth import oauth_engine
-from registry.egress_auth.schemas import StoredToken
 from registry.egress_auth.service import EgressAuthService
 from registry.egress_auth.upstream_binding import (
     registered_destinations,
     selected_upstream,
 )
-from registry.secrets import keys
-from registry.secrets.interfaces import SecretStoreBase
 from registry.utils.credential_encryption import encrypt_credential
 
 # Registered upstream and an independently hosted version.

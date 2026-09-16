@@ -1,19 +1,24 @@
-"""
-Repository factory - creates concrete implementations based on configuration.
+"""Repository factory - creates concrete implementations based on configuration.
 
 Since v1.24.8 the only supported storage backend is DocumentDB / MongoDB.
 Every getter unconditionally returns the DocumentDB implementation.
+
+The scope store is NOT here: it is shared with the auth-server and lives in
+``common/scopes/factory.py``. ``reset_repositories`` resets it too so tests
+keep one entry point.
 """
 
 import logging
 from typing import TYPE_CHECKING, Any
 
-from ..core.config import settings
+from common.config import settings
 
 if TYPE_CHECKING:
     from ..services.custom_entity_service import CustomEntityService
+from common.audit.repository import AuditRepositoryBase
+from common.scopes.factory import reset_scope_repository
+
 from .app_log_repository import AppLogRepository
-from .audit_repository import AuditRepositoryBase
 from .interfaces import (
     AgentRepositoryBase,
     BackendSessionRepositoryBase,
@@ -24,7 +29,6 @@ from .interfaces import (
     OpenApiSpecRepositoryBase,
     PeerFederationRepositoryBase,
     RegistryCardRepositoryBase,
-    ScopeRepositoryBase,
     SearchRepositoryBase,
     SecurityScanRepositoryBase,
     ServerRepositoryBase,
@@ -38,7 +42,6 @@ logger = logging.getLogger(__name__)
 # Singleton instances
 _server_repo: ServerRepositoryBase | None = None
 _agent_repo: AgentRepositoryBase | None = None
-_scope_repo: ScopeRepositoryBase | None = None
 _security_scan_repo: SecurityScanRepositoryBase | None = None
 _search_repo: SearchRepositoryBase | None = None
 _federation_config_repo: FederationConfigRepositoryBase | None = None
@@ -85,21 +88,6 @@ def get_agent_repository() -> AgentRepositoryBase:
 
     _agent_repo = DocumentDBAgentRepository()
     return _agent_repo
-
-
-def get_scope_repository() -> ScopeRepositoryBase:
-    """Get scope repository singleton."""
-    global _scope_repo
-
-    if _scope_repo is not None:
-        return _scope_repo
-
-    logger.info(f"Creating scope repository with backend: {settings.storage_backend}")
-
-    from .documentdb.scope_repository import DocumentDBScopeRepository
-
-    _scope_repo = DocumentDBScopeRepository()
-    return _scope_repo
 
 
 def get_security_scan_repository() -> SecurityScanRepositoryBase:
@@ -171,7 +159,7 @@ def get_audit_repository() -> AuditRepositoryBase:
 
     logger.info(f"Creating audit repository with backend: {settings.storage_backend}")
 
-    from .audit_repository import DocumentDBAuditRepository
+    from common.audit.repository import DocumentDBAuditRepository
 
     _audit_repo = DocumentDBAuditRepository()
     return _audit_repo
@@ -336,7 +324,6 @@ def reset_repositories() -> None:
     global \
         _server_repo, \
         _agent_repo, \
-        _scope_repo, \
         _security_scan_repo, \
         _search_repo, \
         _federation_config_repo, \
@@ -355,7 +342,7 @@ def reset_repositories() -> None:
         _custom_entity_service
     _server_repo = None
     _agent_repo = None
-    _scope_repo = None
+    reset_scope_repository()
     _security_scan_repo = None
     _search_repo = None
     _federation_config_repo = None

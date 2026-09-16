@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 @pytest.fixture(scope="function", autouse=True)
 def reset_mongodb_client():
     """Reset MongoDB client singleton before each test to pick up correct settings."""
-    from registry.repositories.documentdb import client
+    from common.storage import client
 
     # Clear the global client cache so next test creates a new one with correct settings
     client._client = None

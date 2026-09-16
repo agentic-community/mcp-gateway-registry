@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 PASSWORD_ENV_VAR: str = "DOCUMENTDB_PASSWORD"
 
 # Backends that support SCRAM-SHA-256. Amazon DocumentDB v5.0 supports only
-# SCRAM-SHA-1, matching registry.utils.mongodb_connection.
+# SCRAM-SHA-1, matching common.storage.mongo.
 _SHA256_BACKENDS: frozenset[str] = frozenset({"mongodb-ce", "mongodb", "mongodb-atlas"})
 
 
@@ -144,7 +144,7 @@ def apply_connection_overrides(
 ) -> None:
     """Translate CLI connection args into the env the registry config reads.
 
-    Must run BEFORE any ``registry`` import, because ``registry.core.config``
+    Must run BEFORE any ``common`` or ``registry`` import, because ``common.config``
     instantiates its settings singleton at import time. Setting these env vars
     first makes the singleton pick up the overrides. A no-op for the connection
     string when ``--host`` is not supplied (the registry environment / .env is

@@ -37,7 +37,7 @@ _CLOUD_DETECTION_METHOD_PATTERN = (
 _LOCAL_DETECTION_METHODS = ("host_os", "wsl", "docker_desktop")
 
 # Allowlist of values for internal_deployment_type. Added in schema v5
-# (issue #1216). Keep in sync with InternalDeploymentType in registry/core/config.py.
+# (issue #1216). Keep in sync with InternalDeploymentType in common/config.py.
 _INTERNAL_DEPLOYMENT_TYPE_PATTERN = r"^(none|dev|workshop|other)$"
 
 # Allowlist of auth-path keys accepted in HeartbeatEvent.auth_path_share_24h.

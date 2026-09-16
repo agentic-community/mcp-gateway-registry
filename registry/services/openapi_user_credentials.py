@@ -18,16 +18,17 @@ from datetime import (
     timedelta,
 )
 
+from common.config import settings
+from common.egress_auth.schemas import StoredToken
+from common.exceptions import UrlValidationError
+from common.url_guard import normalize_url_identity
+
 from ..auth.openapi_mcp_sync import mint_credential_envelope
-from ..core.config import settings
-from ..egress_auth.schemas import StoredToken
-from ..exceptions import UrlValidationError
 from ..schemas.openapi_server_models import (
     PER_USER_PROVIDER_PREFIX,
     OpenApiServer,
     OpenApiTarget,
 )
-from ..utils.url_guard import normalize_url_identity
 from .openapi_errors import (
     OpenApiServerError,
     conflict,

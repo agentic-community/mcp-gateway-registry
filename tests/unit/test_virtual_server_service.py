@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from registry.exceptions import (
+from common.exceptions import (
     VirtualServerAlreadyExistsError,
     VirtualServerNotFoundError,
     VirtualServerValidationError,

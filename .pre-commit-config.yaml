@@ -127,7 +127,7 @@ repos:
         # trees (api/, cli/, servers/, credentials-provider/, terraform/,
         # infra/ lambdas, sample agents) reuse module basenames without
         # __init__.py, which collide under a single mypy invocation.
-        files: ^(registry|auth_server|metrics-service)/
+        files: ^(common|registry|auth_server|metrics-service)/
         exclude: ^(tests/|scripts/)
 
   # Local hooks for project-specific checks

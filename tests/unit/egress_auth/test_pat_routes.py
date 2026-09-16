@@ -14,9 +14,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import registry.api.egress_auth_routes as routes
-from registry.egress_auth.schemas import StoredToken
-from registry.secrets import keys
-from registry.secrets.interfaces import SecretStoreError
+from common.egress_auth.schemas import StoredToken
+from common.secrets import keys
+from common.secrets.interfaces import SecretStoreError
 
 ADMIN = {"username": "admin", "is_admin": True, "auth_method": "oauth2", "egress_user": "admin"}
 USER = {"username": "alice", "is_admin": False, "auth_method": "oauth2", "egress_user": "alice"}

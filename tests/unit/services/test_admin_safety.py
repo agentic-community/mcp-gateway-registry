@@ -236,7 +236,7 @@ class TestListAdminIdentities:
                 return_value=_iam_mock(users),
             ),
             patch(
-                "registry.repositories.documentdb.client.get_documentdb_client",
+                "common.storage.client.get_documentdb_client",
                 new=_mongo_m2m_mock([]),
             ),
         ):
@@ -262,7 +262,7 @@ class TestListAdminIdentities:
                 return_value=_iam_mock(users),
             ),
             patch(
-                "registry.repositories.documentdb.client.get_documentdb_client",
+                "common.storage.client.get_documentdb_client",
                 new=_mongo_m2m_mock(m2m_docs),
             ),
         ):
@@ -294,7 +294,7 @@ class TestListAdminIdentities:
                 return_value=_iam_mock(users),
             ),
             patch(
-                "registry.repositories.documentdb.client.get_documentdb_client",
+                "common.storage.client.get_documentdb_client",
                 new=_mongo_m2m_mock(m2m_docs),
             ),
         ):
@@ -317,7 +317,7 @@ class TestListAdminIdentities:
                 return_value=_iam_mock(users),
             ),
             patch(
-                "registry.repositories.documentdb.client.get_documentdb_client",
+                "common.storage.client.get_documentdb_client",
                 new=broken,
             ),
         ):
@@ -360,7 +360,7 @@ class TestListAdminIdentities:
                 return_value=_iam_mock(users),
             ),
             patch(
-                "registry.repositories.documentdb.client.get_documentdb_client",
+                "common.storage.client.get_documentdb_client",
                 new=_mongo_m2m_mock([]),
             ),
         ):
@@ -396,7 +396,7 @@ class TestGroupStoreAdmins:
             ),
             patch("registry.services.admin_safety.get_iam_manager", return_value=users_mock),
             patch(
-                "registry.repositories.documentdb.client.get_documentdb_client",
+                "common.storage.client.get_documentdb_client",
                 new=_mongo_by_collection_mock(docs_by_name),
             ),
             patch(
@@ -740,7 +740,7 @@ class TestAssertNotLastAdmin:
                 return_value=_iam_mock(users),
             ),
             patch(
-                "registry.repositories.documentdb.client.get_documentdb_client",
+                "common.storage.client.get_documentdb_client",
                 new=_mongo_m2m_mock([]),
             ),
         ):

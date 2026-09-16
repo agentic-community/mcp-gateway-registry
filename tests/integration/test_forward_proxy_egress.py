@@ -24,8 +24,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from registry.exceptions import UrlValidationError
-from registry.utils import url_guard
+from common import url_guard
+from common.exceptions import UrlValidationError
 
 pytestmark = pytest.mark.asyncio
 

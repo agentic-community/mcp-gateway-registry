@@ -18,18 +18,19 @@ that sets a target URL, so the rules hold for any route, including future ones.
 import logging
 from typing import Any
 
-from ..auth.openapi_mcp_sync import (
-    ADMISSION_HEADER,
-    SyncTokenError,
-    admission_marker,
-)
-from ..core.config import settings
-from ..utils.url_guard import (
+from common.config import settings
+from common.url_guard import (
     UrlValidationError,
     is_builtin_openapi_mcp_target,
     is_openapi_mcp_container_url,
     normalize_url_identity,
     openapi_mcp_target_url,
+)
+
+from ..auth.openapi_mcp_sync import (
+    ADMISSION_HEADER,
+    SyncTokenError,
+    admission_marker,
 )
 
 logger = logging.getLogger(__name__)
@@ -156,7 +157,7 @@ def check_openapi_ownership(
 
 def openapi_mcp_feature_on() -> bool:
     """True when OpenAPI MCP servers are on (after the startup mode gate)."""
-    from ..core.config import settings
+    from common.config import settings
 
     return getattr(settings, "openapi_mcp_enabled", False) is True
 

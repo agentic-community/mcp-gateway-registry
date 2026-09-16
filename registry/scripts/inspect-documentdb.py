@@ -37,10 +37,10 @@ async def inspect_documentdb():
     print()
 
     # Build connection string with appropriate auth mechanism.
-    # Intentionally inline (not imported from registry.core.config) because
+    # Intentionally inline (not imported from common.config) because
     # this script is invoked standalone from the container shell and we want
     # it to run without the full app package on sys.path. Keep in sync with
-    # registry/core/config.py MONGODB_BACKENDS and utils/mongodb_connection.py.
+    # common/config.py MONGODB_BACKENDS and utils/mongodb_connection.py.
     # AWS DocumentDB v5.0 only supports SCRAM-SHA-1; every other
     # MongoDB-compatible backend uses SCRAM-SHA-256.
     storage_backend = os.getenv("STORAGE_BACKEND", "documentdb")

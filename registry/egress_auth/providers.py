@@ -8,7 +8,7 @@ table. A ``custom`` provider is assembled at runtime from the server's
 ``EgressOAuthConfig.custom_*`` fields.
 """
 
-from registry.egress_auth.schemas import OAuthProviderConfig, TokenEndpointAuthStyle
+from common.egress_auth.schemas import OAuthProviderConfig, TokenEndpointAuthStyle
 
 # Refresh-token enablement differs per provider and is operator-facing config,
 # not code: Google access_type=offline (+ prompt=consent), Microsoft/Atlassian

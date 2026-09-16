@@ -17,10 +17,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ..core.config import settings
+from common.config import settings
+from common.observability.outbound_trace_context import disable_tracing_for_subprocess
+
 from ..repositories.factory import get_security_scan_repository
 from ..schemas.agent_security import AgentSecurityScanConfig, AgentSecurityScanResult
-from ..utils.outbound_trace_context import disable_tracing_for_subprocess
 from .scanner_llm_analyzer import (
     ensure_llm_analyzer_available,
 )

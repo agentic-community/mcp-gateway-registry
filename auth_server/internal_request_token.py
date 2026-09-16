@@ -1,218 +1,73 @@
-"""Mint and verify short-lived internal JWTs for nginx->backend hops.
+"""Auth-server surface over the nginx-hop internal token contract.
 
-The auth-server ``/validate`` endpoint is the only component that holds both the
-validated caller identity/scopes and (once nginx forwards ``$backend_url``) the
-resolved upstream URL. It mints a short-lived HS256 JWT over those fields, signed
-with the shared ``SECRET_KEY`` (the same key/pattern as
-``registry/auth/internal.py``). nginx forwards the token to the backend route via
-the existing ``auth_request_set`` plumbing. The backend route verifies the token
-and treats the claims as the source of truth for identity/scopes/destination,
-ignoring inbound ``X-User`` / ``X-Scopes`` / ``X-Upstream-Url`` headers entirely.
+The contract itself -- issuer, per-hop audience/``token_use`` descriptors, TTL and
+leeway knobs, and the mint/decode primitives -- lives in
+``common/auth/hop_tokens.py`` so the auth server and the registry read one copy.
+This module is the auth-server half: the ``/validate`` mint helpers that know what
+each hop binds, and the FastAPI route dependencies that verify the hops this
+process serves (``/mcp-proxy`` and ``/proxy/{entity_type}/{path}``), translating a
+contract failure into the 401 the route returns.
 """
 
 import logging
-import os
-import time
 
 import jwt as pyjwt
 from fastapi import HTTPException, Request, status
 
-from registry.auth.resource_binding import MCP_TRANSPORT_SEGMENTS, mcp_proxy_route_binding
-from registry.utils.url_guard import decoded_subpath_reject_reason
+from common.auth.resource_binding import MCP_TRANSPORT_SEGMENTS, mcp_proxy_route_binding
+from common.url_guard import decoded_subpath_reject_reason
 
 logger = logging.getLogger(__name__)
 
-# Reuse the existing internal issuer (matches registry/auth/internal.py).
-_ISSUER: str = "mcp-auth-server"
-
-# Audience for the /mcp-proxy hop. Distinct from the "mcp-registry" audience used
-# by registry/auth/internal.py service-to-service tokens, so one cannot be
-# replayed for the other (PyJWT verify_aud rejects audience mismatches).
-MCP_PROXY_AUDIENCE: str = "mcp-proxy"
-MCP_PROXY_TOKEN_USE: str = "mcp-proxy"
-
-# Audience for the registry /api/ hop. Distinct from both "mcp-proxy" (above) and
-# the "mcp-registry" service-to-service audience, so a registry-UI token cannot be
-# replayed as an mcp-proxy token, a service token, or vice-versa.
-MCP_REGISTRY_UI_AUDIENCE: str = "mcp-registry-ui"
-MCP_REGISTRY_UI_TOKEN_USE: str = "mcp-registry-ui"
-
-# Ceiling on every internal token /validate mints. nginx reads the /validate
-# response that carries these tokens into the 64 KiB proxy_buffer_size of
-# ``location = /validate`` (issue #1939); 40 KiB leaves 20 KiB of
-# ``VALIDATE_RESPONSE_HEADER_BUDGET`` for the other auth headers. A bearer's
-# inline groups stay under it, because nginx caps one inbound header at 32 KiB
-# and re-encoding those groups yields a token near 32 KiB at most. Nothing else
-# bounds the groups that come from server-side sources:
-# ``REGISTRY_API_KEYS`` entries, the MongoDB ``idp_m2m_clients`` and
-# ``idp_user_groups`` enrichment, or a large scope catalog in the scopes claim.
+# Ceiling on every internal token /validate mints. nginx reads these values from
+# a 64 KiB auth-request response header buffer, so fail before producing an
+# opaque proxy error.
 INTERNAL_TOKEN_MAX_BYTES: int = 40 * 1024
-
-# Ceiling on the headers of a whole /validate response, which nginx reads into the
-# same 64 KiB buffer; a larger response is an opaque "upstream sent too big header"
-# 500 there. Each token is capped above, but X-Scopes and the tokens together could
-# still exceed the buffer, so ``server._enforce_validate_header_budget`` checks the
-# total. 60 KiB leaves room for the status line and the headers the ASGI server
-# adds. The nginx template tests assert every ``location = /validate`` buffer
-# exceeds it.
 VALIDATE_RESPONSE_HEADER_BUDGET: int = 60 * 1024
-
-# Audience for the generic reverse-proxy hop (/proxy/{entity_type}/{path}), used
-# for non-MCP proxied entities (skills, agents, custom). Distinct from every
-# audience above so a generic-proxy token can't be replayed at /mcp-proxy (which
-# has no tool-list filtering) or the registry API, or vice-versa.
-GENERIC_PROXY_AUDIENCE: str = "generic-proxy"
-GENERIC_PROXY_TOKEN_USE: str = "generic-proxy"
-
-# TTL is clamped to this floor so a misconfigured TTL of 0/negative cannot
-# combine with the leeway into a confusing always-valid window.
-_MIN_TTL_SECONDS: int = 5
-
-
-def _ttl_seconds() -> int:
-    raw = os.environ.get("INTERNAL_TOKEN_TTL_SECONDS", "30")
-    try:
-        candidate = int(raw)
-    except ValueError:
-        logger.warning(f"Invalid INTERNAL_TOKEN_TTL_SECONDS={raw!r}; using default 30")
-        return 30
-    if candidate < _MIN_TTL_SECONDS:
-        logger.warning(
-            f"INTERNAL_TOKEN_TTL_SECONDS={candidate} below floor; clamping to {_MIN_TTL_SECONDS}"
-        )
-        return _MIN_TTL_SECONDS
-    return candidate
-
-
-def _generic_ttl_seconds() -> int:
-    """TTL for the generic-proxy token (GENERIC_PROXY_TOKEN_TTL_SECONDS).
-
-    Falls back to the shared INTERNAL_TOKEN_TTL_SECONDS when unset, so a single
-    knob covers both hops unless an operator tunes the generic hop separately.
-    Clamped to the same floor as the mcp-proxy TTL.
-    """
-    raw = os.environ.get("GENERIC_PROXY_TOKEN_TTL_SECONDS")
-    if raw is None:
-        return _ttl_seconds()
-    try:
-        candidate = int(raw)
-    except ValueError:
-        logger.warning(f"Invalid GENERIC_PROXY_TOKEN_TTL_SECONDS={raw!r}; using default 30")
-        return 30
-    if candidate < _MIN_TTL_SECONDS:
-        logger.warning(
-            f"GENERIC_PROXY_TOKEN_TTL_SECONDS={candidate} below floor; "
-            f"clamping to {_MIN_TTL_SECONDS}"
-        )
-        return _MIN_TTL_SECONDS
-    return candidate
-
-
-def _leeway_seconds() -> int:
-    raw = os.environ.get("INTERNAL_TOKEN_LEEWAY_SECONDS", "5")
-    try:
-        return max(0, int(raw))
-    except ValueError:
-        logger.warning(f"Invalid INTERNAL_TOKEN_LEEWAY_SECONDS={raw!r}; using default 5")
-        return 5
 
 
 class InternalTokenTooLargeError(RuntimeError):
-    """A minted internal token is too large to carry through nginx's /validate buffer.
-
-    Distinct from the ``ValueError`` an empty subject raises: that one means "no
-    token for this caller" and /validate still answers 200, while this one is a
-    server-side configuration limit that /validate reports as a 500 so it is not
-    mistaken for a credential failure.
-    """
+    """The shared mint produced a token too large for nginx's auth buffer."""
 
 
-def _get_secret_key() -> str:
-    secret_key = os.environ.get("SECRET_KEY")
-    if not secret_key:
-        raise ValueError("SECRET_KEY environment variable not set")
-    return secret_key
-
-
-def _mint_internal_token(
-    audience: str,
+def _mint_bounded_hop_token(
+    hop,
+    *,
     subject: str,
     scopes: list[str],
     extra_claims: dict | None = None,
-    ttl_seconds: int | None = None,
+    ttl: int | None = None,
 ) -> str:
-    """Mint a short-lived HS256 internal JWT signed with SECRET_KEY.
-
-    Args:
-        audience: The intended verifier (e.g. "mcp-proxy").
-        subject: The validated caller identity (becomes ``sub``).
-        scopes: The validated entitlements (becomes ``scopes``, a JSON array).
-        extra_claims: Audience-specific claims (e.g. ``server``/``upstream_url``).
-        ttl_seconds: Explicit TTL; defaults to ``_ttl_seconds()`` (the shared
-            INTERNAL_TOKEN_TTL_SECONDS). The generic hop passes its own knob.
-
-    Returns:
-        Encoded JWT string.
-
-    Raises:
-        ValueError: If ``SECRET_KEY`` is unset or ``subject`` is empty.
-        InternalTokenTooLargeError: If the encoded token exceeds
-            ``INTERNAL_TOKEN_MAX_BYTES``. An oversized token would overflow nginx's
-            /validate header buffer, so refusing here fails closed with a clear log
-            line instead of an opaque nginx 500.
-    """
-    if not subject:
-        # An empty subject would mint an anonymous-but-valid token. Refuse, so
-        # /validate returns 200 without a token, nginx forwards none, and the
-        # backend route rejects (fail-closed) rather than trusting "".
-        raise ValueError("Cannot mint internal token with empty subject")
-    secret_key = _get_secret_key()
-    now = int(time.time())
-    base_claims: dict = {
-        "iss": _ISSUER,
-        "aud": audience,
-        "sub": subject,
-        "scopes": list(scopes or []),
-        "iat": now,
-        "exp": now + (ttl_seconds if ttl_seconds is not None else _ttl_seconds()),
-    }
-    # Merge extra first, THEN base — so a caller's extra_claims can never override
-    # a reserved base claim (aud/exp/iss/sub/...). Callers pass server-derived
-    # constants today, but this makes the invariant structural, not a convention.
-    claims: dict = {**(extra_claims or {}), **base_claims}
-    token = pyjwt.encode(claims, secret_key, algorithm="HS256")
+    """Mint through the canonical helper, then enforce the transport budget."""
+    token = mint(
+        hop,
+        subject=subject,
+        scopes=scopes,
+        extra_claims=extra_claims,
+        ttl=ttl,
+    )
     if len(token) > INTERNAL_TOKEN_MAX_BYTES:
-        groups = claims.get("groups")
+        groups = (extra_claims or {}).get("groups")
         raise InternalTokenTooLargeError(
-            f"{audience} token is {len(token)} bytes ({len(claims['scopes'])} scopes, "
+            f"{hop.audience} token is {len(token)} bytes ({len(scopes)} scopes, "
             f"{len(groups) if isinstance(groups, list) else 0} groups), over the "
-            f"{INTERNAL_TOKEN_MAX_BYTES}-byte limit; reduce this identity's groups or "
-            "scopes (map fewer IdP groups, or trim the REGISTRY_API_KEYS entry)"
+            f"{INTERNAL_TOKEN_MAX_BYTES}-byte limit; reduce this identity's groups or scopes"
         )
     return token
 
 
-def _decode_internal_token(
-    token: str,
-    audience: str,
-) -> dict:
-    """Decode and validate an internal JWT. Raises ``pyjwt`` errors on failure."""
-    secret_key = _get_secret_key()
-    return pyjwt.decode(
-        token,
-        secret_key,
-        algorithms=["HS256"],
-        issuer=_ISSUER,
-        audience=audience,
-        leeway=_leeway_seconds(),
-        options={
-            "verify_signature": True,
-            "verify_exp": True,
-            "verify_iat": True,
-            "verify_iss": True,
-            "verify_aud": True,
-        },
-    )
+from common.auth.hop_tokens import (
+    GENERIC_PROXY,
+    MCP_PROXY,
+    REGISTRY_UI,
+    InvalidHopClaim,
+    decode,
+    generic_ttl_seconds,
+    mint,
+    require_secret_key,
+)
+
+logger = logging.getLogger(__name__)
 
 
 # --------------------------------------------------------------------------- #
@@ -249,7 +104,7 @@ def mint_mcp_proxy_token(
 
     ``egress_user`` is the CANONICAL per-user vault id (the OIDC ``sub``; see
     ``_canonical_egress_user``). The egress vend keys the vault on this, so it
-    MUST match what the consent-write path resolved for the same human — both
+    MUST match what the consent-write path resolved for the same human -- both
     derive it identically. Empty for non-per-user callers.
 
     ``audit_identity`` carries the audit identity /validate resolved from the
@@ -292,7 +147,7 @@ def mint_mcp_proxy_token(
     Raises:
         ValueError: The subject is empty or ``SECRET_KEY`` is unset.
         InternalTokenTooLargeError: The minted token exceeds
-            ``INTERNAL_TOKEN_MAX_BYTES`` (see ``_mint_internal_token``).
+            ``INTERNAL_TOKEN_MAX_BYTES`` (see ``_mint_bounded_hop_token``).
     """
     registered_server = server_name.strip("/")
     if not registered_server:
@@ -304,7 +159,6 @@ def mint_mcp_proxy_token(
         "virtual_backend": virtual_backend,
         "auth_method": auth_method,
         "egress_user": egress_user or "",
-        "token_use": MCP_PROXY_TOKEN_USE,
     }
     if audit_identity:
         extra_claims["audit_identity"] = audit_identity
@@ -314,8 +168,8 @@ def mint_mcp_proxy_token(
         extra_claims["connector_url"] = connector_url
     if trace_context:
         extra_claims["trace"] = trace_context
-    return _mint_internal_token(
-        audience=MCP_PROXY_AUDIENCE,
+    return _mint_bounded_hop_token(
+        MCP_PROXY,
         subject=subject,
         scopes=scopes,
         extra_claims=extra_claims,
@@ -363,14 +217,14 @@ def mint_generic_proxy_token(
     Raises:
         ValueError: The subject is empty or ``SECRET_KEY`` is unset.
         InternalTokenTooLargeError: The minted token exceeds
-            ``INTERNAL_TOKEN_MAX_BYTES`` (see ``_mint_internal_token``).
+            ``INTERNAL_TOKEN_MAX_BYTES`` (see ``_mint_bounded_hop_token``).
     """
     method = http_method.strip().upper()
     if not method:
         raise ValueError("http_method is required for a generic proxy token")
 
-    return _mint_internal_token(
-        audience=GENERIC_PROXY_AUDIENCE,
+    return _mint_bounded_hop_token(
+        GENERIC_PROXY,
         subject=subject,
         scopes=scopes,
         extra_claims={
@@ -380,9 +234,8 @@ def mint_generic_proxy_token(
             "method": method,
             "streaming": bool(streaming),
             "has_upstream_auth": bool(has_upstream_auth),
-            "token_use": GENERIC_PROXY_TOKEN_USE,
         },
-        ttl_seconds=_generic_ttl_seconds(),
+        ttl=generic_ttl_seconds(),
     )
 
 
@@ -416,17 +269,12 @@ def mint_registry_ui_token(
     registry's consent-write path keys the vault on this; it must match the value
     the vend path reads from the mcp-proxy token so one human maps to one bucket.
 
-    ``_mint_internal_token`` refuses an empty subject (fail-closed): if minting
-    raises, /validate attaches no token and the registry rejects the request
-    rather than trusting unsigned headers.
-
-    Raises:
-        ValueError: The subject is empty.
-        InternalTokenTooLargeError: The minted token exceeds
-            ``INTERNAL_TOKEN_MAX_BYTES`` (see ``_mint_internal_token``).
+    ``common.auth.hop_tokens.mint`` refuses an empty subject (fail-closed): if
+    minting raises, /validate attaches no token and the registry rejects the
+    request rather than trusting unsigned headers.
     """
-    return _mint_internal_token(
-        audience=MCP_REGISTRY_UI_AUDIENCE,
+    return _mint_bounded_hop_token(
+        REGISTRY_UI,
         subject=subject,
         scopes=[],
         extra_claims={
@@ -435,7 +283,6 @@ def mint_registry_ui_token(
             "auth_method": auth_method or "",
             "client_id": client_id or "",
             "egress_user": egress_user or "",
-            "token_use": MCP_REGISTRY_UI_TOKEN_USE,
         },
     )
 
@@ -452,8 +299,8 @@ async def verify_mcp_proxy_token(request: Request) -> None:
     binding, or server-claim/path mismatch -- raises 401 before any outbound call.
     """
     try:
-        # Presence check; _decode_internal_token re-reads SECRET_KEY itself.
-        _get_secret_key()
+        # Presence check; hop_tokens.decode re-reads SECRET_KEY itself.
+        require_secret_key()
     except ValueError:
         logger.error("SECRET_KEY not set, cannot verify mcp-proxy token")
         raise HTTPException(
@@ -467,15 +314,24 @@ async def verify_mcp_proxy_token(request: Request) -> None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Missing internal proxy token")
 
     try:
-        claims = _decode_internal_token(token, audience=MCP_PROXY_AUDIENCE)
+        claims = decode(token, MCP_PROXY)
     except pyjwt.ExpiredSignatureError:
         logger.warning("mcp_proxy: expired internal token")
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Internal proxy token expired")
+    except InvalidHopClaim as exc:
+        # InvalidHopClaim subclasses InvalidTokenError, so it must be caught first.
+        if exc.claim == "upstream_url":
+            logger.warning("mcp_proxy: internal token missing upstream binding")
+            raise HTTPException(
+                status.HTTP_401_UNAUTHORIZED, detail="Internal proxy token missing upstream"
+            )
+        logger.warning(f"mcp_proxy: wrong {exc.claim} in internal token")
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Invalid internal proxy token")
     except pyjwt.InvalidTokenError as exc:
         logger.warning(f"mcp_proxy: invalid internal token: {exc}")
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Invalid internal proxy token")
 
-    if claims.get("token_use") != MCP_PROXY_TOKEN_USE:
+    if claims.get("token_use") != MCP_PROXY.token_use:
         logger.warning("mcp_proxy: wrong token_use in internal token")
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Invalid internal proxy token")
     if not claims.get("upstream_url"):
@@ -560,8 +416,8 @@ async def verify_generic_proxy_token(request: Request) -> None:
     binds the entity_type AND the FULL registered path (both claims set by
     mint_generic_proxy_token), read from the two route params ``entity_type`` and
     ``entity_path``. Rejects (401) unless:
-      - a valid, unexpired, GENERIC_PROXY_AUDIENCE / GENERIC_PROXY_TOKEN_USE token;
-      - an upstream binding is present;
+      - a valid, unexpired GENERIC_PROXY token (audience + token_use + the
+        upstream/entity_type/server bindings the descriptor requires);
       - claims["method"] exactly matches the normalized request method;
       - claims["entity_type"] == route entity_type (blocks cross-type replay,
         e.g. a skill token used on an /a2a_agent/ route); AND
@@ -585,7 +441,7 @@ async def verify_generic_proxy_token(request: Request) -> None:
       sub-paths, and the handler re-checks them and the final outbound path.
     """
     try:
-        _get_secret_key()
+        require_secret_key()
     except ValueError:
         logger.error("SECRET_KEY not set, cannot verify generic-proxy token")
         raise HTTPException(
@@ -599,22 +455,22 @@ async def verify_generic_proxy_token(request: Request) -> None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Missing internal proxy token")
 
     try:
-        claims = _decode_internal_token(token, audience=GENERIC_PROXY_AUDIENCE)
+        claims = decode(token, GENERIC_PROXY)
     except pyjwt.ExpiredSignatureError:
         logger.warning("generic_proxy: expired internal token")
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Internal proxy token expired")
+    except InvalidHopClaim as exc:
+        # InvalidHopClaim subclasses InvalidTokenError, so it must be caught first.
+        if exc.claim == "upstream_url":
+            logger.warning("generic_proxy: internal token missing upstream binding")
+            raise HTTPException(
+                status.HTTP_401_UNAUTHORIZED, detail="Internal proxy token missing upstream"
+            )
+        logger.warning(f"generic_proxy: wrong {exc.claim} in internal token")
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Invalid internal proxy token")
     except pyjwt.InvalidTokenError as exc:
         logger.warning(f"generic_proxy: invalid internal token: {exc}")
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Invalid internal proxy token")
-
-    if claims.get("token_use") != GENERIC_PROXY_TOKEN_USE:
-        logger.warning("generic_proxy: wrong token_use in internal token")
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Invalid internal proxy token")
-    if not claims.get("upstream_url"):
-        logger.warning("generic_proxy: internal token missing upstream binding")
-        raise HTTPException(
-            status.HTTP_401_UNAUTHORIZED, detail="Internal proxy token missing upstream"
-        )
 
     bound_method = str(claims.get("method") or "").upper()
     request_method = str(request.method or "").upper()

@@ -40,7 +40,7 @@ async def ensure_unique_id_index(
         # pre-check is racy. Surface a failed build loudly (ERROR + a dedicated
         # counter) so ops can alert on "running without the DB uniqueness
         # guarantee" instead of it being a silent warning.
-        from ...core.metrics import ASSET_ID_INDEX_BUILD_FAILED_TOTAL
+        from ...observability.meters import registry_asset_id_index_build_failed_total
 
         logger.error(
             "Could not create unique id index on %s: %s. "
@@ -49,7 +49,7 @@ async def ensure_unique_id_index(
             collection_name,
             exc,
         )
-        ASSET_ID_INDEX_BUILD_FAILED_TOTAL.labels(collection=collection_name).inc()
+        registry_asset_id_index_build_failed_total.labels(collection=collection_name).inc()
 
 
 async def backfill_missing_id(

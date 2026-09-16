@@ -13,8 +13,9 @@ from motor.motor_asyncio import AsyncIOMotorCollection
 from pymongo import ASCENDING
 from pymongo.errors import DuplicateKeyError
 
+from common.storage.client import get_collection_name, get_documentdb_client
+
 from ..interfaces import BackendSessionRepositoryBase
-from .client import get_collection_name, get_documentdb_client
 
 # Session TTL: 1 hour of inactivity
 SESSION_TTL_SECONDS: int = 3600

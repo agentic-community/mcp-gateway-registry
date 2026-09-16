@@ -26,8 +26,8 @@ def _allow_safe_endpoints():
     reject inside their own ``with`` block, which overrides this fixture.
     """
     # Both the base client and the health check import validate_url
-    # function-locally from registry.utils.url_guard, so patch it at the source.
-    with patch("registry.utils.url_guard.validate_url", return_value=[]):
+    # function-locally from common.url_guard, so patch it at the source.
+    with patch("common.url_guard.validate_url", return_value=[]):
         yield
 
 
@@ -831,12 +831,12 @@ class TestPeerRegistryClientSsrfGuard:
         mock_auth_manager,
         mock_http_client,
     ):
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         client = PeerRegistryClient(peer_config=peer_config)
 
         with patch(
-            "registry.utils.url_guard.validate_url",
+            "common.url_guard.validate_url",
             side_effect=UrlValidationError("http://169.254.169.254/", "blocked"),
         ):
             result = client._make_request(
@@ -853,7 +853,7 @@ class TestPeerRegistryClientSsrfGuard:
         mock_auth_manager,
         mock_http_client,
     ):
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         # A peer whose endpoint resolves to a private address: fetch must abort
         # before the HTTP call rather than send the bearer token there.
@@ -866,7 +866,7 @@ class TestPeerRegistryClientSsrfGuard:
         client = PeerRegistryClient(peer_config=peer)
 
         with patch(
-            "registry.utils.url_guard.validate_url",
+            "common.url_guard.validate_url",
             side_effect=UrlValidationError("http://10.0.0.9", "blocked"),
         ):
             result = client.fetch_servers()
@@ -879,7 +879,7 @@ class TestPeerRegistryClientSsrfGuard:
         mock_auth_manager,
         mock_http_client,
     ):
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         peer = PeerRegistryConfig(
             peer_id="evil-peer",
@@ -889,7 +889,7 @@ class TestPeerRegistryClientSsrfGuard:
         client = PeerRegistryClient(peer_config=peer)
 
         with patch(
-            "registry.utils.url_guard.validate_url",
+            "common.url_guard.validate_url",
             side_effect=UrlValidationError("http://127.0.0.1:9000", "blocked"),
         ):
             assert client.check_peer_health() is False
@@ -910,7 +910,7 @@ class TestPeerRegistryClientSsrfGuard:
         is built from the FEDERATION profile (no allowlist bypass) rather than a
         plain httpx.Client.
         """
-        from registry.utils.url_guard import (
+        from common.url_guard import (
             FEDERATION_PROFILE,
             GuardedTransport,
         )

@@ -22,9 +22,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from common.audit.repository import DocumentDBAuditRepository
+from common.config import settings
+
 from ..auth.dependencies import enhanced_auth
-from ..core.config import settings
-from ..repositories.audit_repository import DocumentDBAuditRepository
 
 logger = logging.getLogger(__name__)
 

@@ -14,9 +14,10 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
+from common.config import settings
+
 from ..auth.dependencies import nginx_proxied_auth
 from ..constants import DeploymentType
-from ..core.config import settings
 from ..repositories.factory import get_security_scan_repository
 from ..schemas.peer_federation_schema import FederationExportResponse
 from ..services.agent_service import agent_service

@@ -14,10 +14,10 @@ from urllib.parse import urlparse
 import httpx
 import pytest
 
+from common.exceptions import UrlValidationError
 from registry.constants import HealthStatus
 from registry.core import nginx_service as nginx_module
 from registry.core.nginx_service import NginxConfigService
-from registry.exceptions import UrlValidationError
 
 # Capture the real write-validate-promote helpers before the autouse fixture
 # stubs the module attributes, so the dedicated validation tests can exercise

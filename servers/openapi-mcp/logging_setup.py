@@ -1,6 +1,6 @@
 """Logging for the openapi-mcp container, in the format of docs/logging-standard.md.
 
-The JSON line format comes from ``registry.utils.logging_setup.JsonlFormatter``,
+The JSON line format comes from ``common.logging_setup.JsonlFormatter``,
 the class the registry and the auth server use, so the fields cannot drift.
 The registry's ``setup_logging()`` reads the registry ``Settings`` (which need
 ``SECRET_KEY`` and MongoDB), and this container never loads those, so the
@@ -18,7 +18,7 @@ from settings import (
     LogFormat,
 )
 
-from registry.utils.logging_setup import (
+from common.logging_setup import (
     LOG_FORMAT,
     JsonlFormatter,
 )

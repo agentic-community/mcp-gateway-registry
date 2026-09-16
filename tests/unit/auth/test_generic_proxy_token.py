@@ -6,6 +6,9 @@ security properties that distinguish it from the mcp-proxy token:
 - cross-type replay is rejected (a skill token can't be used on an /a2a_agent/ route);
 - the path guard binds the FULL multi-segment registered path and allows a
   sub-path UNDER it but NOT a sibling (skills/proxy-demo vs skills/proxy-demo-evil).
+
+The audience/token_use pair, the TTL knobs and the mint primitive come from
+common/auth/hop_tokens.py, shared with the registry-side verifier.
 """
 
 import os
@@ -18,13 +21,10 @@ import pytest
 from fastapi import HTTPException
 
 from auth_server.internal_request_token import (
-    GENERIC_PROXY_AUDIENCE,
-    GENERIC_PROXY_TOKEN_USE,
-    MCP_PROXY_AUDIENCE,
-    _mint_internal_token,
     mint_generic_proxy_token,
     verify_generic_proxy_token,
 )
+from common.auth.hop_tokens import GENERIC_PROXY, ISSUER, MCP_PROXY, mint
 
 _SECRET = "test-secret-key-for-testing-only"
 
@@ -56,6 +56,33 @@ _ALLOWED_SUBPATHS: list[str] = [
     "file.tar.gz",
     "with space",
 ]
+
+
+def _claims(tok: str) -> dict:
+    """Decode a generic-hop token without the hop's claim guards, to inspect the
+    minted shape (the guards are exercised through verify_generic_proxy_token)."""
+    return pyjwt.decode(tok, _SECRET, algorithms=["HS256"], audience=GENERIC_PROXY.audience)
+
+
+def _forge(*, audience: str, token_use: str, **extra: object) -> str:
+    """Sign an arbitrary claim set with the shared secret.
+
+    ``mint`` pins ``aud`` and ``token_use`` together (both come from one HopToken
+    descriptor) and lets neither be overridden, so a mismatched pair -- the attacker
+    shape these reject-path tests need -- can only be produced by signing directly.
+    """
+    now = int(time.time())
+    claims: dict = {
+        "iss": ISSUER,
+        "aud": audience,
+        "sub": "alice",
+        "scopes": [],
+        "token_use": token_use,
+        "iat": now,
+        "exp": now + 30,
+    }
+    claims.update(extra)
+    return pyjwt.encode(claims, _SECRET, algorithm="HS256")
 
 
 def _request(headers, entity_type="skill", entity_path="skills/proxy-demo", method="GET"):
@@ -94,13 +121,13 @@ def _token(
 class TestMint:
     def test_binds_entity_type_and_full_path_as_two_claims(self):
         tok = _token(entity_type="skill", registered_path="skills/proxy-demo")
-        claims = pyjwt.decode(tok, _SECRET, algorithms=["HS256"], audience=GENERIC_PROXY_AUDIENCE)
+        claims = _claims(tok)
         assert claims["entity_type"] == "skill"
         assert claims["server"] == "skills/proxy-demo"  # FULL path, not first segment
         assert claims["upstream_url"] == "https://backend.example/"
         assert claims["method"] == "GET"
-        assert claims["token_use"] == GENERIC_PROXY_TOKEN_USE
-        assert claims["aud"] == GENERIC_PROXY_AUDIENCE
+        assert claims["token_use"] == GENERIC_PROXY.token_use
+        assert claims["aud"] == GENERIC_PROXY.audience
 
     def test_empty_subject_refused(self):
         with pytest.raises(ValueError):
@@ -108,7 +135,7 @@ class TestMint:
 
     def test_streaming_claim_defaults_false(self):
         tok = _token()
-        claims = pyjwt.decode(tok, _SECRET, algorithms=["HS256"], audience=GENERIC_PROXY_AUDIENCE)
+        claims = _claims(tok)
         assert claims["streaming"] is False
 
     def test_streaming_claim_bound_when_true(self):
@@ -123,12 +150,12 @@ class TestMint:
             http_method="GET",
             streaming=True,
         )
-        claims = pyjwt.decode(tok, _SECRET, algorithms=["HS256"], audience=GENERIC_PROXY_AUDIENCE)
+        claims = _claims(tok)
         assert claims["streaming"] is True
 
     def test_has_upstream_auth_claim_defaults_false(self):
         tok = _token()
-        claims = pyjwt.decode(tok, _SECRET, algorithms=["HS256"], audience=GENERIC_PROXY_AUDIENCE)
+        claims = _claims(tok)
         assert claims["has_upstream_auth"] is False
 
     def test_has_upstream_auth_claim_bound_when_true(self):
@@ -143,7 +170,7 @@ class TestMint:
             http_method="GET",
             has_upstream_auth=True,
         )
-        claims = pyjwt.decode(tok, _SECRET, algorithms=["HS256"], audience=GENERIC_PROXY_AUDIENCE)
+        claims = _claims(tok)
         assert claims["has_upstream_auth"] is True
 
 
@@ -192,15 +219,14 @@ class TestVerifyReject:
         assert "Method" in excinfo.value.detail
 
     async def test_missing_method_claim_rejected(self):
-        tok = _mint_internal_token(
-            audience=GENERIC_PROXY_AUDIENCE,
+        tok = mint(
+            GENERIC_PROXY,
             subject="alice",
             scopes=[],
             extra_claims={
                 "server": "skills/proxy-demo",
                 "upstream_url": "https://b/",
                 "entity_type": "skill",
-                "token_use": GENERIC_PROXY_TOKEN_USE,
             },
         )
         with pytest.raises(HTTPException) as excinfo:
@@ -214,15 +240,14 @@ class TestVerifyReject:
 
     async def test_wrong_audience_mcp_token_rejected(self):
         # An mcp-proxy-audience token must not verify on the generic hop.
-        mcp_tok = _mint_internal_token(
-            audience=MCP_PROXY_AUDIENCE,
+        mcp_tok = mint(
+            MCP_PROXY,
             subject="alice",
             scopes=[],
             extra_claims={
                 "server": "skills/proxy-demo",
                 "upstream_url": "https://b/",
                 "entity_type": "skill",
-                "token_use": "mcp-proxy",
             },
         )
         with pytest.raises(HTTPException) as e:
@@ -230,30 +255,25 @@ class TestVerifyReject:
         assert e.value.status_code == 401
 
     async def test_wrong_token_use_rejected(self):
-        tok = _mint_internal_token(
-            audience=GENERIC_PROXY_AUDIENCE,
-            subject="alice",
-            scopes=[],
-            extra_claims={
-                "server": "skills/proxy-demo",
-                "upstream_url": "https://b/",
-                "entity_type": "skill",
-                "token_use": "something-else",
-            },
+        tok = _forge(
+            audience=GENERIC_PROXY.audience,
+            token_use="something-else",
+            server="skills/proxy-demo",
+            upstream_url="https://b/",
+            entity_type="skill",
         )
         with pytest.raises(HTTPException) as e:
             await verify_generic_proxy_token(_request({"X-Internal-Token-Generic": tok}))
         assert e.value.status_code == 401
 
     async def test_missing_upstream_rejected(self):
-        tok = _mint_internal_token(
-            audience=GENERIC_PROXY_AUDIENCE,
+        tok = mint(
+            GENERIC_PROXY,
             subject="alice",
             scopes=[],
             extra_claims={
                 "server": "skills/proxy-demo",
                 "entity_type": "skill",
-                "token_use": GENERIC_PROXY_TOKEN_USE,
             },
         )
         with pytest.raises(HTTPException) as e:
@@ -263,9 +283,7 @@ class TestVerifyReject:
     async def test_expired_rejected(self):
         # Mint with the clock far in the past so exp is already elapsed when the
         # verifier (which uses the real clock) decodes it.
-        with patch(
-            "auth_server.internal_request_token.time.time", return_value=time.time() - 10000
-        ):
+        with patch("common.auth.hop_tokens.time.time", return_value=time.time() - 10000):
             tok = _token()
         with pytest.raises(HTTPException) as e:
             await verify_generic_proxy_token(_request({"X-Internal-Token-Generic": tok}))
@@ -346,40 +364,41 @@ class TestVerifyReject:
 
 class TestClaimOverrideProtection:
     def test_extra_claims_cannot_override_reserved_base_claims(self):
-        """A caller passing a reserved key in extra_claims must NOT override the
-        base claim (aud/exp/iss). Base claims win regardless of extra order."""
-        tok = _mint_internal_token(
-            audience=GENERIC_PROXY_AUDIENCE,
+        """A caller passing a reserved key in extra_claims must NOT override the base
+        claim (aud/token_use/exp/iss). Base claims win regardless of extra order."""
+        tok = mint(
+            GENERIC_PROXY,
             subject="alice",
             scopes=[],
             extra_claims={
                 "aud": "attacker-audience",  # attempt to hijack audience
                 "iss": "attacker",
+                "token_use": "attacker-use",  # attempt to repurpose the hop
                 "exp": 99999999999,  # attempt to extend lifetime
                 "server": "skills/x",
                 "upstream_url": "https://b/",
                 "entity_type": "skill",
-                "token_use": GENERIC_PROXY_TOKEN_USE,
             },
         )
-        claims = pyjwt.decode(tok, _SECRET, algorithms=["HS256"], audience=GENERIC_PROXY_AUDIENCE)
-        assert claims["aud"] == GENERIC_PROXY_AUDIENCE  # base won, not "attacker-audience"
-        assert claims["iss"] == "mcp-auth-server"
+        claims = _claims(tok)
+        assert claims["aud"] == GENERIC_PROXY.audience  # base won, not "attacker-audience"
+        assert claims["iss"] == ISSUER
+        assert claims["token_use"] == GENERIC_PROXY.token_use
         assert claims["exp"] != 99999999999  # base exp won
 
 
 class TestTtlKnob:
     def test_generic_ttl_falls_back_to_shared(self):
-        from auth_server.internal_request_token import _generic_ttl_seconds, _ttl_seconds
+        from common.auth.hop_tokens import generic_ttl_seconds, ttl_seconds
 
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("GENERIC_PROXY_TOKEN_TTL_SECONDS", None)
-            assert _generic_ttl_seconds() == _ttl_seconds()
+            assert generic_ttl_seconds() == ttl_seconds()
 
     def test_generic_ttl_own_value_and_floor(self):
-        from auth_server.internal_request_token import _generic_ttl_seconds
+        from common.auth.hop_tokens import generic_ttl_seconds
 
         with patch.dict(os.environ, {"GENERIC_PROXY_TOKEN_TTL_SECONDS": "120"}, clear=False):
-            assert _generic_ttl_seconds() == 120
+            assert generic_ttl_seconds() == 120
         with patch.dict(os.environ, {"GENERIC_PROXY_TOKEN_TTL_SECONDS": "1"}, clear=False):
-            assert _generic_ttl_seconds() == 5  # clamped to floor
+            assert generic_ttl_seconds() == 5  # clamped to floor

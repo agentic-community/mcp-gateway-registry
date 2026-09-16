@@ -9,13 +9,14 @@ pattern (indexing failure is logged, never fatal to the write).
 import logging
 from typing import Any
 
+from common.config import settings
+
 from ..api.custom_entity_visibility import (
     _build_visibility_filter,
     _require_owner_or_admin,
     _user_can_read_record,
     _user_can_view,
 )
-from ..core.config import settings
 from ..repositories.factory import (
     get_custom_entity_repository,
     get_custom_type_repository,

@@ -34,7 +34,8 @@ if they choose to.
 
 import logging
 
-from ..core.config import settings
+from common.config import settings
+
 from ..repositories.factory import (
     get_agent_repository,
     get_server_repository,

@@ -18,8 +18,8 @@ import ssl
 
 import httpx2
 
-from .outbound_trace_context import outbound_trace_context_blocked
-from .url_guard import (
+from common.observability.outbound_trace_context import outbound_trace_context_blocked
+from common.url_guard import (
     SKILL_PROFILE,
     _delegate_kwargs_with_ca_bundle,
     _forward_proxy_ssl_context,

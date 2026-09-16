@@ -1,4 +1,4 @@
-"""Unit tests for the url_guard IP-category SSRF classifier (registry.utils.url_guard).
+"""Unit tests for the url_guard IP-category SSRF classifier (common.url_guard).
 
 These lock in the two properties the whole gateway-proxy egress control rests on:
 1. ``coerce_ip_literal`` recognizes every spelling of an IPv4 literal that
@@ -14,7 +14,7 @@ import ipaddress
 
 import pytest
 
-from registry.utils.url_guard import _ip_denial_reason, coerce_ip_literal
+from common.url_guard import _ip_denial_reason, coerce_ip_literal
 
 _METADATA = ipaddress.ip_address("169.254.169.254")
 _LOOPBACK = ipaddress.ip_address("127.0.0.1")

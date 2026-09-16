@@ -26,7 +26,7 @@ Each pattern is written as: **the mistake** → **the rule** → **how we enforc
 - Pin the connection to the validated IP so there is no rebinding window; re-validate redirects.
 - Any resolution failure or ambiguity → reject, never fall through to a permissive path.
 
-**How we enforce it.** Use [`registry/utils/url_guard.py`](../../../../registry/utils/url_guard.py) — the single source of truth. Pick the profile: `PROXY_PROFILE` for server/agent targets (operator opt-in via `ssrf_allowed_hosts`/`ssrf_allowed_cidrs`), `SKILL_PROFILE` for skill fetches. For outbound requests use `guarded_async_client(profile)` rather than a bare `httpx.AsyncClient`. Fixed in #1363 (registration), #1396 (egress OAuth token calls), #1398 (federation peer create/update/sync), #1391 (A2A agent-card).
+**How we enforce it.** Use [`common/url_guard.py`](../../../../common/url_guard.py) — the single source of truth. Pick the profile: `PROXY_PROFILE` for server/agent targets (operator opt-in via `ssrf_allowed_hosts`/`ssrf_allowed_cidrs`), `SKILL_PROFILE` for skill fetches. For outbound requests use `guarded_async_client(profile)` rather than a bare `httpx.AsyncClient`. Fixed in #1363 (registration), #1396 (egress OAuth token calls), #1398 (federation peer create/update/sync), #1391 (A2A agent-card).
 
 **What to check.** Does any new code build an `httpx`/`aiohttp`/`requests` call from a stored or request-supplied URL without going through `url_guard`? Is a secret being POSTed to that URL (making a guard rejection mandatory *before* the send)? Are redirects followed without re-validation (`follow_redirects=True` on an unguarded client)?
 
@@ -61,7 +61,7 @@ Each pattern is written as: **the mistake** → **the rule** → **how we enforc
 - Bind non-front-door ports to loopback (`127.0.0.1`) by default; publicly expose only the intended front door. Require an explicit opt-in (`HOST_BIND_IP=0.0.0.0`) for LAN.
 - Data-store auth on by default; TLS `external`, never `none`.
 
-**How we enforce it.** The `build_and_run.sh` preflight + `scripts/validate-extra-env.sh` reject weak/reserved values; `_PF_ADMIN_PASS_DENYLIST`; length checks in [`registry/core/config.py`](../../../../registry/core/config.py). Fixed in #1386 (Mongo auth + strong password), #1381 (Keycloak creds), #1367 (SECRET_KEY length), #1376 (loopback bind), #1400/#1368 (denylist + placeholder removal), #1380/#1384 (TLS external).
+**How we enforce it.** The `build_and_run.sh` preflight + `scripts/validate-extra-env.sh` reject weak/reserved values; `_PF_ADMIN_PASS_DENYLIST`; length checks in [`common/config.py`](../../../../common/config.py). Fixed in #1386 (Mongo auth + strong password), #1381 (Keycloak creds), #1367 (SECRET_KEY length), #1376 (loopback bind), #1400/#1368 (denylist + placeholder removal), #1380/#1384 (TLS external).
 
 **What to check.** Any new secret/env var — does it have a working default that would ship insecure? Is it added to the reserved-name lists and the weak-secret denylist? New service port — is it loopback-bound by default? Any `verify=False`, `sslRequired=none`, or `0.0.0.0` bind?
 
@@ -108,7 +108,7 @@ Each pattern is written as: **the mistake** → **the rule** → **how we enforc
 - Frontend: render untrusted hrefs only through the scheme allowlist (`safeUrl.ts`/`SafeLink.tsx`) that blocks `javascript:`/`data:`.
 - HTML responses: escape interpolated path/provider values.
 
-**How we enforce it.** `_NGINX_METACHARACTERS` rejection in [`registry/utils/url_guard.py`](../../../../registry/utils/url_guard.py); `safeUrl.ts`/`SafeLink.tsx` (#1394); callback HTML escaping (#1396). Parameterized queries and allowlist-validated identifiers per the SQL guidance in `CLAUDE.md`.
+**How we enforce it.** `_NGINX_METACHARACTERS` rejection in [`common/url_guard.py`](../../../../common/url_guard.py); `safeUrl.ts`/`SafeLink.tsx` (#1394); callback HTML escaping (#1396). Parameterized queries and allowlist-validated identifiers per the SQL guidance in `CLAUDE.md`.
 
 **What to check.** Any f-string or `+` that puts request/registry data into a query, config, shell, or markup string? Any new href/redirect that renders a stored URL without the scheme allowlist? Any `$regex` built from input without `re.escape`?
 
@@ -124,7 +124,7 @@ Each pattern is written as: **the mistake** → **the rule** → **how we enforc
 - Secrets are **write-only in the API**: accept on create/update, never echo on read/list (use a response schema that excludes them).
 - CLI-minted credentials go to owner-only (`0600`) files, never stdout/logs.
 
-**How we enforce it.** [`registry/common/log_redaction.py`](../../../../registry/common/log_redaction.py) (`redact_headers`, `redact_mapping`, `safe_identity_summary`); write-only federation schema (#1389); `0600` credential files (#1405). Fixed in #1405, #1389, #1397.
+**How we enforce it.** [`common/log_redaction.py`](../../../../common/log_redaction.py) (`redact_headers`, `redact_mapping`, `safe_identity_summary`); write-only federation schema (#1389); `0600` credential files (#1405). Fixed in #1405, #1389, #1397.
 
 **What to check.** Does new logging print headers, a full request/user dict, a token, or OIDC claim values? Does a response model include a secret field that should be write-only? Does a CLI command print a minted secret?
 

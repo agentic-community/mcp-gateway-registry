@@ -30,8 +30,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from common.config import settings
+
 from ..auth.dependencies import nginx_proxied_auth
-from ..core.config import settings
 from ..observability.meters import (
     ard_access_filtered_total,
     ard_errors_total,

@@ -1,5 +1,5 @@
 """
-Unit tests for auth_server/providers/base.py
+Unit tests for common/providers/base.py
 
 Tests the abstract base class interface for authentication providers.
 """
@@ -26,7 +26,7 @@ class TestAuthProviderInterface:
 
     def test_auth_provider_is_abstract(self):
         """Test that AuthProvider is an abstract base class."""
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         # Act & Assert - cannot instantiate abstract class
         with pytest.raises(TypeError):
@@ -36,7 +36,7 @@ class TestAuthProviderInterface:
         """Test that AuthProvider defines all required abstract methods."""
         import inspect
 
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         # Act
         abstract_methods = {
@@ -54,7 +54,6 @@ class TestAuthProviderInterface:
             "get_auth_url",
             "get_logout_url",
             "refresh_token",
-            "validate_m2m_token",
             "get_m2m_token",
             "authorization_server_metadata",
         }
@@ -67,7 +66,7 @@ class TestConcreteImplementation:
 
     def test_concrete_provider_implementation(self):
         """Test that a concrete provider implements all methods."""
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         # Arrange - create concrete implementation
         class TestProvider(AuthProvider):
@@ -94,9 +93,6 @@ class TestConcreteImplementation:
             def refresh_token(self, refresh_token: str) -> dict[str, Any]:
                 return {"access_token": "new_token"}
 
-            def validate_m2m_token(self, token: str) -> dict[str, Any]:
-                return {"valid": True}
-
             def get_m2m_token(
                 self, client_id: str = None, client_secret: str = None, scope: str = None
             ) -> dict[str, Any]:
@@ -121,7 +117,6 @@ class TestConcreteImplementation:
         assert provider.get_auth_url("uri", "state").startswith("https://")
         assert provider.get_logout_url("uri").startswith("https://")
         assert "access_token" in provider.refresh_token("token")
-        assert provider.validate_m2m_token("token")["valid"] is True
         assert "access_token" in provider.get_m2m_token()
         assert provider.authorization_server_metadata()["issuer"].startswith("https://")
         assert provider.is_delegated_user({"valid": True, "method": "test"}) is False
@@ -137,7 +132,7 @@ class TestProtectedResourceMetadataDefault:
     """Tests for the default protected_resource_metadata() implementation."""
 
     def _make_provider(self, issuer: str = "https://idp.example.com"):
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         class _Provider(AuthProvider):
             def validate_token(self, token, **kwargs):
@@ -159,9 +154,6 @@ class TestProtectedResourceMetadataDefault:
                 return ""
 
             def refresh_token(self, refresh_token):
-                return {}
-
-            def validate_m2m_token(self, token):
                 return {}
 
             def get_m2m_token(self, client_id=None, client_secret=None, scope=None):
@@ -222,7 +214,7 @@ class TestProtectedResourceMetadataDefault:
 
     def test_authorization_server_issuer_raises_when_missing(self):
         """If the AS metadata document lacks an issuer, default issuer() raises."""
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         class _NoIssuer(AuthProvider):
             def validate_token(self, token, **kwargs):
@@ -246,9 +238,6 @@ class TestProtectedResourceMetadataDefault:
             def refresh_token(self, refresh_token):
                 return {}
 
-            def validate_m2m_token(self, token):
-                return {}
-
             def get_m2m_token(self, client_id=None, client_secret=None, scope=None):
                 return {}
 
@@ -264,7 +253,7 @@ class TestAuthProviderDocstrings:
 
     def test_validate_token_docstring(self):
         """Test validate_token method has proper documentation."""
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         # Act
         docstring = AuthProvider.validate_token.__doc__
@@ -276,7 +265,7 @@ class TestAuthProviderDocstrings:
 
     def test_get_jwks_docstring(self):
         """Test get_jwks method has proper documentation."""
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         # Act
         docstring = AuthProvider.get_jwks.__doc__
@@ -287,7 +276,7 @@ class TestAuthProviderDocstrings:
 
     def test_exchange_code_for_token_docstring(self):
         """Test exchange_code_for_token method has proper documentation."""
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         # Act
         docstring = AuthProvider.exchange_code_for_token.__doc__
@@ -299,7 +288,7 @@ class TestAuthProviderDocstrings:
 
     def test_get_user_info_docstring(self):
         """Test get_user_info method has proper documentation."""
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         # Act
         docstring = AuthProvider.get_user_info.__doc__
@@ -317,7 +306,7 @@ class TestAuthProviderTypeHints:
         """Test validate_token has correct type hints."""
         import inspect
 
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         # Act
         sig = inspect.signature(AuthProvider.validate_token)
@@ -333,7 +322,7 @@ class TestAuthProviderTypeHints:
         """Test get_jwks has correct type hints."""
         import inspect
 
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         # Act
         sig = inspect.signature(AuthProvider.get_jwks)
@@ -347,7 +336,7 @@ class TestAuthProviderTypeHints:
         """Test exchange_code_for_token has correct type hints."""
         import inspect
 
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         # Act
         sig = inspect.signature(AuthProvider.exchange_code_for_token)

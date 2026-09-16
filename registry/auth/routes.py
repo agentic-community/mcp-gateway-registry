@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
+from common.config import settings
 from registry.observability.meters import (
     logout_id_token_hint_missing_total as logout_id_token_hint_missing,
 )
@@ -23,7 +24,6 @@ from registry.observability.meters import (
 )
 
 from ..audit.context import set_audit_action
-from ..core.config import settings
 from .csrf import generate_csrf_token, verify_csrf_token_flexible
 from .session_cookie import (
     SessionCookie,
@@ -117,8 +117,9 @@ async def _delete_duplicated_sessions(
     Args:
         request: The logout request whose session cookie was refused.
     """
+    from common.session.store import delete_session
+
     from .dependencies import resolve_session_from_cookie
-    from .session_store import delete_session
 
     copies = request_session_cookie_copies(request)
     distinct = list(dict.fromkeys(copies))
@@ -370,7 +371,7 @@ async def logout_handler(
         # If the resolve above failed (legacy cookie, expired, store outage),
         # there is no record to delete; the TTL cleans up either way.
         if session_id:
-            from .session_store import delete_session
+            from common.session.store import delete_session
 
             try:
                 await delete_session(session_id)

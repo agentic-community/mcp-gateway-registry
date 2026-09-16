@@ -69,7 +69,7 @@ class FakeProvider:
         scopes_supported: list,
         resource_documentation: str | None = None,
     ) -> dict:
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         return AuthProvider.protected_resource_metadata(
             self, resource, scopes_supported, resource_documentation
@@ -81,8 +81,8 @@ def discovery_app(monkeypatch):
     """Build a FastAPI app with PRM + AS-metadata routes + WWW-Authenticate middleware,
     plus a stub /<server>/mcp endpoint that returns 401 (simulating an unauthenticated
     request to a protected MCP server)."""
+    from common.auth import oauth_metadata as om
     from registry.api import wellknown_routes as wkr
-    from registry.auth import oauth_metadata as om
 
     # Patch settings used by both the routes and the helpers
     class _StubSettings:

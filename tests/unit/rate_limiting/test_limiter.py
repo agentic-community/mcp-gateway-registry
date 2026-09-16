@@ -5,9 +5,9 @@ Covers the behaviors the design calls out as critical: the Blocker-1 regression
 resolution within a window, gate stacking, and fail-open / fail-closed.
 """
 
-from registry.rate_limiting.backend import IncrResult, RateLimiterBackend
-from registry.rate_limiting.limiter import RateLimiter
-from registry.rate_limiting.models import RateLimitDefinition
+from common.rate_limiting.backend import IncrResult, RateLimiterBackend
+from common.rate_limiting.limiter import RateLimiter
+from common.rate_limiting.models import RateLimitDefinition
 
 
 class _FakeBackend(RateLimiterBackend):
@@ -206,7 +206,7 @@ class TestRateLimiter:
             caller_defs=[_caller("dev", 1, 60)],
             memberships=_FakeMemberships(by_user={"alice": ["dev"]}),
         )
-        with caplog.at_level(logging.WARNING, logger="registry.rate_limiting.limiter"):
+        with caplog.at_level(logging.WARNING, logger="common.rate_limiting.limiter"):
             # First call allowed, second throttled (limit 1/60s).
             await _count_allowed(limiter, 2, username="alice", client_id=None)
 

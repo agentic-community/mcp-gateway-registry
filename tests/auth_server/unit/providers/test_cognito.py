@@ -1,5 +1,5 @@
 """
-Unit tests for auth_server/providers/cognito.py
+Unit tests for common/providers/cognito.py
 
 Currently scoped to the RFC 8414 metadata exposure added in issue #989. The
 broader Cognito provider has historically been exercised via integration
@@ -33,7 +33,7 @@ class TestCognitoAuthorizationServerMetadata:
     def test_endpoints_rehomed_onto_cognito_domain(self):
         """authorization/token/userinfo/logout live on the cognito-domain host;
         only jwks_uri and issuer stay on cognito-idp.{region}.amazonaws.com."""
-        from auth_server.providers.cognito import CognitoProvider
+        from common.providers.cognito import CognitoProvider
 
         provider = CognitoProvider(
             user_pool_id="us-east-1_abc123",
@@ -60,7 +60,7 @@ class TestCognitoAuthorizationServerMetadata:
     def test_default_domain_when_not_provided(self):
         """When no `domain` is configured, the cognito-domain host is derived
         from the user pool ID (Cognito's auto-generated domain)."""
-        from auth_server.providers.cognito import CognitoProvider
+        from common.providers.cognito import CognitoProvider
 
         provider = CognitoProvider(
             user_pool_id="us-west-2_xyz789",
@@ -82,7 +82,7 @@ class TestCognitoAuthorizationServerMetadata:
         assert metadata["issuer"] == "https://cognito-idp.us-west-2.amazonaws.com/us-west-2_xyz789"
 
     def test_authorization_server_issuer_returns_cognito_idp_url(self):
-        from auth_server.providers.cognito import CognitoProvider
+        from common.providers.cognito import CognitoProvider
 
         provider = CognitoProvider(
             user_pool_id="us-east-1_abc123",
@@ -98,7 +98,7 @@ class TestCognitoAuthorizationServerMetadata:
 
     def test_includes_pkce_support(self):
         """PKCE is mandatory in OAuth 2.1; metadata must advertise S256."""
-        from auth_server.providers.cognito import CognitoProvider
+        from common.providers.cognito import CognitoProvider
 
         provider = CognitoProvider(
             user_pool_id="us-east-1_abc123",
@@ -122,7 +122,7 @@ class TestCognitoValidateToken:
 
     @staticmethod
     def _provider(ide_client_id=None, m2m_client_ids=None):
-        from auth_server.providers.cognito import CognitoProvider
+        from common.providers.cognito import CognitoProvider
 
         return CognitoProvider(
             user_pool_id="us-east-1_abc123",
@@ -144,12 +144,12 @@ class TestCognitoValidateToken:
         with (
             patch.object(provider, "get_jwks", return_value={"keys": [{"kid": "k1"}]}),
             patch(
-                "auth_server.providers.cognito.jwt.get_unverified_header",
+                "common.providers.cognito.jwt.get_unverified_header",
                 return_value={"kid": "k1"},
             ),
             patch("jwt.PyJWK", return_value=MagicMock(key="key")),
             patch(
-                "auth_server.providers.cognito.jwt.decode",
+                "common.providers.cognito.jwt.decode",
                 return_value=decoded_claims,
             ),
         ):

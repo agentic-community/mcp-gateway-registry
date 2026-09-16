@@ -14,6 +14,8 @@ from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from common.storage.client import get_documentdb_client
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s,p%(process)s,{%(filename)s:%(lineno)d},%(levelname)s,%(message)s",
@@ -45,7 +47,7 @@ _ENABLED_FILTER: dict[str, Any] = {"enabled": {"$ne": False}}
 # enrichment adds one of these groups we emit a WARNING-level audit line so the
 # grant is attributable and reviewable. Sourced from the shared single source of
 # truth so this cannot drift from the auth server's admin markers.
-from registry.auth.privileged_constants import ADMIN_GROUP_MARKERS as _PRIVILEGED_GROUPS
+from common.auth.privileged_constants import ADMIN_GROUP_MARKERS as _PRIVILEGED_GROUPS
 
 # Sentinel client_id assigned to self-signed *user* tokens (see the auth
 # server's self-signed validation path). It is not a real M2M client id, so a
@@ -148,8 +150,8 @@ def _is_record_enabled(doc: dict[str, Any]) -> bool:
 async def _get_mongodb() -> AsyncIOMotorDatabase:
     """Get MongoDB/DocumentDB database connection singleton.
 
-    This uses the same connection logic as the registry to ensure compatibility
-    with both MongoDB Community Edition and AWS DocumentDB.
+    Uses the shared client so this process connects exactly like the registry
+    does, for both MongoDB Community Edition and AWS DocumentDB.
 
     Returns:
         MongoDB/DocumentDB database instance
@@ -157,24 +159,12 @@ async def _get_mongodb() -> AsyncIOMotorDatabase:
     Raises:
         ValueError: If database connection parameters not configured
     """
-    global _mongodb_client, _mongodb_database
+    global _mongodb_database
 
     if _mongodb_database is not None:
         return _mongodb_database
 
     try:
-        # Use the registry's DocumentDB client for compatibility
-        # This handles both MongoDB CE and AWS DocumentDB with proper auth mechanisms
-        import sys
-        from pathlib import Path
-
-        # Add registry path to sys.path if not already there
-        registry_path = Path(__file__).parent.parent / "registry"
-        if str(registry_path) not in sys.path:
-            sys.path.insert(0, str(registry_path.parent))
-
-        from registry.repositories.documentdb.client import get_documentdb_client
-
         _mongodb_database = await get_documentdb_client()
         logger.info("✓ Connected to DocumentDB/MongoDB for groups enrichment")
 

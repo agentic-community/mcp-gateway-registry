@@ -294,8 +294,8 @@ class TestCallback:
         # Mint a real signed+encrypted state so the route's decode_state succeeds,
         # then stub handle_callback to confirm the success page renders.
         monkeypatch.setenv("SECRET_KEY", "test-secret-key-for-testing-only-do-not-use")
+        from common.egress_auth.schemas import EgressConnection, OAuthState
         from registry.egress_auth import state_codec
-        from registry.egress_auth.schemas import EgressConnection, OAuthState
 
         state_codec.reset_cipher_for_tests()
         blob = state_codec.encode_state(
@@ -324,8 +324,8 @@ class TestCallback:
     )
     def test_callback_passes_the_reply_issuer(self, client, monkeypatch, params, expected):
         monkeypatch.setenv("SECRET_KEY", "test-secret-key-for-testing-only-do-not-use")
+        from common.egress_auth.schemas import EgressConnection, OAuthState
         from registry.egress_auth import state_codec
-        from registry.egress_auth.schemas import EgressConnection, OAuthState
 
         state_codec.reset_cipher_for_tests()
         blob = state_codec.encode_state(
@@ -355,9 +355,9 @@ class TestCallback:
         # NOT fall through to the success page -- otherwise the user is told
         # "Connected" while no token was vaulted, i.e. a silent "0 tools".
         monkeypatch.setenv("SECRET_KEY", "test-secret-key-for-testing-only-do-not-use")
+        from common.egress_auth.schemas import OAuthState
+        from common.secrets.interfaces import SecretStoreError
         from registry.egress_auth import state_codec
-        from registry.egress_auth.schemas import OAuthState
-        from registry.secrets.interfaces import SecretStoreError
 
         state_codec.reset_cipher_for_tests()
         blob = state_codec.encode_state(
@@ -385,8 +385,8 @@ class TestCallback:
         # nginx metacharacters but not '<'/'>', so the success HTML must escape it
         # or a crafted path executes script in the connecting user's browser.
         monkeypatch.setenv("SECRET_KEY", "test-secret-key-for-testing-only-do-not-use")
+        from common.egress_auth.schemas import EgressConnection, OAuthState
         from registry.egress_auth import state_codec
-        from registry.egress_auth.schemas import EgressConnection, OAuthState
 
         state_codec.reset_cipher_for_tests()
         evil_path = "/<svg/onload=alert(1)>"

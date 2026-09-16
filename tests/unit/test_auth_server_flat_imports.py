@@ -197,4 +197,4 @@ class TestTheDetectorItself:
 
     def test_ignores_registry_imports(self):
         """``registry`` stays a package in the container, so those are fine."""
-        assert self._offenders("from registry.utils.url_guard import guarded_client") == []
+        assert self._offenders("from common.url_guard import guarded_client") == []

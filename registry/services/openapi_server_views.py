@@ -11,8 +11,9 @@ Two directions:
 import logging
 from typing import Any
 
+from common.config import settings
+
 from ..auth.tool_filter import filter_tools_for_user
-from ..core.config import settings
 from ..schemas.openapi_server_models import (
     OpenApiServer,
     OpenApiServerResponse,

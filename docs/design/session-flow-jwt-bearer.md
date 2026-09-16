@@ -90,7 +90,7 @@ configured IdPs:
 Validation: signature checked against the IdP's JWKS, issuer against the
 configured allowed-issuer list, audience against the registered client_id,
 expiration against current time. Provider-specific code lives under
-[auth_server/providers/](../../auth_server/providers) — each provider's
+[common/providers/](../../auth_server/providers) — each provider's
 `validate_token` method returns a normalized dict shape.
 
 ### 2.2 Self-signed JWT (programmatic API token)
@@ -103,7 +103,7 @@ issuing user.
 
 Validation: HS256 signature against `SECRET_KEY`, issuer match, audience
 match, `token_use=access`, expiration. See
-[auth_server/providers/entra.py:226-296](../../auth_server/providers/entra.py#L226-L296)
+[common/providers/entra.py:226-296](../../common/providers/entra.py#L226-L296)
 (present on every provider — the auth-server checks self-signed first,
 falls back to provider validation if the issuer does not match).
 
@@ -320,7 +320,7 @@ no-access context. Federation static tokens use a separate routing path
 
 - M2M tokens use the `roles` claim instead of `groups`. The provider
   detects this and substitutes
-  ([auth_server/providers/entra.py:199-203](../../auth_server/providers/entra.py#L199-L203)).
+  ([common/providers/entra.py:199-203](../../common/providers/entra.py#L199-L203)).
 - Two valid issuers per token: `https://login.microsoftonline.com/<tenant>/v2.0`
   (v2.0 endpoint) and `https://sts.windows.net/<tenant>/` (v1.0/M2M).
   The validator accepts either.

@@ -134,7 +134,7 @@ def _gateway_own_client_id() -> str:
     gateway's own app (a same-app OBO is not a valid exchange). Returns "" when
     the provider's client id is not configured (then no same-app check applies).
     """
-    from registry.core.config import settings
+    from common.config import settings
 
     provider = (settings.auth_provider or "").lower()
     if provider == "entra":
@@ -155,7 +155,7 @@ def _gateway_own_audiences() -> set[str]:
     case-insensitive comparison (Entra audiences are GUIDs/URIs, not
     case-sensitive).
     """
-    from registry.core.config import settings
+    from common.config import settings
 
     own = _gateway_own_client_id().strip().lower()
     auds: set[str] = set()
@@ -193,7 +193,7 @@ def _obo_audience_allowlist() -> set[str]:
     case-insensitively, trailing slash ignored) may be registered. Empty => the
     shape heuristic in :func:`_is_disallowed_obo_audience` applies instead.
     """
-    from registry.core.config import settings
+    from common.config import settings
 
     raw = getattr(settings, "egress_obo_allowed_audiences", "") or ""
     return {a.strip().lower().rstrip("/") for a in raw.split() if a.strip()}
@@ -977,7 +977,7 @@ class ServerInfo(ProxyableMixin):
     def _populate_provider_default(self) -> "ServerInfo":
         """Populate default provider from config if not set."""
         if self.provider is None:
-            from registry.core.config import settings
+            from common.config import settings
 
             self.provider = AgentProvider(
                 organization=settings.registry_organization_name,

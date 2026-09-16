@@ -1,6 +1,6 @@
 """Unit tests for the shared in-process label cardinality limiter.
 
-``registry/observability/label_bounding.py::LabelCardinalityLimiter`` bounds
+``common/observability/label_bounding.py::LabelCardinalityLimiter`` bounds
 attacker-influenced OTel/Prometheus label values on the in-process emission path
 used by both the registry and the auth server. It is an intentional sibling of
 the metrics-service processor's ``_CardinalityLimiter`` (that service is a
@@ -10,7 +10,7 @@ the bottom pins the shared semantics.
 
 from __future__ import annotations
 
-from registry.observability.label_bounding import (
+from common.observability.label_bounding import (
     _EMPTY_LABEL_VALUE,
     _OVERFLOW_LABEL_VALUE,
     _SAFE_LABEL_CHARS,

@@ -24,7 +24,7 @@ See issue #1861 and the IAM section of docs/installation.md.
 import asyncio
 import logging
 
-from registry.core.config import settings
+from common.config import settings
 
 logger = logging.getLogger(__name__)
 

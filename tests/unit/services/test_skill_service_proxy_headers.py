@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from registry.exceptions import SkillValidationError
+from common.exceptions import SkillValidationError
 from registry.schemas.skill_models import SkillCard, SkillRegistrationRequest
 from registry.services.skill_service import SkillService, _build_skill_card
 

@@ -425,7 +425,7 @@ class TestGetServer:
         sample_server_info,
     ):
         """Test proxy_pass_url is stripped for non-admin users in with-gateway mode."""
-        from registry.core.config import DeploymentMode
+        from common.config import DeploymentMode
 
         mock_settings.deployment_mode = DeploymentMode.WITH_GATEWAY
         # Use a copy so dict.pop in the endpoint doesn't affect other tests
@@ -445,7 +445,7 @@ class TestGetServer:
         sample_server_info,
     ):
         """Test proxy_pass_url is kept for non-admin users in registry-only mode."""
-        from registry.core.config import DeploymentMode
+        from common.config import DeploymentMode
 
         # Use a copy so dict.pop in the endpoint doesn't affect other tests
         mock_server_service.get_server_info.return_value = dict(sample_server_info)

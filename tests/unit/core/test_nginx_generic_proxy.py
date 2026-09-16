@@ -10,7 +10,7 @@ Covers the four render-time pieces added to registry/core/nginx_service.py:
 - _generate_generic_proxy_blocks + _location_paths_in: cross-block collision
   dedup with generic as the lowest-precedence tier.
 
-The SECRET_KEY env is set so importing registry.core.config.settings succeeds.
+The SECRET_KEY env is set so importing common.config.settings succeeds.
 """
 
 import os

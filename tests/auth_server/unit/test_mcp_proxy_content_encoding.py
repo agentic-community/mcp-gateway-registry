@@ -109,7 +109,7 @@ class TestMcpProxyContentEncodingHandling:
 
         with (
             patch(
-                "registry.utils.url_guard.shared_guarded_async_client",
+                "common.url_guard.shared_guarded_async_client",
                 return_value=mock_client,
             ),
             _patch_scope_repo_allow_all(),

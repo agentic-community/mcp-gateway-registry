@@ -19,9 +19,9 @@ import boto3
 import pytest
 from botocore.exceptions import ClientError
 
-from registry.egress_auth.schemas import StoredToken
-from registry.secrets import keys
-from registry.secrets.secrets_manager.store import SecretsManagerStore
+from common.egress_auth.schemas import StoredToken
+from common.secrets import keys
+from common.secrets.secrets_manager.store import SecretsManagerStore
 
 pytestmark = [pytest.mark.integration, pytest.mark.live, pytest.mark.asyncio]
 _ENABLE_ENV = "RUN_LIVE_AWS_SECRETS_MANAGER_INTEGRATION"

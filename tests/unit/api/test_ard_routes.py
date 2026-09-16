@@ -219,7 +219,7 @@ class TestPublicAgent:
         # proxy_pass_url and in each supported_interfaces[*].url. An anonymous
         # public read must expose neither: the top-level url is the gateway, and
         # the HTTP interfaces are projected onto that gateway url (GRPC omitted).
-        from registry.core.config import DeploymentMode
+        from common.config import DeploymentMode
 
         gateway = "https://gateway.example.com/agent/trav/"
         agents = {
@@ -268,7 +268,7 @@ class TestPublicAgent:
         # not projected: a non-proxied agent's real interfaces are served as-is
         # (clients connect directly), matching the authenticated reads which also
         # skip backend redaction in registry-only mode.
-        from registry.core.config import DeploymentMode
+        from common.config import DeploymentMode
 
         direct = "https://trav.example.com/a2a"
         agents = {

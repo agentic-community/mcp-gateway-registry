@@ -69,7 +69,7 @@ not create one.
 {{/*
 Fail the render unless NO_PROXY in extraEnv excludes the cloud credential
 endpoints while the forward proxy is on. Mirrors the startup check in
-registry/utils/url_guard.py and the registry chart. Exact per-entry comparison:
+common/url_guard.py and the registry chart. Exact per-entry comparison:
 "169.254.170.2" is a substring of "169.254.170.23".
 */}}
 {{- define "openapi-mcp.validateForwardProxy" -}}

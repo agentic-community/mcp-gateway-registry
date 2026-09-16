@@ -197,7 +197,7 @@ async def _frontmatter_from_fetch(
         _decrypt_skill_auth,
         _fetch_bytes_for_hash,
     )
-    from registry.utils.url_guard import guarded_async_client
+    from common.url_guard import guarded_async_client
 
     if skill.skill_md_content:
         content = skill.skill_md_content.encode("utf-8")

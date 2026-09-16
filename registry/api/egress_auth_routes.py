@@ -30,13 +30,29 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from common.auth.internal import validate_internal_auth
+from common.auth.resource_binding import mcp_proxy_route_binding
+from common.config import settings
+from common.egress_auth.schemas import (
+    OAuthProviderConfig,
+    OAuthState,
+    StoredToken,
+    TokenEndpointAuthStyle,
+)
+from common.exceptions import UrlValidationError
+from common.log_redaction import redact_url
+from common.secrets import keys
+from common.secrets.factory import get_secret_store
+from common.secrets.interfaces import SecretStoreError
+from common.url_guard import (
+    CREDENTIALED_OAUTH_PROFILE,
+    PROXY_PROFILE,
+    normalize_url_identity,
+    validate_url,
+)
 from registry.auth.csrf import verify_csrf_token_flexible
 from registry.auth.dependencies import browser_session_context, nginx_proxied_auth
-from registry.auth.internal import validate_internal_auth
 from registry.auth.proxied_token import verify_generic_proxy_token, verify_mcp_proxy_token
-from registry.auth.resource_binding import mcp_proxy_route_binding
-from registry.common.log_redaction import redact_url
-from registry.core.config import settings
 from registry.core.schemas import _validate_obo_egress_config
 from registry.egress_auth import oauth_engine
 from registry.egress_auth.browser_binding import (
@@ -50,12 +66,6 @@ from registry.egress_auth.providers import (
     PROVIDER_REGISTRY,
     list_provider_names,
     resolve_provider,
-)
-from registry.egress_auth.schemas import (
-    OAuthProviderConfig,
-    OAuthState,
-    StoredToken,
-    TokenEndpointAuthStyle,
 )
 from registry.egress_auth.service import (
     ConsentStartedInAnotherBrowser,
@@ -73,7 +83,6 @@ from registry.egress_auth.upstream_binding import (
     registered_destinations,
     selected_upstream,
 )
-from registry.exceptions import UrlValidationError
 from registry.repositories.factory import (
     get_agent_repository,
     get_custom_entity_repository,
@@ -81,9 +90,6 @@ from registry.repositories.factory import (
     get_skill_repository,
 )
 from registry.schemas.proxy_mixin import resolve_proxy_target
-from registry.secrets import keys
-from registry.secrets.factory import get_secret_store
-from registry.secrets.interfaces import SecretStoreError
 from registry.services.openapi_ownership import (
     managed_openapi_slug,
     points_at_own_hub,
@@ -96,12 +102,6 @@ from registry.utils.credential_encryption import (
 )
 from registry.utils.tool_schema import (
     stored_tool_to_mcp,
-)
-from registry.utils.url_guard import (
-    CREDENTIALED_OAUTH_PROFILE,
-    PROXY_PROFILE,
-    normalize_url_identity,
-    validate_url,
 )
 
 logger = logging.getLogger(__name__)
@@ -460,7 +460,7 @@ def _build_request_state(
     """
     from datetime import UTC, datetime
 
-    from registry.egress_auth.schemas import OAuthState
+    from common.egress_auth.schemas import OAuthState
     from registry.egress_auth.state_codec import encode_state
 
     try:
@@ -2157,12 +2157,12 @@ async def get_obo_identifier_uris(
     """
     _require_admin(user_context)
 
+    from common.auth.oauth_metadata import build_per_server_resource_url
+    from common.config import settings
     from registry.api.wellknown_routes import (
         server_serves_per_server_prm,
         virtual_server_needs_per_server_prm,
     )
-    from registry.auth.oauth_metadata import build_per_server_resource_url
-    from registry.core.config import settings
     from registry.services.virtual_server_service import get_virtual_server_service
 
     servers = await server_service.get_all_servers(include_inactive=True)

@@ -89,7 +89,7 @@ class _FakeNonJsonResponse:
 def _patch_post(monkeypatch, response, capture: dict):
     """Patch the pooled SSRF-guarded client so .post records its args and returns
     `response`. obo_exchange resolves ``shared_guarded_async_client`` lazily from
-    ``registry.utils.url_guard`` and drives it via ``post_with_reconnect``, so we
+    ``common.url_guard`` and drives it via ``post_with_reconnect``, so we
     patch the accessor at its source module. `capture` gets {"url","data","calls"}.
     """
     capture["calls"] = 0
@@ -105,7 +105,7 @@ def _patch_post(monkeypatch, response, capture: dict):
         client.post = AsyncMock(side_effect=_post)
         return client
 
-    monkeypatch.setattr("registry.utils.url_guard.shared_guarded_async_client", _fake_shared)
+    monkeypatch.setattr("common.url_guard.shared_guarded_async_client", _fake_shared)
 
 
 @pytest.mark.unit
@@ -651,7 +651,7 @@ class TestSsrfGuard:
         """If the guarded client rejects the token endpoint (private/metadata IP,
         bad scheme, DNS rebind), obo_exchange fails closed with OboExchangeError and
         never sends the assertion/client_secret."""
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         def _blocking_shared(*, profile, verify=True):
             del profile, verify
@@ -666,7 +666,7 @@ class TestSsrfGuard:
             return client
 
         monkeypatch.setattr(
-            "registry.utils.url_guard.shared_guarded_async_client", _blocking_shared
+            "common.url_guard.shared_guarded_async_client", _blocking_shared
         )
 
         with pytest.raises(OboExchangeError, match="security policy"):
@@ -701,7 +701,7 @@ class TestSsrfGuard:
             client.post = AsyncMock(return_value=_FakeResponse(200, {"access_token": "ok"}))
             return client
 
-        monkeypatch.setattr("registry.utils.url_guard.shared_guarded_async_client", strict_shared)
+        monkeypatch.setattr("common.url_guard.shared_guarded_async_client", strict_shared)
         token, _ = await obo_exchange(
             _FakeEntraProvider(), subject_token="j", target_audience="api://srv"
         )
@@ -715,7 +715,7 @@ class TestSsrfGuard:
         provider = _FakeEntraProvider()
         provider.token_url = "http://93.184.216.34/token"
         client = MagicMock(side_effect=AssertionError("client must not open"))
-        monkeypatch.setattr("registry.utils.url_guard.shared_guarded_async_client", client)
+        monkeypatch.setattr("common.url_guard.shared_guarded_async_client", client)
         with pytest.raises(OboExchangeError, match="security policy"):
             await obo_exchange(provider, subject_token="assertion", target_audience="api://srv")
         client.assert_not_called()

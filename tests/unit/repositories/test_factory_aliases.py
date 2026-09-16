@@ -26,7 +26,7 @@ import importlib
 
 import pytest
 
-from registry.core.config import MONGODB_BACKENDS
+from common.config import MONGODB_BACKENDS
 
 
 @pytest.fixture
@@ -49,7 +49,8 @@ def factory_module(monkeypatch):
 FACTORY_FUNCTION_NAMES = [
     "get_server_repository",
     "get_agent_repository",
-    "get_scope_repository",
+    # get_scope_repository is deliberately absent: the scope store is shared
+    # with the auth-server and lives in common.scopes.factory.
     "get_security_scan_repository",
     "get_search_repository",
     "get_federation_config_repository",
@@ -115,7 +116,7 @@ class TestFactoryAliasRouting:
         # Baseline: what class does mongodb-ce route to?
         factory_module.reset_repositories()
         monkeypatch.setattr(
-            "registry.core.config.settings.storage_backend",
+            "common.config.settings.storage_backend",
             "mongodb-ce",
         )
         baseline_class = _class_name(_unpatched_call(factory_module, factory_fn_name))
@@ -123,7 +124,7 @@ class TestFactoryAliasRouting:
         # Under test: what class does the alias route to?
         factory_module.reset_repositories()
         monkeypatch.setattr(
-            "registry.core.config.settings.storage_backend",
+            "common.config.settings.storage_backend",
             alias,
         )
         actual_class = _class_name(_unpatched_call(factory_module, factory_fn_name))

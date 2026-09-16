@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from registry.core.config import settings
+from common.config import settings
 from registry.repositories.documentdb.search_repository import (
     DocumentDBSearchRepository,
     _tokenize_query,

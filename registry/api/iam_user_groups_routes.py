@@ -19,11 +19,11 @@ from typing import Annotated
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
+from common.config import settings
 from registry.api._admin_grant_audit import audit_admin_grant
 from registry.audit.context import set_audit_action
 from registry.auth.csrf import verify_csrf_token_flexible
 from registry.auth.dependencies import nginx_proxied_auth
-from registry.core.config import settings
 from registry.schemas.idp_user_group import (
     IdPUserGroup,
     IdPUserGroupCreate,

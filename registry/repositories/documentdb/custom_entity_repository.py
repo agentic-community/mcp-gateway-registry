@@ -18,10 +18,11 @@ from motor.motor_asyncio import AsyncIOMotorCollection
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
+from common.storage.client import get_collection_name, get_documentdb_client
+
 from ...schemas.custom_entity_models import CustomEntityRecord
 from ..interfaces import CustomEntityRepositoryBase
 from ._identity_url_sidecar import ensure_is_proxied_index
-from .client import get_collection_name, get_documentdb_client
 
 # Configure logging
 logging.basicConfig(

@@ -20,14 +20,14 @@ counted by the reset metric. They fire per login/refresh, never per tool call, a
 their URLs are operator env config. The ``/certs`` JWKS fetch IS covered --
 ``JWTVerifier`` takes a public ``http_client=``, wired in ``server.py``.
 
-It mirrors ``registry/utils/url_guard.py`` rather than importing it:
+It mirrors ``common/url_guard.py`` rather than importing it:
 ``docker/Dockerfile.mcp-server`` is generic over ``servers/*`` and copies only
-``${SERVER_DIR}/`` into the image, and ``url_guard`` pulls in ``registry.exceptions``
-plus (lazily) ``registry.core.config``. Sharing the code would therefore mean
+``${SERVER_DIR}/`` into the image, and ``url_guard`` pulls in ``common.exceptions``
+plus (lazily) ``common.config``. Sharing the code would therefore mean
 vendoring a registry subtree and pydantic-settings into every MCP server image, so
 the duplication here is a deliberate trade against restructuring that image -- not
 an impossibility. The four ``EGRESS_HTTP_POOL_*`` env vars are parsed here with
-``os.getenv``, using the same defaults and bounds as ``registry/core/config.py`` so
+``os.getenv``, using the same defaults and bounds as ``common/config.py`` so
 one operator value configures all three processes identically.
 
 Security posture
@@ -112,7 +112,7 @@ logger = logging.getLogger(__name__)
 # only bounds a future caller that forgets to.
 _DEFAULT_TIMEOUT_SECONDS: float = 15.0
 
-# Bounds mirror registry/core/config.py's Settings fields so an operator value that
+# Bounds mirror common/config.py's Settings fields so an operator value that
 # the registry accepts behaves identically here (and a typo cannot produce an
 # unbounded pool or a negative expiry).
 _MAX_CONNECTIONS_DEFAULT = 100
@@ -141,7 +141,7 @@ EGRESS_BLOCKED_PUBLIC_MESSAGE = (
 # deliberately checked as an explicit set BEFORE any category logic: several of
 # these are themselves link-local or private, so allowing private-unicast (which
 # mcpgw must, to reach in-cluster service names) would otherwise reopen them.
-# Kept in sync with registry/utils/url_guard.py::_CREDENTIAL_ENDPOINT_IPS.
+# Kept in sync with common/url_guard.py::_CREDENTIAL_ENDPOINT_IPS.
 _CREDENTIAL_ENDPOINT_IPS: frozenset[str] = frozenset(
     {
         "169.254.169.254",  # EC2 IMDS (IPv4)
@@ -163,7 +163,7 @@ _TEREDO_PREFIX = ipaddress.ip_network("2001::/32")  # RFC 4380: client v4, XOR'd
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
 
 # IPv4 limited broadcast: reserved, never an egress target, never relaxed.
-# Kept in sync with registry/utils/url_guard.py::_IPV4_BROADCAST.
+# Kept in sync with common/url_guard.py::_IPV4_BROADCAST.
 _IPV4_BROADCAST = ipaddress.IPv4Address("255.255.255.255")
 
 
@@ -434,7 +434,7 @@ def _allowed_destinations() -> frozenset[tuple[str, int]]:
 class _GuardedAsyncTransport(httpx.AsyncHTTPTransport):
     """Transport that validates and pins every request before pool checkout.
 
-    Ported from ``registry/utils/url_guard.py::GuardedAsyncTransport`` (which the
+    Ported from ``common/url_guard.py::GuardedAsyncTransport`` (which the
     mcpgw image cannot import). Running per request -- not per client -- is what
     makes a long-lived pooled client safe: validation cannot be skipped by a warm
     connection, and because the connect host becomes the pinned IP, the pool is

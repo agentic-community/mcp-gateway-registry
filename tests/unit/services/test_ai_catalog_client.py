@@ -6,8 +6,8 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 
+from common import url_guard
 from registry.services.federation import ai_catalog_client as c
-from registry.utils import url_guard
 
 
 def _manifest_payload(entries):

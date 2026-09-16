@@ -10,7 +10,8 @@ import logging
 from fastapi import Form, HTTPException, Request, status
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
-from ..core.config import settings
+from common.config import settings
+
 from .dependencies import resolve_session_from_cookie
 from .session_cookie import (
     request_carries_session_cookie,

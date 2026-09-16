@@ -11,12 +11,12 @@ from unittest.mock import (
     patch,
 )
 
+from common.config import Settings, settings
 from registry.api import server_routes
 from registry.api.config_routes import (
     CONFIG_GROUPS,
     _export_as_env,
 )
-from registry.core.config import Settings, settings
 from registry.core.schemas import ServerInfo
 
 

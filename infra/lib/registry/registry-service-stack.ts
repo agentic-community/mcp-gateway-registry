@@ -489,7 +489,7 @@ export class RegistryServiceStack extends cdk.Stack {
       // auth-server mints an internal token only when the marker nginx sent
       // matches its own. A mismatch, or a missing value, 401s every registry
       // API and UI request, and both services refuse to start without it
-      // (registry/core/config.py). Injecting it here, in sharedSecrets, is
+      // (common/config.py). Injecting it here, in sharedSecrets, is
       // what guarantees one secret reaches both containers.
       AUTH_SERVER_NGINX_MARKER_SECRET: ecs.Secret.fromSecretsManager(secretsBundle.nginxMarkerSecret),
       ...(keycloakEnabled ? {
@@ -708,7 +708,7 @@ export class RegistryServiceStack extends cdk.Stack {
               sid: 'OboCacheVaultCrud',
               effect: iam.Effect.ALLOW,
               // Exactly the four calls the secret store makes
-              // (registry/secrets/secrets_manager/store.py), matching
+              // (common/secrets/secrets_manager/store.py), matching
               // terraform/aws-ecs/modules/mcp-gateway/iam.tf.
               actions: [
                 'secretsmanager:CreateSecret',

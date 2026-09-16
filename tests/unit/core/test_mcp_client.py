@@ -958,7 +958,7 @@ class TestMcpClientSsrfGuard:
         with (
             patch("registry.core.mcp_client._build_headers_for_server") as mock_headers,
             patch("registry.core.mcp_client.streamable_http_client") as mock_client,
-            patch("registry.utils.url_guard.socket.getaddrinfo") as mock_resolve,
+            patch("common.url_guard.socket.getaddrinfo") as mock_resolve,
         ):
             mock_resolve.return_value = [(None, None, None, None, ("10.0.0.5", 443))]
 
@@ -993,7 +993,7 @@ class TestMcpClientSsrfGuard:
         with (
             patch("registry.core.mcp_client._build_headers_for_server") as mock_headers,
             patch("registry.core.mcp_client.sse_client") as mock_client,
-            patch("registry.utils.url_guard.socket.getaddrinfo") as mock_resolve,
+            patch("common.url_guard.socket.getaddrinfo") as mock_resolve,
         ):
             mock_resolve.return_value = [(None, None, None, None, ("192.168.1.10", 443))]
 
@@ -1011,7 +1011,7 @@ class TestMcpClientSsrfGuard:
         with (
             patch("registry.core.mcp_client._build_headers_for_server") as mock_headers,
             patch("registry.core.mcp_client.streamable_http_client") as mock_client,
-            patch("registry.utils.url_guard.socket.getaddrinfo") as mock_resolve,
+            patch("common.url_guard.socket.getaddrinfo") as mock_resolve,
         ):
             mock_resolve.return_value = [(None, None, None, None, ("10.1.2.3", 443))]
 
@@ -1039,7 +1039,7 @@ class TestMcpClientSsrfGuard:
         with (
             patch("registry.core.mcp_client._build_headers_for_server") as mock_headers,
             patch("registry.core.mcp_client.sse_client") as mock_client,
-            patch("registry.utils.url_guard.socket.getaddrinfo") as mock_resolve,
+            patch("common.url_guard.socket.getaddrinfo") as mock_resolve,
         ):
             mock_resolve.return_value = [(None, None, None, None, ("10.0.0.9", 443))]
 
@@ -1074,7 +1074,7 @@ class TestMcpClientSsrfGuard:
             patch("registry.core.mcp_client._build_headers_for_server") as mock_headers,
             patch("registry.core.mcp_client.streamable_http_client") as mock_stream,
             patch("registry.core.mcp_client.sse_client") as mock_sse,
-            patch("registry.utils.url_guard.socket.getaddrinfo", side_effect=_resolve),
+            patch("common.url_guard.socket.getaddrinfo", side_effect=_resolve),
         ):
             result = await get_mcp_connection_result("https://public.example", server_info)
 

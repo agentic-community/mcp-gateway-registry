@@ -13,9 +13,9 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import pytest
 
+from common.egress_auth.schemas import OAuthProviderConfig
 from registry.egress_auth import oauth_engine
 from registry.egress_auth.providers import PROVIDER_REGISTRY, resolve_provider
-from registry.egress_auth.schemas import OAuthProviderConfig
 from tests.unit.egress_auth.dcr_fixtures import (
     DCR_TEST_ISSUER,
     DCR_TEST_PRM_URL,

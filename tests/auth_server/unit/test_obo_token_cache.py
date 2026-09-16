@@ -20,13 +20,13 @@ from pymongo.errors import PyMongoError
 from auth_server import obo_token_cache as otc
 from auth_server.egress_obo import _TOKEN_EXCHANGE_TIMEOUT_SECONDS, OboExchangeError
 from auth_server.obo_token_cache import OboTokenCache, _obo_identity
+from common.egress_auth.schemas import StoredToken
+from common.secrets import keys
+from common.secrets.interfaces import SecretStoreError
+from common.secrets.openbao.store import OpenBaoStore
+from common.secrets.secrets_manager.store import SecretsManagerStore
 from registry.core.nginx_service import MCP_PROXY_NGINX_READ_TIMEOUT_BUFFER_SECONDS
-from registry.egress_auth.schemas import StoredToken
 from registry.egress_auth.service import is_per_user_auth_method
-from registry.secrets import keys
-from registry.secrets.interfaces import SecretStoreError
-from registry.secrets.openbao.store import OpenBaoStore
-from registry.secrets.secrets_manager.store import SecretsManagerStore
 from tests.unit.secrets.test_stores import _FakeHvacClient
 
 

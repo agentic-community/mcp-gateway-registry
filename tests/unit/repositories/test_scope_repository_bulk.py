@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from registry.repositories.documentdb.scope_repository import (
+from common.scopes.documentdb import (
     DocumentDBScopeRepository,
     _flatten_server_access,
 )

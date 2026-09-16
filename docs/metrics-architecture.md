@@ -241,7 +241,7 @@ spec:
 
 ## Compatibility Layer
 
-`registry/observability/_compat.py` provides adapter classes that wrap OTel instruments
+`common/observability/_compat.py` provides adapter classes that wrap OTel instruments
 with the legacy `prometheus_client` API (`.labels(...).inc()`, `.observe()`). This allows
 gradual migration of call sites without a big-bang rewrite.
 

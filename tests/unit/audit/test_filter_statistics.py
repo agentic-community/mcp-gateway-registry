@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from registry.core.config import settings
-from registry.repositories.audit_repository import DocumentDBAuditRepository
+from common.audit.repository import DocumentDBAuditRepository
+from common.config import settings
 
 # =============================================================================
 # Repository: distinct() method

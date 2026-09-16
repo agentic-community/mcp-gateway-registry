@@ -367,7 +367,7 @@ group_mappings:
 
 To add support for a new identity provider:
 
-1. **Create Provider Class** (`auth_server/providers/new_provider.py`):
+1. **Create Provider Class** (`common/providers/new_provider.py`):
    - Implement `AuthProvider` base class
    - Handle OIDC/OAuth2 flows
    - Implement token validation via JWKS
@@ -379,7 +379,7 @@ To add support for a new identity provider:
 3. **Update Factory** (`registry/utils/iam_manager.py`):
    - Add new provider case to `get_iam_manager()`
 
-4. **Update Auth Factory** (`auth_server/providers/factory.py`):
+4. **Update Auth Factory** (`common/providers/factory.py`):
    - Add new provider case to factory function
 
 5. **Configure Group Mappings**:

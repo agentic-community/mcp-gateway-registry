@@ -69,7 +69,7 @@ Each OpenAPI MCP server is three things in DocumentDB:
 
 The specs live in their own collection so that a server with 50 large specs stays under DocumentDB's 16 MiB document limit.
 
-The registry encrypts each credential with Fernet, using `registry/utils/credential_encryption.py` and a key derived from `SECRET_KEY`. That is how it already stores the backend credential of an ordinary MCP server registered through `/api/servers/register`. The OpenBao and AWS Secrets Manager backends in `registry/secrets/` stay reserved for per-user egress tokens, so this feature works on deployments that run neither.
+The registry encrypts each credential with Fernet, using `registry/utils/credential_encryption.py` and a key derived from `SECRET_KEY`. That is how it already stores the backend credential of an ordinary MCP server registered through `/api/servers/register`. The OpenBao and AWS Secrets Manager backends in `common/secrets/` stay reserved for per-user egress tokens, so this feature works on deployments that run neither.
 
 ### Interfaces
 

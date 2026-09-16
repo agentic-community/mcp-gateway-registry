@@ -4,7 +4,11 @@ Covers the /validate-minted internal JWT: mint round-trips, the verify
 dependency's accept/reject paths (missing / garbage / expired / tampered /
 wrong-audience / wrong-token_use / missing upstream / server-claim-path
 mismatch), the sub-path-append parity that the bound upstream_url relies on,
-and the audience-parameterization seam the registry fast-follow reuses.
+and the audience separation between hop descriptors.
+
+The contract primitives (descriptors, mint, decode) come from
+common/auth/hop_tokens.py, which both processes share; the mint_* wrappers and
+the route dependency under test are the auth-server half.
 """
 
 import os
@@ -17,16 +21,41 @@ import pytest
 from fastapi import HTTPException
 
 from auth_server.internal_request_token import (
-    MCP_PROXY_AUDIENCE,
-    MCP_REGISTRY_UI_AUDIENCE,
-    _decode_internal_token,
-    _mint_internal_token,
     mint_mcp_proxy_token,
     mint_registry_ui_token,
     verify_mcp_proxy_token,
 )
+from common.auth.hop_tokens import ISSUER, MCP_PROXY, REGISTRY_UI, decode, mint
 
 _SECRET = "test-secret-key-for-testing-only"
+
+
+def _forge(
+    *,
+    audience: str,
+    token_use: str,
+    subject: str = "alice",
+    **extra: object,
+) -> str:
+    """Sign an arbitrary claim set with the shared secret.
+
+    ``mint`` pins ``aud`` and ``token_use`` together (both come from one HopToken
+    descriptor) and lets neither be overridden, so a mismatched pair -- exactly the
+    attacker shape these reject-path tests need -- can only be produced by signing
+    the claims directly.
+    """
+    now = int(time.time())
+    claims: dict = {
+        "iss": ISSUER,
+        "aud": audience,
+        "sub": subject,
+        "scopes": [],
+        "token_use": token_use,
+        "iat": now,
+        "exp": now + 30,
+    }
+    claims.update(extra)
+    return pyjwt.encode(claims, _SECRET, algorithm="HS256")
 
 
 def _request(headers: dict[str, str], server_name: str = "airegistry-tools/mcp"):
@@ -61,7 +90,7 @@ class TestMint:
             server_name="airegistry-tools",
             upstream_url="https://upstream.example/mcp",
         )
-        claims = _decode_internal_token(token, audience=MCP_PROXY_AUDIENCE)
+        claims = decode(token, MCP_PROXY)
         assert claims["sub"] == "alice"
         assert claims["scopes"] == ["mcp-servers-unrestricted/read"]
         assert claims["server"] == "airegistry-tools"
@@ -211,15 +240,12 @@ class TestVerify:
     async def test_wrong_audience_rejected(self) -> None:
         # A service-to-service internal token (aud=mcp-registry) cannot be
         # replayed at mcp_proxy.
-        token = _mint_internal_token(
+        token = _forge(
             audience="mcp-registry",
+            token_use="mcp-proxy",
             subject="registry-service",
-            scopes=[],
-            extra_claims={
-                "token_use": "mcp-proxy",
-                "upstream_url": "https://u.example",
-                "server": "airegistry-tools",
-            },
+            upstream_url="https://u.example",
+            server="airegistry-tools",
         )
         req = _request({"X-Internal-Token": token})
         with pytest.raises(HTTPException) as exc:
@@ -228,15 +254,11 @@ class TestVerify:
 
     @pytest.mark.asyncio
     async def test_wrong_token_use_rejected(self) -> None:
-        token = _mint_internal_token(
-            audience=MCP_PROXY_AUDIENCE,
-            subject="alice",
-            scopes=[],
-            extra_claims={
-                "token_use": "something-else",
-                "upstream_url": "https://u.example",
-                "server": "airegistry-tools",
-            },
+        token = _forge(
+            audience=MCP_PROXY.audience,
+            token_use="something-else",
+            upstream_url="https://u.example",
+            server="airegistry-tools",
         )
         req = _request({"X-Internal-Token": token})
         with pytest.raises(HTTPException) as exc:
@@ -245,12 +267,11 @@ class TestVerify:
 
     @pytest.mark.asyncio
     async def test_missing_upstream_claim_rejected(self) -> None:
-        token = _mint_internal_token(
-            audience=MCP_PROXY_AUDIENCE,
+        token = mint(
+            MCP_PROXY,
             subject="alice",
             scopes=[],
             extra_claims={
-                "token_use": "mcp-proxy",
                 "upstream_url": "",
                 "server": "airegistry-tools",
             },
@@ -278,12 +299,12 @@ class TestVerify:
 
 class TestAudienceParameterization:
     def test_token_minted_for_one_audience_fails_another(self) -> None:
-        token = _mint_internal_token(audience="mcp-registry-ui", subject="alice", scopes=["x"])
-        # Decoding against a different audience must fail.
+        token = mint(REGISTRY_UI, subject="alice", scopes=["x"])
+        # Decoding against a different hop's descriptor must fail.
         with pytest.raises(pyjwt.InvalidTokenError):
-            _decode_internal_token(token, audience="mcp-proxy")
-        # But succeeds against the minted audience.
-        claims = _decode_internal_token(token, audience="mcp-registry-ui")
+            decode(token, MCP_PROXY)
+        # But succeeds against the minted hop.
+        claims = decode(token, REGISTRY_UI)
         assert claims["sub"] == "alice"
 
 
@@ -303,7 +324,7 @@ class TestMintRegistryUi:
             auth_method="keycloak",
             client_id="ui-client",
         )
-        claims = _decode_internal_token(token, audience=MCP_REGISTRY_UI_AUDIENCE)
+        claims = decode(token, REGISTRY_UI)
         assert claims["sub"] == "alice"
         assert claims["session_id"] == "sess-abc123"
         assert claims["groups"] == []
@@ -324,7 +345,7 @@ class TestMintRegistryUi:
             auth_method="network-trusted",
             client_id="key-1",
         )
-        claims = _decode_internal_token(token, audience=MCP_REGISTRY_UI_AUDIENCE)
+        claims = decode(token, REGISTRY_UI)
         assert claims["sub"] == "svc-key-1"
         assert claims["session_id"] == ""
         assert claims["groups"] == ["registry-admins", "team-a"]
@@ -344,4 +365,4 @@ class TestMintRegistryUi:
         # Cross-audience separation: a registry-UI token must not verify as mcp-proxy.
         token = mint_registry_ui_token("alice", "sess", [], "keycloak", "")
         with pytest.raises(pyjwt.InvalidTokenError):
-            _decode_internal_token(token, audience=MCP_PROXY_AUDIENCE)
+            decode(token, MCP_PROXY)

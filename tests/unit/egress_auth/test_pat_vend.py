@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import registry.api.egress_auth_routes as routes
-from registry.secrets import keys
+from common.secrets import keys
 
 
 class _StubRepo:
@@ -208,9 +208,9 @@ class TestPatVend:
 
 from datetime import UTC, datetime, timedelta  # noqa: E402
 
-from registry.egress_auth.schemas import StoredToken  # noqa: E402
+from common.egress_auth.schemas import StoredToken  # noqa: E402
+from common.secrets.interfaces import SecretStoreBase  # noqa: E402
 from registry.egress_auth.service import EgressAuthService  # noqa: E402
-from registry.secrets.interfaces import SecretStoreBase  # noqa: E402
 
 
 class _InMemoryStore(SecretStoreBase):

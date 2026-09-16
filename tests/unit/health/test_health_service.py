@@ -1956,7 +1956,7 @@ async def test_endpoint_check_blocks_unsafe_url_without_sending_credentials(
     The credential header builder must not be invoked, and no HTTP request may
     be issued, when the target fails SSRF validation.
     """
-    from registry.utils import url_guard
+    from common import url_guard
 
     url_guard._proxy_allowlist.cache_clear()
 
@@ -2009,7 +2009,7 @@ async def test_builtin_health_override_mismatch_never_builds_headers_or_fetches(
     health_service, field, actual
 ):
     """A built-in profile is bound to the exact actual outbound identity."""
-    from registry.utils import url_guard
+    from common import url_guard
 
     url_guard._proxy_allowlist.cache_clear()
     url_guard._builtin_airegistry_tools_allowlist.cache_clear()
@@ -2026,7 +2026,7 @@ async def test_builtin_health_override_mismatch_never_builds_headers_or_fetches(
 
     with (
         patch(
-            "registry.utils.url_guard.socket.getaddrinfo",
+            "common.url_guard.socket.getaddrinfo",
             return_value=[(None, None, None, None, ("10.0.0.9", 8003))],
         ),
         patch.object(health_service, "_build_headers_for_server") as build_headers,
@@ -2515,7 +2515,7 @@ class TestTransportAwareModernProbe:
     @pytest.mark.asyncio
     async def test_ssrf_block_happens_before_discover_probe(self, health_service, mock_server_info):
         """A blocked URL never reaches the new probe, so no credential is sent."""
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         discover = AsyncMock(return_value=True)
         with (
@@ -2677,7 +2677,7 @@ class TestUnresolvedHostLabel:
         ],
     )
     async def test_status_names_the_cause(self, health_service, mock_server_info, reason, expected):
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         with patch(
             "registry.health.service.validate_url",
@@ -2698,9 +2698,9 @@ class TestUnresolvedHostLabel:
 
     def test_url_guard_reason_still_matches_the_prefix(self):
         """Pins the url_guard wording the label depends on, with a real lookup."""
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
+        from common.url_guard import PROXY_PROFILE, validate_url
         from registry.health.service import DNS_FAILURE_REASON_PREFIX
-        from registry.utils.url_guard import PROXY_PROFILE, validate_url
 
         with pytest.raises(UrlValidationError) as info:
             validate_url("https://no-such-host.invalid/mcp", profile=PROXY_PROFILE)

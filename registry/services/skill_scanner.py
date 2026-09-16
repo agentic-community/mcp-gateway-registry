@@ -15,7 +15,8 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ..core.config import settings
+from common.config import settings
+
 from ..repositories.factory import get_skill_security_scan_repository
 from ..schemas.skill_security import SkillSecurityScanConfig, SkillSecurityScanResult
 from .scanner_llm_analyzer import (
@@ -257,7 +258,7 @@ class SkillScannerService:
                 metadata target, bad scheme, or DNS rebinding at fetch time).
             httpx.HTTPError: If download fails.
         """
-        from ..utils.url_guard import guarded_client, validate_url
+        from common.url_guard import guarded_client, validate_url
 
         # Fail-closed pre-check for a clear early rejection; the guarded client
         # additionally pins the resolved public IP so the fetch cannot rebind to

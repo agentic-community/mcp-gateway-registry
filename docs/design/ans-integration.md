@@ -49,7 +49,7 @@ Integration Architecture:
 
 ## Configuration
 
-All ANS configuration is managed via environment variables that map to Pydantic Settings fields in `registry/core/config.py`.
+All ANS configuration is managed via environment variables that map to Pydantic Settings fields in `common/config.py`.
 
 ### Required Configuration
 

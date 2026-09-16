@@ -13,13 +13,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from registry.auth.dependencies import _user_is_admin
-from registry.repositories.documentdb.scope_repository import (
+from common.scopes.documentdb import (
     _PRIVILEGED_SCOPE_NAMES,
     DocumentDBScopeRepository,
     _grants_admin,
     _is_privileged_write,
 )
+from registry.auth.dependencies import _user_is_admin
 
 
 class TestGrantsAdmin:
@@ -194,11 +194,11 @@ def test_repo_privileged_names_match_service_layer():
 
     These were previously duplicated across layers and kept aligned only by
     comments; they are now both re-exports of the single source of truth in
-    registry.auth.privileged_constants. Asserting identity (``is``) pins that
+    common.auth.privileged_constants. Asserting identity (``is``) pins that
     structural guarantee: if anyone re-introduces a local copy at either layer,
     the ``is`` check fails even when the values happen to be equal.
     """
-    from registry.auth.privileged_constants import PRIVILEGED_SCOPE_NAMES as leaf
+    from common.auth.privileged_constants import PRIVILEGED_SCOPE_NAMES as leaf
     from registry.services.scope_service import PRIVILEGED_SCOPE_NAMES
 
     assert _PRIVILEGED_SCOPE_NAMES is leaf

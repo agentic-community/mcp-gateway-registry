@@ -25,6 +25,26 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+# Import audit logging
+from common.audit.service import AuditLogger, enforce_durable_audit_sink
+
+# Import core configuration
+from common.config import (
+    InternalDeploymentType,
+    RegistryMode,
+    _print_config_warning_banner,
+    _validate_mode_combination,
+    apply_openapi_mcp_mode_gate,
+    log_tab_visibility_warnings,
+    print_a2a_reverse_proxy_mode_banner,
+    print_embeddings_extra_headers_inert_banner,
+    print_keycloak_registration_upgrade_banner,
+    settings,
+)
+
+# Server start time tracking moved to registry/api/system_routes.py
+# Setup logging using shared module (RotatingFileHandler + optional MongoDB)
+from common.logging_setup import setup_logging as _setup_logging
 from registry.api.agent_routes import router as agent_router
 from registry.api.ans_routes import router as ans_router
 from registry.api.auth0_m2m_routes import router as auth0_m2m_router
@@ -58,11 +78,8 @@ from registry.api.tool_access_routes import router as tool_access_router
 from registry.api.virtual_server_routes import router as virtual_server_router
 from registry.api.wellknown_routes import cimd_router
 from registry.api.wellknown_routes import router as wellknown_router
-
-# Import audit logging
-from registry.audit import AuditLogger, add_audit_middleware
+from registry.audit import add_audit_middleware
 from registry.audit.routes import router as audit_router
-from registry.audit.service import enforce_durable_audit_sink
 
 # Import auth dependencies
 from registry.auth.asset_permissions import can_view_all
@@ -73,22 +90,7 @@ from registry.auth.dependencies import (
 # Import domain routers
 from registry.auth.routes import router as auth_router
 from registry.auth.session_cookie import SessionCookieIsolationMiddleware
-
-# Import core configuration
 from registry.core.aws_credential_posture import log_aws_credential_posture
-from registry.core.config import (
-    InternalDeploymentType,
-    RegistryMode,
-    _print_config_warning_banner,
-    _validate_mode_combination,
-    apply_openapi_mcp_mode_gate,
-    log_tab_visibility_warnings,
-    print_a2a_reverse_proxy_mode_banner,
-    print_embeddings_extra_headers_inert_banner,
-    print_keycloak_registration_upgrade_banner,
-    settings,
-)
-from registry.core.metrics import DEPLOYMENT_MODE_INFO
 from registry.core.nginx_service import PROXY_ROUTE_PREFIXES, nginx_service
 from registry.core.telemetry import (
     initialize_telemetry,
@@ -127,10 +129,6 @@ from registry.utils.index_html import (
     read_branded_icons,
     render_index_html,
 )
-
-# Server start time tracking moved to registry/api/system_routes.py
-# Setup logging using shared module (RotatingFileHandler + optional MongoDB)
-from registry.utils.logging_setup import setup_logging as _setup_logging
 
 # Import version
 from registry.version import __version__
@@ -215,19 +213,6 @@ def _log_startup_configuration() -> None:
     from registry.core.recommended_config import log_recommended_config_warnings
 
     log_recommended_config_warnings(settings)
-
-
-def _initialize_deployment_metrics() -> None:
-    """Initialize deployment mode Prometheus metrics.
-
-    The DEPLOYMENT_MODE_INFO call is preserved for backward compatibility
-    with the legacy Prometheus Gauge API, but is now a no-op shim. The OTel
-    ObservableGauge in registry.observability.meters reads the current
-    deployment mode on every export cycle.
-    """
-    DEPLOYMENT_MODE_INFO.labels(
-        deployment_mode=settings.deployment_mode.value, registry_mode=settings.registry_mode.value
-    ).set(1)
 
 
 def _endpoint_is_localhost(url: str) -> bool:
@@ -554,18 +539,11 @@ async def lifespan(app: FastAPI):
     # Log warnings for ineffective SHOW_*_TAB overrides
     log_tab_visibility_warnings(settings)
 
-    # Resolve forward-proxy egress configuration now (issue #1832), so a bad
-    # EGRESS_FORWARD_PROXY_CA_BUNDLE path fails the process here rather than
-    # surfacing as a certificate error on the first proxied request, hours later.
-    # Also emits the one INFO line that makes "is the proxy flag actually on in
-    # this pod" answerable from the logs alone.
-    from registry.utils.url_guard import validate_forward_proxy_config
+    # Resolve forward-proxy egress configuration now, so a bad CA bundle path
+    # fails startup instead of the first guarded request.
+    from common.url_guard import validate_forward_proxy_config
 
     validate_forward_proxy_config()
-
-    # Initialize Prometheus metrics
-    _initialize_deployment_metrics()
-
     # Log OTel SDK + metrics emission state (issue #1122)
     _log_otel_state()
 
@@ -615,7 +593,7 @@ async def lifespan(app: FastAPI):
         # operators so they can migrate to tools: ["all"] if wildcard was
         # intended before restricted users notice the change.
         try:
-            from registry.auth.access_resolver import audit_legacy_scopes_on_startup
+            from common.scopes.access import audit_legacy_scopes_on_startup
 
             await audit_legacy_scopes_on_startup()
         except Exception as audit_exc:
@@ -627,7 +605,7 @@ async def lifespan(app: FastAPI):
         # Seed the reserved quarantine groups (idempotent; visible in API/UI even
         # when empty and regardless of RATE_LIMITING_ENABLED). Non-fatal on error.
         try:
-            from registry.rate_limiting.definitions_repository import DefinitionsRepository
+            from common.rate_limiting.definitions_repository import DefinitionsRepository
 
             await DefinitionsRepository().seed_reserved_groups()
         except Exception as seed_exc:
@@ -897,7 +875,7 @@ async def lifespan(app: FastAPI):
         # M2M registration API (issue #851). Only when feature is enabled.
         if settings.m2m_direct_registration_enabled:
             try:
-                from registry.repositories.documentdb.client import get_documentdb_client
+                from common.storage.client import get_documentdb_client
                 from registry.services.m2m_management_service import (
                     M2MManagementService,
                 )
@@ -1047,7 +1025,7 @@ async def lifespan(app: FastAPI):
 
         # Close pooled egress HTTP clients AFTER the health loop is drained, so no
         # health/telemetry/peer/update egress call runs on an already-closed client.
-        from registry.utils.url_guard import aclose_shared_clients
+        from common.url_guard import aclose_shared_clients
 
         await aclose_shared_clients()
         logger.info("Shutdown completed successfully!")
@@ -1146,7 +1124,7 @@ except Exception as exc:
 # Starlette's LIFO middleware order (i.e. after CORS adds its own headers),
 # preserving the WWW-Authenticate header for the client.
 try:
-    from registry.auth.oauth_metadata import (
+    from common.auth.oauth_metadata import (
         build_canonical_resource_url,
         build_resource_metadata_url,
         enforce_https,
@@ -1373,7 +1351,7 @@ app.add_exception_handler(RequestValidationError, ard_validation_exception_handl
 from fastapi.responses import JSONResponse  # noqa: E402
 from starlette.requests import Request as _StarletteRequest  # noqa: E402
 
-from registry.exceptions import UrlValidationError  # noqa: E402
+from common.exceptions import UrlValidationError  # noqa: E402
 
 
 async def _url_validation_exception_handler(

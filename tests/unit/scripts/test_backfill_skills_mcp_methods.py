@@ -71,7 +71,7 @@ class TestRun:
         repo.replace_server_access = AsyncMock(return_value=replace_result)
         reload = AsyncMock(return_value=True)
         with (
-            patch("registry.repositories.factory.get_scope_repository", return_value=repo),
+            patch("common.scopes.factory.get_scope_repository", return_value=repo),
             patch("registry.services.scope_service.trigger_auth_server_reload", reload),
         ):
             summary = await module._run_backfill(dry_run=dry_run)

@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - 'registry/**'
-      - 'auth_server/**'
+      - 'common/**'
       - 'api/**'
       - 'frontend/**'
       - 'scripts/**'

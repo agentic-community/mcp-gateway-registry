@@ -494,9 +494,10 @@ for the end-to-end browser login flow that uses this collection.
 
 **Code references:**
 
-- Writer: [auth_server/session_store.py](../auth_server/session_store.py) (create / resolve / delete + index management).
-- Reader: [registry/auth/session_store.py](../registry/auth/session_store.py) (resolve / delete only).
-- Crypto: [registry/auth/session_crypto.py](../registry/auth/session_crypto.py) (HKDF-derived AES-GCM cipher, shared by writer and reader).
+- Store: [common/session/store.py](../common/session/store.py) — one implementation shared by both
+  processes. The auth server is the writer (`create_session`, and the only path that ensures the
+  indexes exist); the registry is a reader/deleter (`resolve_session`, `delete_session`).
+- Crypto: [common/auth/session_crypto.py](../common/auth/session_crypto.py) (HKDF-derived AES-GCM cipher, shared by writer and reader).
 
 ---
 

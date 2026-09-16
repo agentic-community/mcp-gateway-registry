@@ -15,11 +15,11 @@ from unittest.mock import (
 import pytest
 from fastapi import HTTPException
 
+from common import url_guard
+from common.url_guard import UrlValidationError
 from registry.api import server_routes
 from registry.services import openapi_ownership
 from registry.services.server_service import ServerService
-from registry.utils import url_guard
-from registry.utils.url_guard import UrlValidationError
 
 CONTAINER: str = "http://openapi-mcp:9876"
 HUB_URL: str = f"{CONTAINER}/s/weather-apis/mcp"
@@ -172,7 +172,7 @@ class TestHiddenWhileFeatureOff:
 
     @pytest.fixture
     def flag(self):
-        from registry.core.config import settings
+        from common.config import settings
 
         def _set(value: bool):
             return patch.object(settings, "openapi_mcp_enabled", value)

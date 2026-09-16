@@ -22,8 +22,8 @@ import httpx
 import pytest
 from pydantic import BaseModel
 
-from registry.exceptions import UrlValidationError
-from registry.utils import url_guard
+from common import url_guard
+from common.exceptions import UrlValidationError
 
 # A public address and an internal one, used as resolver answers throughout.
 PUBLIC_IP = "93.184.216.34"
@@ -139,7 +139,7 @@ class _BoolProbe(BaseModel):
 
 class TestSettingsParity:
     def test_settings_default_matches_guard_default(self):
-        from registry.core.config import Settings
+        from common.config import Settings
 
         assert Settings.model_fields["egress_forward_proxy_enabled"].default is False
         assert Settings.model_fields["egress_forward_proxy_ca_bundle"].default == ""

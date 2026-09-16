@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - 'auth_server/**'
-      - 'registry/**'
+      - 'common/**'
       - 'docker/Dockerfile.auth'
       - 'docker/auth-entrypoint.sh'
       - '.github/workflows/build-auth-server.yml'

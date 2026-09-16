@@ -14,7 +14,9 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from ..core.config import settings
+from common.config import settings
+from common.url_guard import openapi_mcp_target_url
+
 from ..core.nginx_service import PROXY_ROUTE_PREFIXES
 from ..repositories.factory import (
     get_openapi_server_repository,
@@ -32,7 +34,6 @@ from ..schemas.openapi_server_models import (
     StoredTargetAuth,
 )
 from ..utils.credential_encryption import encrypt_credential
-from ..utils.url_guard import openapi_mcp_target_url
 from . import (
     openapi_mcp_client,
     openapi_spec_checks,

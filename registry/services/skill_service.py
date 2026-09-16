@@ -20,10 +20,8 @@ from urllib.parse import urlparse, urlsplit
 
 import httpx
 
-from ..common.log_redaction import redact_url
-from ..core.config import settings
-from ..core.metrics import ASSET_ID_CONFLICT_TOTAL
-from ..exceptions import (
+from common.config import settings
+from common.exceptions import (
     AssetIdConflictError,
     SkillContentDriftError,
     SkillRefreshInProgressError,
@@ -31,6 +29,15 @@ from ..exceptions import (
     SkillValidationError,
     UrlValidationError,
 )
+from common.log_redaction import redact_url
+from common.url_guard import (
+    guarded_async_client,
+)
+from common.url_guard import (
+    validate_url as _validate_url_guard,
+)
+
+from ..observability.meters import registry_asset_id_conflict_total
 from ..repositories.factory import (
     get_search_repository,
     get_skill_repository,
@@ -58,12 +65,6 @@ from ..schemas.skill_models import (
     VisibilityEnum,
 )
 from ..utils.path_utils import normalize_skill_path
-from ..utils.url_guard import (
-    guarded_async_client,
-)
-from ..utils.url_guard import (
-    validate_url as _validate_url_guard,
-)
 from ..utils.url_utils import (
     GIT_COMMIT_SHA_PATTERN,
     extract_repository_url,
@@ -215,7 +216,7 @@ def _is_safe_url(
     """Check if a URL is safe to fetch (SSRF protection).
 
     Thin boolean wrapper over the shared hardened guard
-    (:func:`registry.utils.url_guard.validate_url`) so this pre-check gains
+    (:func:`common.url_guard.validate_url`) so this pre-check gains
     IPv4-mapped-IPv6 unwrapping, multicast/unspecified blocking, and consistent
     fail-closed semantics. Only hosts explicitly configured in the operator
     bypass allowlist (``settings.github_extra_hosts``, e.g. GHES on a private
@@ -1632,7 +1633,7 @@ async def _fetch_authenticated_content(
         SkillContentFetchError: Upstream returned an HTTP error or was unreachable.
         SkillContentTooLargeError: Response body exceeds max_size.
     """
-    from ..exceptions import (
+    from common.exceptions import (
         SkillContentFetchError,
         SkillContentSSRFError,
         SkillContentTooLargeError,
@@ -2016,7 +2017,7 @@ class SkillService:
         # collide with an existing skill. Raise -> route maps to 409.
         if skill.id and await repo.find_by_id(skill.id):
             logger.warning(f"Skill registration rejected: id '{skill.id}' already exists")
-            ASSET_ID_CONFLICT_TOTAL.labels(asset_type="skill").inc()
+            registry_asset_id_conflict_total.labels(asset_type="skill").inc()
             raise AssetIdConflictError(asset_type="skill", asset_id=skill.id)
 
         created_skill = await repo.create(skill)

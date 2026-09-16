@@ -1,4 +1,4 @@
-"""Unit tests for registry/auth/internal.py header-parsing helper.
+"""Unit tests for common/auth/internal.py header-parsing helper.
 
 The public ``validate_internal_auth`` FastAPI dependency is exercised
 end-to-end by ``tests/auth_server/unit/test_server.py::TestInternalRouterGate``
@@ -18,7 +18,7 @@ import jwt as pyjwt
 import pytest
 from fastapi import HTTPException
 
-from registry.auth.internal import (
+from common.auth.internal import (
     _derive_internal_signing_key,
     _validate_authorization_header,
     _validate_bearer_token,

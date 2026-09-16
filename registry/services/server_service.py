@@ -3,9 +3,16 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from common.exceptions import AssetIdConflictError
+from common.url_guard import (
+    proxy_profile_for_entity_target,
+    validate_proxy_pass_url,
+    validate_server_path,
+    validate_url,
+)
+
 from ..core.mcp_apps import count_mcp_app_tools
-from ..core.metrics import ASSET_ID_CONFLICT_TOTAL
-from ..exceptions import AssetIdConflictError
+from ..observability.meters import registry_asset_id_conflict_total
 from ..repositories.factory import get_server_repository
 from ..repositories.interfaces import ServerRepositoryBase
 from ..schemas.security import ToolOverride
@@ -14,12 +21,6 @@ from ..utils.credential_encryption import (
     strip_credentials_from_dict,
 )
 from ..utils.path_utils import make_version_id
-from ..utils.url_guard import (
-    proxy_profile_for_entity_target,
-    validate_proxy_pass_url,
-    validate_server_path,
-    validate_url,
-)
 from .openapi_ownership import (
     check_openapi_ownership,
     openapi_mcp_feature_on,
@@ -265,7 +266,7 @@ class ServerService:
         asset_id = server_info.get("id")
         if asset_id and await self._repo.find_by_id(asset_id):
             logger.warning(f"Server registration rejected: id '{asset_id}' already exists")
-            ASSET_ID_CONFLICT_TOTAL.labels(asset_type="server").inc()
+            registry_asset_id_conflict_total.labels(asset_type="server").inc()
             return {
                 "success": False,
                 "message": f"Server with id '{asset_id}' already exists",
@@ -295,7 +296,7 @@ class ServerService:
         except AssetIdConflictError as e:
             # Lost the insert race after the pre-check (#1276).
             logger.warning(f"Server registration id conflict (race): {e}")
-            ASSET_ID_CONFLICT_TOTAL.labels(asset_type="server").inc()
+            registry_asset_id_conflict_total.labels(asset_type="server").inc()
             return {
                 "success": False,
                 "message": f"Server with id '{e.asset_id}' already exists",

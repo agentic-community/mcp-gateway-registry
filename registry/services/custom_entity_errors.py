@@ -7,7 +7,7 @@ errors so a client can fix all attribute issues in a single round-trip
 (matching the Pydantic/FastAPI multi-error convention).
 """
 
-from ..exceptions import RegistryError
+from common.exceptions import RegistryError
 
 
 class CustomEntityError(RegistryError):

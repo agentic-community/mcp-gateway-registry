@@ -318,8 +318,8 @@ class PeerRegistryClient(BaseFederationClient):
         # FEDERATION profile (no allowlist bypass) as the pinned transport that
         # backs self.client. Fail closed. The authoritative, rebinding-safe block
         # still happens inside the guarded transport at connect time.
-        from ...exceptions import UrlValidationError
-        from ...utils.url_guard import FEDERATION_PROFILE, validate_url
+        from common.exceptions import UrlValidationError
+        from common.url_guard import FEDERATION_PROFILE, validate_url
 
         try:
             validate_url(health_url, profile=FEDERATION_PROFILE)

@@ -662,7 +662,7 @@ A manual decision is recorded with `source="admin"` and survives later security 
 > `/_internal/sessions/` nginx subrequest.
 
 **Authentication:** Internal service token — a short-lived, single-use Bearer JWT
-signed with the shared `SECRET_KEY` (`registry.auth.internal`), re-verified by the
+signed with the shared `SECRET_KEY` (`common.auth.internal`), re-verified by the
 `validate_internal_auth` route gate. Not a user/admin login token.
 
 #### 11. Internal Register Service

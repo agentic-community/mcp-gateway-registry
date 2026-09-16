@@ -41,9 +41,9 @@ def _patch_settings(allow_private=False):
     # allowlist through its OWN imported `settings` reference and caches it
     # (@lru_cache). Patch url_guard.settings directly and clear the cache so the
     # flag flip is honored; also patch the config.settings the helper reads.
-    from registry.utils import url_guard
+    from common import url_guard
 
-    with patch("registry.core.config.settings") as s:
+    with patch("common.config.settings") as s:
         s.gateway_proxy_allow_private_targets = allow_private
         s.ssrf_allowed_hosts = ""
         s.ssrf_allowed_cidrs = ""

@@ -272,7 +272,9 @@ sequenceDiagram
 
 #### 2. Client Credentials Flow Configuration
 
-The M2M flow is implemented in [`auth_server/cognito_utils.py`](../auth_server/cognito_utils.py):
+The M2M flow is implemented by the Cognito provider
+([`common/providers/cognito.py`](../common/providers/cognito.py),
+`CognitoProvider.get_m2m_token`):
 
 1. **Token Request**: Agent requests token using client credentials
 2. **JWT Token**: Cognito issues JWT token with embedded scopes
@@ -376,21 +378,19 @@ python cli_user_auth.py
 #### 2. Test M2M Authentication Flow
 
 ```bash
-# Test M2M token generation
-cd auth_server/
+# Test M2M token generation through the Cognito provider
 python -c "
-from cognito_utils import generate_token
 import os
 from dotenv import load_dotenv
 
-load_dotenv('../agents/.env.agent')
-token = generate_token(
+from common.providers.factory import get_auth_provider
+
+load_dotenv('agents/.env.agent')
+result = get_auth_provider().get_m2m_token(
     os.environ['COGNITO_CLIENT_ID'],
     os.environ['COGNITO_CLIENT_SECRET'],
-    os.environ['COGNITO_USER_POOL_ID'],
-    os.environ['AWS_REGION']
 )
-print('Token generated successfully:', token[:50] + '...')
+print('Token generated successfully:', result['access_token'][:50] + '...')
 "
 ```
 

@@ -345,7 +345,7 @@ def _post(
     client = AsyncMock()
     client.stream = MagicMock(return_value=stream_cm)
     with (
-        patch("registry.utils.url_guard.shared_guarded_async_client", return_value=client),
+        patch("common.url_guard.shared_guarded_async_client", return_value=client),
         patch.object(
             server.settings, "propagate_trace_context_to_backends", propagate, create=True
         ),
@@ -1168,10 +1168,10 @@ class TestUpstreamDurationMetric:
         assert [label for _, label in self._recorded(stream_error=error)] == [outcome]
 
     def test_blocked_target(self, spans: InMemorySpanExporter) -> None:
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         with patch(
-            "registry.utils.url_guard.proxy_profile_for_mcp_hop",
+            "common.url_guard.proxy_profile_for_mcp_hop",
             side_effect=UrlValidationError(UPSTREAM_URL, "blocked for the test"),
         ):
             recorded = self._recorded(upstream=_upstream(b"{}"))

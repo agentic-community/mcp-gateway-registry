@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from registry.audit.models import TokenMintAuditRecord
+from common.audit.models import TokenMintAuditRecord
 
 
 def _minimal(**overrides):

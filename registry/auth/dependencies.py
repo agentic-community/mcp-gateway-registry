@@ -4,18 +4,20 @@ from typing import Annotated, Any
 from fastapi import Depends, Header, HTTPException, Request, status
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
-from ..common.log_redaction import redact_headers, redact_mapping
-from ..core.config import settings
-from ..egress_auth.session_vault_user import session_vault_user_id
-from .access_resolver import (
+from common.auth.privileged_constants import ADMIN_ACTION_PREFIXES, is_admin_conferring_action
+from common.config import settings
+from common.egress_auth.session_vault_user import session_vault_user_id
+from common.log_redaction import redact_headers, redact_mapping
+from common.scopes.access import (
     get_user_accessible_tools,  # noqa: F401 - re-exported for external callers
     resolve_scope_access,
 )
+from common.session.store import resolve_session as _store_resolve_session
+
 from .asset_permissions import (
     accessible_resources_for,
     grant_list_allows,
 )
-from .privileged_constants import ADMIN_ACTION_PREFIXES, is_admin_conferring_action
 from .proxied_token import (
     _api_auth_request_enabled,
     verify_registry_ui_token,
@@ -24,7 +26,6 @@ from .session_cookie import (
     SessionCookie,
     request_session_cookie,
 )
-from .session_store import resolve_session as _store_resolve_session
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +131,7 @@ async def reload_scopes_from_repository():
     global SCOPES_CONFIG
 
     try:
-        from ..common.scopes_loader import reload_scopes_config
+        from common.scopes.loader import reload_scopes_config
 
         config = await reload_scopes_config()
 
@@ -160,7 +161,7 @@ async def map_cognito_groups_to_scopes(groups: list[str]) -> list[str]:
     Returns:
         List of MCP scopes
     """
-    from ..repositories.factory import get_scope_repository
+    from common.scopes.factory import get_scope_repository
 
     scope_repo = get_scope_repository()
 
@@ -245,7 +246,7 @@ async def get_ui_permissions_for_user(user_scopes: list[str]) -> dict[str, list[
         Dict mapping UI actions to lists of services they can perform the action on
         Example: {'list_service': ['mcpgw', 'auth_server'], 'toggle_service': ['mcpgw']}
     """
-    from ..repositories.factory import get_scope_repository
+    from common.scopes.factory import get_scope_repository
 
     scope_repo = get_scope_repository()
 
@@ -408,7 +409,7 @@ async def get_servers_for_scope(scope: str) -> list[str]:
     Returns:
         List of server names the scope grants access to
     """
-    from ..repositories.factory import get_scope_repository
+    from common.scopes.factory import get_scope_repository
 
     scope_repo = get_scope_repository()
     scope_config = await scope_repo.get_server_scopes(scope)
@@ -447,7 +448,7 @@ async def user_has_wildcard_access(user_scopes: list[str]) -> bool:
 
 
 # Prefixes for mutating (management) UI-Scopes actions; single source of truth
-# in registry/auth/privileged_constants.py so the scope-service / scope-repo
+# in common/auth/privileged_constants.py so the scope-service / scope-repo
 # privileged-write guard cannot drift out of sync with this admin-derivation
 # rule. Module-level alias kept for backwards compatibility with existing
 # references and tests.
@@ -498,7 +499,7 @@ async def get_user_accessible_servers(user_scopes: list[str]) -> list[str]:
     Thin wrapper around `resolve_scope_access` to preserve the historical
     signature used by `user_can_access_server`, tests, and CLI tooling.
     The heavy lifting (scope repo walk, wildcard handling, fail-closed
-    semantics) lives in `registry.auth.access_resolver`.
+    semantics) lives in `common.scopes.access`.
 
     Args:
         user_scopes: List of user's scopes

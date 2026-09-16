@@ -1,4 +1,4 @@
-"""Unit tests for registry/auth/access_resolver.py.
+"""Unit tests for common/scopes/access.py.
 
 Covers:
 - resolve_scope_access wildcard, restricted, multi-scope-union, and
@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from registry.auth.access_resolver import (
+from common.scopes.access import (
     UserAccess,
     audit_legacy_scopes_on_startup,
     get_user_accessible_servers,
@@ -57,7 +57,7 @@ def mock_repo():
 def patched_factory(mock_repo):
     """Patch the factory import path used inside access_resolver."""
     with patch(
-        "registry.repositories.factory.get_scope_repository",
+        "common.scopes.factory.get_scope_repository",
         return_value=mock_repo,
     ):
         yield mock_repo
@@ -358,7 +358,7 @@ async def test_audit_legacy_scopes_no_warnings_on_clean_deployment(patched_facto
     patched_factory.get_server_scopes.side_effect = _get
 
     # Act
-    with caplog.at_level(logging.INFO, logger="registry.auth.access_resolver"):
+    with caplog.at_level(logging.INFO, logger="common.scopes.access"):
         count = await audit_legacy_scopes_on_startup()
 
     # Assert
@@ -376,7 +376,7 @@ async def test_audit_legacy_scopes_warns_on_missing_tools_key(patched_factory, c
     ]
 
     # Act
-    with caplog.at_level(logging.WARNING, logger="registry.auth.access_resolver"):
+    with caplog.at_level(logging.WARNING, logger="common.scopes.access"):
         count = await audit_legacy_scopes_on_startup()
 
     # Assert
@@ -399,7 +399,7 @@ async def test_audit_legacy_scopes_warns_on_empty_tools_with_call_method(patched
     ]
 
     # Act
-    with caplog.at_level(logging.WARNING, logger="registry.auth.access_resolver"):
+    with caplog.at_level(logging.WARNING, logger="common.scopes.access"):
         count = await audit_legacy_scopes_on_startup()
 
     # Assert
@@ -415,7 +415,7 @@ async def test_audit_legacy_scopes_handles_repo_error(patched_factory, caplog):
     patched_factory.list_scope_names.side_effect = RuntimeError("boom")
 
     # Act
-    with caplog.at_level(logging.ERROR, logger="registry.auth.access_resolver"):
+    with caplog.at_level(logging.ERROR, logger="common.scopes.access"):
         count = await audit_legacy_scopes_on_startup()
 
     # Assert
@@ -461,7 +461,7 @@ async def test_resolve_scope_access_tools_wildcard_as_bare_string(monkeypatch):
         {"server": "currenttime", "methods": ["all"], "tools": "*"},
     ]
     _wire_bulk_from_single(mock_repo)
-    monkeypatch.setattr("registry.repositories.factory.get_scope_repository", lambda: mock_repo)
+    monkeypatch.setattr("common.scopes.factory.get_scope_repository", lambda: mock_repo)
 
     # Act
     access = await resolve_scope_access(["public-mcp-users"])
@@ -480,7 +480,7 @@ async def test_resolve_scope_access_tools_all_as_bare_string(monkeypatch):
         {"server": "currenttime", "methods": ["all"], "tools": "all"},
     ]
     _wire_bulk_from_single(mock_repo)
-    monkeypatch.setattr("registry.repositories.factory.get_scope_repository", lambda: mock_repo)
+    monkeypatch.setattr("common.scopes.factory.get_scope_repository", lambda: mock_repo)
 
     # Act
     access = await resolve_scope_access(["s"])
@@ -498,7 +498,7 @@ async def test_resolve_scope_access_tools_single_tool_as_bare_string(monkeypatch
         {"server": "currenttime", "methods": ["tools/call"], "tools": "current_time_by_timezone"},
     ]
     _wire_bulk_from_single(mock_repo)
-    monkeypatch.setattr("registry.repositories.factory.get_scope_repository", lambda: mock_repo)
+    monkeypatch.setattr("common.scopes.factory.get_scope_repository", lambda: mock_repo)
 
     # Act
     access = await resolve_scope_access(["s"])

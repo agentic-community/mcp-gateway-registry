@@ -86,7 +86,7 @@ Client --> nginx --> (auth_request) auth-server /validate --> back to nginx
 | nginx mechanism | `auth_request_set` captures the minted token and forwards it | same |
 
 A third audience, `mcp-registry`, is used for service-to-service tokens in
-`registry/auth/internal.py`. The three audiences are deliberately distinct so a token minted for one
+`common/auth/internal.py`. The three audiences are deliberately distinct so a token minted for one
 internal context cannot be replayed in another (PyJWT `verify_aud` rejects mismatches).
 
 ### Worked examples: which hop fires for which end-user action
@@ -236,8 +236,8 @@ replicas (a request can be authorized on any replica, not just the one that crea
 
 | Store | Collection | Backing | Caching | Read by |
 |-------|------------|---------|---------|---------|
-| Session store | `oauth_sessions` (also `backend_sessions`) | DocumentDB / MongoDB | None - every resolve is a live DB lookup, which is why session-backed callers get **live** groups and a session miss is a hard 401 | `auth_server/session_store.py`, `registry/auth/session_store.py` |
-| Group -> scope map | `mcp_scopes` | DocumentDB / MongoDB | In-memory `_scopes_cache` loaded from the DB, refreshable via `reload_scopes_from_repository()` | `registry/repositories/documentdb/scope_repository.py` via `map_cognito_groups_to_scopes()` |
+| Session store | `oauth_sessions` (also `backend_sessions`) | DocumentDB / MongoDB | None - every resolve is a live DB lookup, which is why session-backed callers get **live** groups and a session miss is a hard 401 | `common/session/store.py` (written by the auth server, read by the registry) |
+| Group -> scope map | `mcp_scopes` | DocumentDB / MongoDB | In-memory `_scopes_cache` loaded from the DB, refreshable via `reload_scopes_from_repository()` | `common/scopes/documentdb.py` via `map_cognito_groups_to_scopes()` |
 
 The scope map is the source of truth for `groups -> scopes -> permissions`; it lives in the
 `mcp_scopes` collection (not a `scopes.yml` file), with the in-memory cache only as a per-process

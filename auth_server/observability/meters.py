@@ -1,8 +1,10 @@
 """OpenTelemetry meter and instrument declarations for the auth server.
 
-Mirrors the pattern in ``registry/observability/meters.py``: declare a single
-global meter and the instruments it owns at module scope, import where
-needed, increment via ``counter.add(value, attributes)``.
+Declares this process's single global meter (bootstrapped via
+``common.observability.otel.get_meter``) and the instruments it owns at module
+scope; import them where needed and increment via
+``counter.add(value, attributes)``. Instruments shared with the registry
+process live in ``common/observability/meters.py``.
 
 All Path-2 events that auth_server previously POSTed to metrics-service
 (``auth_request``, ``tool_execution``, ``protocol_latency``) are migrated
@@ -14,72 +16,15 @@ attribute set; see issue #1122 for the rationale.
 from __future__ import annotations
 
 import logging
-import os
 
 from opentelemetry import metrics
+
+from common.observability.otel import get_meter
 
 logger = logging.getLogger(__name__)
 
 
-def _init_meter_provider_if_needed() -> None:
-    """Bootstrap the OTel SDK when ``opentelemetry-instrument`` did not.
-
-    See registry/observability/meters.py for the full rationale. Mirrors
-    the same logic for the auth-server process.
-    """
-    prom_host = os.getenv("OTEL_EXPORTER_PROMETHEUS_HOST", "").strip()
-    if not prom_host:
-        return
-
-    current = metrics.get_meter_provider()
-    current_name = type(current).__name__
-    if "ProxyMeterProvider" not in current_name and "NoOp" not in current_name:
-        return
-
-    try:
-        from opentelemetry.exporter.prometheus import PrometheusMetricReader
-        from opentelemetry.sdk.metrics import MeterProvider
-        from prometheus_client import start_http_server
-    except ImportError as exc:
-        logger.warning(
-            "Cannot start Prometheus exporter: %s. Install "
-            "opentelemetry-exporter-prometheus and prometheus-client.",
-            exc,
-        )
-        return
-
-    _port_str = os.getenv("OTEL_EXPORTER_PROMETHEUS_PORT", "9464")
-    try:
-        prom_port = int(_port_str)
-    except ValueError:
-        logger.warning(
-            "Invalid OTEL_EXPORTER_PROMETHEUS_PORT=%r, falling back to 9464",
-            _port_str,
-        )
-        prom_port = 9464
-    try:
-        start_http_server(port=prom_port, addr=prom_host)
-        reader = PrometheusMetricReader()
-        provider = MeterProvider(metric_readers=[reader])
-        metrics.set_meter_provider(provider)
-        logger.info(
-            "Started OTel Prometheus exporter on %s:%d (provider=MeterProvider)",
-            prom_host,
-            prom_port,
-        )
-    except OSError as exc:
-        logger.warning(
-            "Could not start Prometheus exporter on %s:%d: %s",
-            prom_host,
-            prom_port,
-            exc,
-        )
-    except Exception as exc:  # pragma: no cover - defensive
-        logger.warning("OTel Prometheus exporter init failed: %s", exc)
-
-
-_init_meter_provider_if_needed()
-_meter = metrics.get_meter("mcp-auth-server")
+_meter = get_meter("mcp-auth-server")
 
 
 # =============================================================================
@@ -336,16 +281,16 @@ def record_generic_proxy_slot_rejected(pool: str) -> None:
     """Record a generic-proxy capacity rejection (503) for the given pool."""
     try:
         generic_proxy_slot_rejected_total.add(1, {"pool": pool})
-    except Exception:  # nosec B110 # pragma: no cover - metrics must never break the hop
-        pass
+    except Exception:  # pragma: no cover - metrics must never break the hop
+        pass  # nosec B110 - swallowing is the contract: a metric must not fail a request
 
 
 def record_generic_proxy_stream_outcome(outcome: str) -> None:
     """Record a start/terminal outcome for a streaming generic-proxy request."""
     try:
         generic_proxy_stream_outcome_total.add(1, {"outcome": outcome})
-    except Exception:  # nosec B110 # pragma: no cover - metrics must never break the hop
-        pass
+    except Exception:  # pragma: no cover - metrics must never break the hop
+        pass  # nosec B110 - swallowing is the contract: a metric must not fail a request
 
 
 def record_generic_proxy_request(entity_type: str, outcome: str) -> None:
@@ -456,11 +401,11 @@ def zero_init_metrics() -> None:
 
     Each add() gets its own try, so one failure cannot skip the rest.
 
-    Logs when the SDK provider was never installed. _init_meter_provider_if_needed
-    returns early unless OTEL_EXPORTER_PROMETHEUS_HOST is set, and a failed
-    start_http_server leaves a proxy provider, so in both cases every add(0) is
-    discarded and an operator would otherwise see no signal that seeding did
-    nothing.
+    Logs when the SDK provider was never installed.
+    ``common.observability.otel.init_meter_provider_if_needed`` returns early
+    unless OTEL_EXPORTER_PROMETHEUS_HOST is set, and a failed start_http_server
+    leaves a proxy provider, so in both cases every add(0) is discarded and an
+    operator would otherwise see no signal that seeding did nothing.
     """
     provider = metrics.get_meter_provider()
     if type(provider).__name__ in ("_ProxyMeterProvider", "NoOpMeterProvider"):
@@ -486,16 +431,6 @@ def zero_init_metrics() -> None:
         try:
             instrument.add(0, attrs)
             seeded += 1
-        except Exception:  # nosec B110 # pragma: no cover - metrics must never break startup
-            pass
+        except Exception:  # pragma: no cover - metrics must never break startup
+            pass  # nosec B110 - swallowing is the contract: seeding must not fail startup
     logger.info("zero-init seeded %d/%d series", seeded, len(seeds))
-
-
-# =============================================================================
-# Public helpers
-# =============================================================================
-
-
-def is_otel_enabled() -> bool:
-    """Return True when OTel SDK is configured to export metrics."""
-    return bool(os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip())

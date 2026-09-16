@@ -4,8 +4,8 @@ import base64
 
 import pytest
 
+from common.egress_auth.schemas import OAuthState
 from registry.egress_auth import state_codec
-from registry.egress_auth.schemas import OAuthState
 
 
 def _state(**over) -> OAuthState:

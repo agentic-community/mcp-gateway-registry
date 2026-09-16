@@ -1,4 +1,4 @@
-"""Unit tests for registry.common.response_redaction."""
+"""Unit tests for common.response_redaction."""
 
 import base64
 import json
@@ -6,7 +6,7 @@ from urllib.parse import quote
 
 import pytest
 
-from registry.common.response_redaction import (
+from common.response_redaction import (
     MIN_REDACT_CHARS,
     REDACTED,
     StreamRedactor,

@@ -18,11 +18,13 @@ from typing import (
 from motor.motor_asyncio import AsyncIOMotorCollection
 from pymongo.errors import DuplicateKeyError
 
-from ...exceptions import (
+from common.exceptions import (
     AssetIdConflictError,
     SkillAlreadyExistsError,
     SkillServiceError,
 )
+from common.storage.client import get_collection_name, get_documentdb_client
+
 from ...schemas.skill_models import SkillCard
 from ...utils.url_normalize import (
     ENTITY_TYPE_SKILL,
@@ -40,7 +42,6 @@ from ._unique_id_index import (
     ensure_unique_id_index,
     find_doc_by_id,
 )
-from .client import get_collection_name, get_documentdb_client
 
 # Configure logging
 logging.basicConfig(

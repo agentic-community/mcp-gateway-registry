@@ -24,7 +24,7 @@ tests:
       - equal:
           path: data.EGRESS_REGISTRY_INTERNAL_URL
           value: "http://registry:8091"
-      # registry.core.config validation requires a non-empty callback base URL
+      # common.config validation requires a non-empty callback base URL
       # when egress is enabled; standalone (no global.ingress) derives the
       # subdomain-mode default from the localhost fallback.
       - equal:

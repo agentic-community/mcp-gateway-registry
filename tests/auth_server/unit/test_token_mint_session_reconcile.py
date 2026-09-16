@@ -68,7 +68,7 @@ class TestSessionReconciliation:
     @pytest.mark.asyncio
     async def test_session_id_that_does_not_resolve_fails_closed(self):
         ctx = {"groups": ["developers"], "scopes": ["srv/read"], "session_id": "s1"}
-        with patch("session_store.resolve_session", AsyncMock(return_value=None)):
+        with patch("common.session.store.resolve_session", AsyncMock(return_value=None)):
             with pytest.raises(HTTPException) as exc:
                 await _reconcile_context_against_session(ctx)
         assert exc.value.status_code == 401
@@ -82,7 +82,7 @@ class TestSessionReconciliation:
             "session_id": "s1",
         }
         session = {"username": "alice", "groups": ["developers"]}
-        with patch("session_store.resolve_session", AsyncMock(return_value=session)):
+        with patch("common.session.store.resolve_session", AsyncMock(return_value=session)):
             with pytest.raises(HTTPException) as exc:
                 await _reconcile_context_against_session(ctx)
         assert exc.value.status_code == 403
@@ -102,7 +102,7 @@ class TestSessionReconciliation:
             "subject": "oidc-sub-abc",
         }
         with (
-            patch("session_store.resolve_session", AsyncMock(return_value=session)),
+            patch("common.session.store.resolve_session", AsyncMock(return_value=session)),
             patch(
                 "auth_server.server.map_groups_to_scopes",
                 AsyncMock(return_value=["srv/read"]),
@@ -124,7 +124,7 @@ class TestSessionReconciliation:
         ctx = {"groups": [], "scopes": [], "session_id": "s1"}
         session = {"username": "alice", "groups": ["developers"]}
         with (
-            patch("session_store.resolve_session", AsyncMock(return_value=session)),
+            patch("common.session.store.resolve_session", AsyncMock(return_value=session)),
             patch(
                 "auth_server.server.map_groups_to_scopes",
                 AsyncMock(return_value=["srv/read"]),
@@ -143,7 +143,7 @@ class TestSessionReconciliation:
         }
         session = {"username": "alice", "groups": ["registry-admins", "developers"]}
         with (
-            patch("session_store.resolve_session", AsyncMock(return_value=session)),
+            patch("common.session.store.resolve_session", AsyncMock(return_value=session)),
             patch(
                 "auth_server.server.map_groups_to_scopes",
                 AsyncMock(return_value=["admin/all"]),
@@ -159,7 +159,7 @@ class TestSessionReconciliation:
         ctx = {"groups": [], "scopes": [], "session_id": "s1"}
         session = {"username": "alice", "groups": ["developers"]}
         with (
-            patch("session_store.resolve_session", AsyncMock(return_value=session)),
+            patch("common.session.store.resolve_session", AsyncMock(return_value=session)),
             patch(
                 "auth_server.server.map_groups_to_scopes",
                 AsyncMock(return_value=["srv/read"]),

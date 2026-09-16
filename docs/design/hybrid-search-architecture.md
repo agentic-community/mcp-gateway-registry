@@ -724,6 +724,8 @@ The search logs its coverage (`k`, corpus size, percentage, survivor count) on e
 
 MongoDB CE and Atlas take the client-side path, which filters inside the `find()` before ranking. These settings are inert there.
 
+The `efSearch` setting is configured in `common/config.py` as `vector_search_ef_search`.
+
 ## Lifecycle Status Filtering
 
 Search results respect the lifecycle status of assets (servers, agents, skills). By default, **deprecated** and **draft** assets are excluded from search results. Only **active** and **beta** assets appear.

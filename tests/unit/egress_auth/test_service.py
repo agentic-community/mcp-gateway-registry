@@ -10,17 +10,17 @@ import pytest
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
+from common.egress_auth.schemas import StoredToken
+from common.secrets import keys
+from common.secrets.interfaces import SecretStoreBase
 from registry.egress_auth import oauth_engine, service, state_codec
 from registry.egress_auth.browser_binding import new_browser_binding
-from registry.egress_auth.schemas import StoredToken
 from registry.egress_auth.service import (
     EgressAuthService,
     VaultPrincipal,
     canonical_auth_method,
     is_per_user_auth_method,
 )
-from registry.secrets import keys
-from registry.secrets.interfaces import SecretStoreBase
 from registry.utils.credential_encryption import encrypt_credential
 
 

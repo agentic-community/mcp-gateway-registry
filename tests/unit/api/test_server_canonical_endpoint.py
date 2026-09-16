@@ -251,7 +251,7 @@ class TestCanonicalEndpoint:
     def test_backend_url_redacted_for_non_admin_with_gateway(
         self, test_client_regular, mock_server_service, canonical_server_info
     ):
-        from registry.core.config import DeploymentMode
+        from common.config import DeploymentMode
 
         mock_server_service.get_server_info.return_value = dict(canonical_server_info)
         mock_server_service.user_can_access_server_path.return_value = True
@@ -268,7 +268,7 @@ class TestCanonicalEndpoint:
     def test_backend_url_kept_for_non_admin_registry_only(
         self, test_client_regular, mock_server_service, canonical_server_info
     ):
-        from registry.core.config import DeploymentMode
+        from common.config import DeploymentMode
 
         mock_server_service.get_server_info.return_value = dict(canonical_server_info)
         mock_server_service.user_can_access_server_path.return_value = True
@@ -284,7 +284,7 @@ class TestCanonicalEndpoint:
     def test_backend_url_kept_for_admin_with_gateway(
         self, test_client_admin, mock_server_service, canonical_server_info
     ):
-        from registry.core.config import DeploymentMode
+        from common.config import DeploymentMode
 
         mock_server_service.get_server_info.return_value = dict(canonical_server_info)
 

@@ -309,7 +309,7 @@ def mock_scopes_config(sample_scopes_config: dict[str, Any], monkeypatch):
 
     # Patch get_scope_repository to return our mock using patch context manager
     # Since it's imported locally in functions, we need to patch the import
-    with patch("registry.repositories.factory.get_scope_repository", return_value=mock_repo):
+    with patch("common.scopes.factory.get_scope_repository", return_value=mock_repo):
         yield sample_scopes_config
 
 
@@ -1493,7 +1493,7 @@ class TestEdgeCases:
 
         mock_repo.get_all_group_mappings.side_effect = mock_get_all_group_mappings_with_overlap
 
-        with patch("registry.repositories.factory.get_scope_repository", return_value=mock_repo):
+        with patch("common.scopes.factory.get_scope_repository", return_value=mock_repo):
             # Act
             scopes = await map_cognito_groups_to_scopes(["group-a", "group-b"])
 

@@ -324,7 +324,7 @@ Mcp-Param-Region: us-east-1
 - A `resources/read` result the router forwards from a handshake-era backend gains `cacheScope: "private"` and `ttlMs: 0`, because the router cannot tell how long the backend's answer stays valid. A result that already carries the fields keeps its own values.
 - The auth server's pre-consent lists carry `cacheScope: "private"` and `ttlMs: 0`, so a client asks again and sees the real tools once the user connects.
 - On a direct route, the auth server rewrites `cacheScope: "public"` to `"private"` on a `tools/list` it filters per user.
-- One function per language applies these rules: `shape_result()` in `registry/common/mcp_protocol.py` and `_shape_modern_result()` in the router.
+- One function per language applies these rules: `shape_result()` in `common/mcp_protocol.py` and `_shape_modern_result()` in the router.
 
 
 A list the virtual router builds for a 2026-07-28 client:

@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from .header_validation import (
+from common.header_validation import (
     MAX_HEADER_NAME_LENGTH,
     MAX_HEADER_VALUE_LENGTH,
     validate_header_name,
@@ -161,7 +161,7 @@ def _get_fernet() -> Fernet | None:
         Fernet instance, or None if SECRET_KEY is not available.
     """
     try:
-        from ..core.config import settings
+        from common.config import settings
 
         secret_key = settings.secret_key
     except Exception as e:

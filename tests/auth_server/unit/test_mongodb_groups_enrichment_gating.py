@@ -10,8 +10,9 @@ write to the collection is attributable.
 
 from unittest.mock import AsyncMock, patch
 
-import mongodb_groups_enrichment as enrichment
 import pytest
+
+from auth_server import mongodb_groups_enrichment as enrichment
 
 
 class TestShouldEnrichGroupsGate:

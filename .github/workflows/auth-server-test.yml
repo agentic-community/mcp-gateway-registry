@@ -5,12 +5,14 @@ on:
     branches: [main, develop]
     paths:
       - 'auth_server/**'
+      - 'common/**'
       - 'tests/auth_server/**'
       - '.github/workflows/auth-server-test.yml'
   pull_request:
     branches: [main, develop]
     paths:
       - 'auth_server/**'
+      - 'common/**'
       - 'tests/auth_server/**'
       - '.github/workflows/auth-server-test.yml'
   workflow_dispatch:
@@ -62,7 +64,7 @@ jobs:
 
       - name: Run auth server tests
         run: |
-          uv run pytest tests/auth_server/ -v -o "addopts=" --cov=auth_server --cov-report=xml --cov-report=html --cov-report=term
+          uv run pytest tests/auth_server/ -v -o "addopts=" --cov=auth_server --cov=common --cov-report=xml --cov-report=html --cov-report=term
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
@@ -105,9 +107,9 @@ jobs:
         run: uv pip install --system ruff
 
       - name: Run ruff check
-        run: ruff check auth_server/
+        run: ruff check auth_server/ common/
         continue-on-error: true
 
       - name: Run ruff format check
-        run: ruff format --check auth_server/
+        run: ruff format --check auth_server/ common/
         continue-on-error: true

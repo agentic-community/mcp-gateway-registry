@@ -150,7 +150,7 @@ def pytest_configure(config):
     # Force reload settings if it's already been imported
     # This is needed because Settings() is created at module level
     try:
-        import registry.core.config as config_module
+        import common.config as config_module
 
         # Recreate the settings object with the new environment variables
         config_module.settings = config_module.Settings()
@@ -200,7 +200,7 @@ def pytest_unconfigure(config):
     try:
         from pymongo import MongoClient
 
-        from registry.core.config import settings
+        from common.config import settings
 
         # Credentials reach the app through pydantic Settings (which reads .env),
         # not os.environ, so an environment-only lookup authenticates as nobody
@@ -243,7 +243,7 @@ _setup_auto_mocking()
 
 
 # SECRET_KEY and AUTH_SERVER_NGINX_MARKER_SECRET must be set before importing
-# registry.core.config, because Settings() is constructed at module-import time
+# common.config, because Settings() is constructed at module-import time
 # and refuses to start without them. pytest_configure() runs AFTER conftest
 # import, so setting them there is too late.
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-testing-only-do-not-use-in-production")
@@ -265,7 +265,7 @@ atexit.register(shutil.rmtree, _TEST_APP_LOG_DIR, ignore_errors=True)
 # SSRF guard allowlist for tests: fixtures register proxy_pass_url / agent URLs
 # on localhost and Docker-service hostnames. Allowlisting them lets the guard
 # accept these targets without a DNS lookup. Set at import time (before the
-# first Settings() construction) so registry.utils.url_guard reads it. Dedicated
+# first Settings() construction) so common.url_guard reads it. Dedicated
 # SSRF rejection tests override url_guard.settings directly.
 os.environ.setdefault(
     "SSRF_ALLOWED_HOSTS",
@@ -283,7 +283,7 @@ _PRISTINE_ENV: dict[str, str] = dict(os.environ)
 
 
 # Now we can safely import registry modules
-from registry.core.config import Settings  # noqa: E402
+from common.config import Settings  # noqa: E402
 
 # =============================================================================
 # SESSION-SCOPED FIXTURES
@@ -401,7 +401,7 @@ def mock_settings(test_settings: Settings, monkeypatch):
     """
     Mock the global settings instance with test settings.
 
-    This fixture patches registry.core.config.settings to use test settings
+    This fixture patches common.config.settings to use test settings
     for the duration of the test.
 
     Args:
@@ -411,7 +411,7 @@ def mock_settings(test_settings: Settings, monkeypatch):
     Returns:
         Test settings instance
     """
-    monkeypatch.setattr("registry.core.config.settings", test_settings)
+    monkeypatch.setattr("common.config.settings", test_settings)
     logger.debug("Patched global settings with test settings")
     return test_settings
 
@@ -641,7 +641,7 @@ def _reset_url_guard_allowlist_caches():
     as "allowed" and fail nondeterministically depending on worker scheduling. Clearing
     before and after each test keeps the allowlist hermetic.
     """
-    from registry.utils import url_guard
+    from common import url_guard
 
     def _clear() -> None:
         url_guard._proxy_allowlist.cache_clear()
@@ -662,13 +662,13 @@ def _reset_shared_jwks_cache():
     The cache is keyed by jwks_url and shared across provider instances, and
     tests reuse the same fake IdP URLs, so a JWKS (or a kid-miss refresh
     timestamp) cached by one test would leak into the next on the same xdist
-    worker. Tests import the providers as both ``auth_server.providers.base``
+    worker. Tests import the providers as both ``common.providers.base``
     and ``providers.base``, which are two separate module objects, so clear
     whichever copies are loaded rather than importing either.
     """
 
     def _clear() -> None:
-        for name in ("auth_server.providers.base", "providers.base"):
+        for name in ("common.providers.base", "providers.base"):
             module = sys.modules.get(name)
             if module is not None:
                 module.AuthProvider._clear_shared_jwks_cache()
@@ -715,9 +715,7 @@ def mock_all_repositories(
     # Most tests only need registry patches, not auth_server patches
     # Only patch auth_server for auth_server tests (they have their own conftest)
     with (
-        patch(
-            "registry.repositories.factory.get_scope_repository", return_value=mock_scope_repository
-        ),
+        patch("common.scopes.factory.get_scope_repository", return_value=mock_scope_repository),
         patch(
             "registry.repositories.factory.get_server_repository",
             return_value=mock_server_repository,
@@ -860,7 +858,7 @@ def client_registry_only(mock_settings) -> Generator[Any, None, None]:
     """Test client with registry-only deployment mode."""
     from fastapi.testclient import TestClient
 
-    from registry.core.config import DeploymentMode, RegistryMode
+    from common.config import DeploymentMode, RegistryMode
 
     object.__setattr__(mock_settings, "deployment_mode", DeploymentMode.REGISTRY_ONLY)
     object.__setattr__(mock_settings, "registry_mode", RegistryMode.FULL)
@@ -876,7 +874,7 @@ def client_skills_only(mock_settings) -> Generator[Any, None, None]:
     """Test client with skills-only registry mode."""
     from fastapi.testclient import TestClient
 
-    from registry.core.config import DeploymentMode, RegistryMode
+    from common.config import DeploymentMode, RegistryMode
 
     object.__setattr__(mock_settings, "deployment_mode", DeploymentMode.REGISTRY_ONLY)
     object.__setattr__(mock_settings, "registry_mode", RegistryMode.SKILLS_ONLY)

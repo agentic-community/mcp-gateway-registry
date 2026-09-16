@@ -8,6 +8,10 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from common.auth.resource_binding import (
+    ResourceType,
+    validate_user_can_bind_resource,
+)
 from registry.api.agent_routes import (
     _filter_agents_by_access,
     _filter_agents_for_read,
@@ -22,10 +26,6 @@ from registry.api.skill_routes import (
     _user_can_read_skill,
 )
 from registry.api.virtual_server_routes import _require_virtual_server_access
-from registry.auth.resource_binding import (
-    ResourceType,
-    validate_user_can_bind_resource,
-)
 from registry.schemas.custom_entity_models import CustomEntityRecord
 from registry.schemas.skill_models import VisibilityEnum
 
@@ -215,7 +215,7 @@ class TestHolderOverHttp:
         assert data["is_admin"] is False
 
     def test_server_detail_readable_and_redacted(self, holder_client):
-        from registry.core.config import DeploymentMode
+        from common.config import DeploymentMode
 
         with patch(
             "registry.services.visibility.settings.deployment_mode",
@@ -336,7 +336,7 @@ class TestHolderNotesAndAggregates:
     def test_all_server_details_include_every_server_redacted(
         self, holder_client, mock_server_service
     ):
-        from registry.core.config import DeploymentMode
+        from common.config import DeploymentMode
 
         mock_server_service.get_all_servers = AsyncMock(
             return_value={

@@ -1,5 +1,5 @@
 """
-Unit tests for STORAGE_BACKEND field validation in registry.core.config.
+Unit tests for STORAGE_BACKEND field validation in common.config.
 
 Covers the _validate_storage_backend @field_validator added by issue #954:
 - Accepts every value in ALLOWED_STORAGE_BACKENDS.
@@ -12,7 +12,7 @@ Covers the _validate_storage_backend @field_validator added by issue #954:
 import pytest
 from pydantic import ValidationError
 
-from registry.core.config import (
+from common.config import (
     ALLOWED_STORAGE_BACKENDS,
     MONGODB_BACKENDS,
     Settings,

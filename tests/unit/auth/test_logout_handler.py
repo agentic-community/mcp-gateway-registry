@@ -20,9 +20,9 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 
+from common.config import Settings
 from registry.auth import routes
 from registry.auth.routes import _is_safe_logout_redirect, logout_handler
-from registry.core.config import Settings
 
 _SESSION_COOKIE = "mcp_gateway_session"
 _ID_TOKEN = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl"
@@ -124,7 +124,7 @@ class TestLogoutHandlerS2S:
                 new=AsyncMock(return_value=session_data or _oauth2_session()),
             ),
             patch(
-                "registry.auth.session_store.delete_session",
+                "common.session.store.delete_session",
                 new=AsyncMock(return_value=True),
             ),
         ):

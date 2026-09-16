@@ -34,17 +34,8 @@ from fastapi import (
 )
 from pydantic import BaseModel
 
-from ..audit.context import set_audit_action
-from ..auth.asset_permissions import (
-    VIEW_ALL_SKILL_CONTENT_DENIED,
-    can_view_all,
-    user_has_asset_permission,
-)
-from ..auth.csrf import verify_csrf_token_flexible
-from ..auth.dependencies import nginx_proxied_auth
-from ..core.config import settings
-from ..core.metrics import ASSET_ID_SUPPLIED_TOTAL
-from ..exceptions import (
+from common.config import settings
+from common.exceptions import (
     AssetIdConflictError,
     SkillAlreadyExistsError,
     SkillContentDriftError,
@@ -56,6 +47,16 @@ from ..exceptions import (
     SkillUrlValidationError,
     SkillValidationError,
 )
+
+from ..audit.context import set_audit_action
+from ..auth.asset_permissions import (
+    VIEW_ALL_SKILL_CONTENT_DENIED,
+    can_view_all,
+    user_has_asset_permission,
+)
+from ..auth.csrf import verify_csrf_token_flexible
+from ..auth.dependencies import nginx_proxied_auth
+from ..observability.meters import registry_asset_id_supplied_total
 from ..schemas.duplicate_check_models import (
     DuplicateCheckResult,
     SkillDuplicateCheckRequest,
@@ -1666,7 +1667,7 @@ async def register_skill(
         )
         logger.info(f"Registered skill: {skill.name} by {owner}")
         if request.id is not None:
-            ASSET_ID_SUPPLIED_TOTAL.labels(asset_type="skill").inc()
+            registry_asset_id_supplied_total.labels(asset_type="skill").inc()
 
         # Security scan in the background. With a fetched baseline, the scanner
         # checks exactly the fingerprinted bytes and the content is withheld until

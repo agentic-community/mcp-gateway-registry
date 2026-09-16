@@ -183,7 +183,7 @@ Writes to: idp_m2m_clients ✓
    └─ groups: [] (empty)
 
 2. Auth-server validates JWT
-   └─ auth_server/providers/{provider}.py
+   └─ common/providers/{provider}.py
 
 3. Groups enrichment triggered
    └─ mongodb_groups_enrichment.py

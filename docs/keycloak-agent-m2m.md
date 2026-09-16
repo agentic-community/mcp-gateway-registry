@@ -127,7 +127,7 @@ KC_HTTP_ENABLED=true                    # consumed by docker-compose.yml
 # Authentication Provider Selection
 AUTH_PROVIDER=keycloak
 
-# Keycloak Connection Details (consumed by auth_server/providers/keycloak.py)
+# Keycloak Connection Details (consumed by common/providers/keycloak.py)
 KEYCLOAK_URL=https://mcpgateway.ddns.net
 KEYCLOAK_REALM=mcp-gateway
 KEYCLOAK_CLIENT_ID=mcp-gateway-m2m

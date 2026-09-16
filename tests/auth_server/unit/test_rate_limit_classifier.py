@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from registry.rate_limiting.models import RateLimitDecision
+from common.rate_limiting.models import RateLimitDecision
 
 
 @pytest.mark.unit
@@ -138,8 +138,8 @@ class TestThrottlePassthrough:
 
         # Force the enforcement path on: feature enabled, limiter returns a deny.
         with (
-            patch("rate_limiting_config.RATE_LIMITING_ENABLED", True),
-            patch("rate_limiting_config.get_rate_limiter", return_value=limiter),
+            patch("auth_server.rate_limiting_config.RATE_LIMITING_ENABLED", True),
+            patch("auth_server.rate_limiting_config.get_rate_limiter", return_value=limiter),
         ):
             with pytest.raises(HTTPException) as exc_info:
                 await _enforce_rate_limit(

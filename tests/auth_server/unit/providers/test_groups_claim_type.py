@@ -12,41 +12,41 @@ pytestmark = [pytest.mark.unit, pytest.mark.auth]
 
 class TestNormalizeGroupsClaim:
     def test_array_of_strings_passes_through(self):
-        from providers.base import normalize_groups_claim
+        from common.providers.base import normalize_groups_claim
 
         value = ["mcp-registry-admin", "mcp-registry-user"]
         assert normalize_groups_claim(value, source="test") == value
 
     def test_empty_array_is_allowed(self):
-        from providers.base import normalize_groups_claim
+        from common.providers.base import normalize_groups_claim
 
         assert normalize_groups_claim([], source="test") == []
 
     def test_absent_claim_maps_to_empty_list(self):
-        from providers.base import normalize_groups_claim
+        from common.providers.base import normalize_groups_claim
 
         assert normalize_groups_claim(None, source="test") == []
 
     def test_object_claim_is_rejected(self):
-        from providers.base import normalize_groups_claim
+        from common.providers.base import normalize_groups_claim
 
         with pytest.raises(ValueError, match="array of strings"):
             normalize_groups_claim({"mcp-registry-admin": True}, source="test")
 
     def test_string_claim_is_rejected(self):
-        from providers.base import normalize_groups_claim
+        from common.providers.base import normalize_groups_claim
 
         with pytest.raises(ValueError, match="array of strings"):
             normalize_groups_claim("mcp-registry-admin", source="test")
 
     def test_list_with_non_string_element_is_rejected(self):
-        from providers.base import normalize_groups_claim
+        from common.providers.base import normalize_groups_claim
 
         with pytest.raises(ValueError, match="array of strings"):
             normalize_groups_claim(["ok", {"nested": True}], source="test")
 
     def test_list_of_booleans_is_rejected(self):
-        from providers.base import normalize_groups_claim
+        from common.providers.base import normalize_groups_claim
 
         with pytest.raises(ValueError, match="array of strings"):
             normalize_groups_claim([True, False], source="test")
@@ -66,7 +66,7 @@ def _sign_token(private_key: rsa.RSAPrivateKey, claims: dict, kid: str = "test-k
 
 
 def _make_provider():
-    from providers.keycloak import KeycloakProvider
+    from common.providers.keycloak import KeycloakProvider
 
     return KeycloakProvider(
         keycloak_url="http://keycloak:8080",
@@ -180,7 +180,7 @@ class TestKeycloakBearerGroupPaths:
 
     @pytest.mark.parametrize(("claim", "expected", "is_admin"), KEYCLOAK_GROUP_PATH_CASES)
     def test_group_claim_maps_to_gateway_name(self, claim, expected, is_admin):
-        from registry.auth.privileged_constants import ADMIN_GROUP_MARKERS
+        from common.auth.privileged_constants import ADMIN_GROUP_MARKERS
 
         result = self._validate([claim, "/mcp-registry-user"])
 
@@ -191,8 +191,7 @@ class TestKeycloakBearerGroupPaths:
     @pytest.mark.parametrize(("claim", "expected", "is_admin"), KEYCLOAK_GROUP_PATH_CASES)
     def test_registry_names_admin_api_groups_like_the_token(self, claim, expected, is_admin):
         """Group updates must use the same names as the token's authorization groups."""
-        from providers.keycloak import _normalize_keycloak_groups
-
+        from common.providers.keycloak import _normalize_keycloak_groups
         from registry.utils.keycloak_manager import _membership_group_name
 
         token_side = _normalize_keycloak_groups([claim], source="test")
@@ -264,14 +263,14 @@ class TestKeycloakBearerGroupPaths:
 class TestFilterSessionGroupsFailClosed:
     @pytest.mark.asyncio
     async def test_object_valued_groups_rejected(self):
-        from group_filter import filter_session_groups
+        from auth_server.group_filter import filter_session_groups
 
         result = await filter_session_groups({"mcp-registry-admin": True}, username_hash="h")
         assert result == []
 
     @pytest.mark.asyncio
     async def test_string_valued_groups_rejected(self):
-        from group_filter import filter_session_groups
+        from auth_server.group_filter import filter_session_groups
 
         result = await filter_session_groups("mcp-registry-admin", username_hash="h")
         assert result == []

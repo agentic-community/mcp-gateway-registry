@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from pymongo.errors import DuplicateKeyError
 
-from registry.audit.models import Identity, RegistryApiAccessRecord, Request, Response
-from registry.repositories.audit_repository import DocumentDBAuditRepository
+from common.audit.models import Identity, RegistryApiAccessRecord, Request, Response
+from common.audit.repository import DocumentDBAuditRepository
 
 
 def make_test_record(request_id: str = "test-123") -> RegistryApiAccessRecord:
