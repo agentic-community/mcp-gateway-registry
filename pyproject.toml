@@ -9,7 +9,6 @@ description = "A registry for MCP servers"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
-    "aiofiles>=24.1.0",
     # 0.147 through 0.161 read an omitted bool form field as False, ignoring its
     # declared default, so registering without append_mcp_path stored False and
     # an omitted overwrite=True became False. 0.162 restores declared defaults.
@@ -46,7 +45,6 @@ dependencies = [
     "matplotlib>=3.10.5",
     "psutil>=6.1.0",
     "email-validator>=2.2.0",
-    "aiohttp>=3.11.12",
     "rich>=13.0.0",
     "requests>=2.32.4",
     "cisco-ai-a2a-scanner @ git+https://github.com/cisco-ai-defense/a2a-scanner.git@8f6e27f",
