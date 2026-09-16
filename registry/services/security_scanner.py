@@ -28,6 +28,11 @@ from ..core.endpoint_utils import get_endpoint_url
 from ..repositories.factory import get_security_scan_repository
 from ..schemas.security import SecurityScanConfig, SecurityScanResult
 from .openapi_ownership import admission_headers
+from .scan_analysis import (
+    analyze_scan_findings,
+    latest_scan_result,
+    latest_scan_summaries,
+)
 from .scanner_llm_analyzer import (
     MCP_SCANNER_LITELLM_STANDIN,
     LLMAnalyzerUnavailableError,
@@ -652,102 +657,35 @@ class SecurityScannerService:
             raise RuntimeError("Failed to parse security scanner output") from exc
 
     def _analyze_scan_results(self, raw_output: dict) -> tuple[bool, int, int, int, int]:
-        """
-        Analyze scan results and extract severity counts.
+        """Tally findings by severity and decide the verdict.
 
         Args:
-            raw_output: Dictionary containing scanner results
+            raw_output: Parsed scanner output.
 
         Returns:
-            Tuple of (is_safe, critical_count, high_count, medium_count, low_count)
+            Tuple of (is_safe, critical_count, high_count, medium_count, low_count).
         """
-        critical_count = 0
-        high_count = 0
-        medium_count = 0
-        low_count = 0
-
-        # Navigate the raw output structure to find findings
-        analysis_results = raw_output.get("analysis_results", {})
-
-        for _analyzer_name, analyzer_data in analysis_results.items():
-            if isinstance(analyzer_data, dict):
-                findings = analyzer_data.get("findings", [])
-                for finding in findings:
-                    severity = finding.get("severity", "").lower()
-                    if severity == "critical":
-                        critical_count += 1
-                    elif severity == "high":
-                        high_count += 1
-                    elif severity == "medium":
-                        medium_count += 1
-                    elif severity == "low":
-                        low_count += 1
-
-        # Determine if safe: no critical or high severity issues
-        is_safe = critical_count == 0 and high_count == 0
-
-        logger.info("Security analysis results:")
-        logger.info(f"  Critical Issues: {critical_count}")
-        logger.info(f"  High Severity: {high_count}")
-        logger.info(f"  Medium Severity: {medium_count}")
-        logger.info(f"  Low Severity: {low_count}")
-        logger.info(f"  Overall Assessment: {'SAFE' if is_safe else 'UNSAFE'}")
-
-        return is_safe, critical_count, high_count, medium_count, low_count
+        return analyze_scan_findings(raw_output, entity_label="server")
 
     async def get_scan_summaries(self) -> dict[str, dict]:
-        """
-        Bulk-load lightweight scan summaries for all servers.
-
-        Returns a path -> summary map (scan_failed + per-severity counts) so the
-        servers list endpoint can attach icon data inline instead of forcing the
-        frontend to fetch each server's scan individually (N+1).
+        """Bulk-load lightweight scan summaries for every server.
 
         Returns:
-            Mapping of server path to its lightweight scan summary. Empty on error.
+            Mapping of server path to its summary, so the list endpoint can attach
+            icon data inline instead of forcing an N+1 fetch. Empty on error.
         """
-        from .scan_summary import build_scan_summary_map
-
-        try:
-            # list_latest() collapses scan history to one (newest) doc per path
-            # at the data layer, so we don't transfer the full history. The map
-            # builder still dedups defensively in case a backend returns dupes.
-            scans = await self._scan_repo.list_latest()
-            return build_scan_summary_map(scans)
-        except Exception as exc:
-            logger.error(
-                f"Failed to bulk-load server security scan summaries type={type(exc).__name__}",
-            )
-            return {}
+        return await latest_scan_summaries(self._scan_repo, entity_label="server")
 
     async def get_scan_result(self, server_path: str) -> dict | None:
-        """
-        Get the latest scan result for a server.
+        """Get the latest scan result for one server.
 
         Args:
-            server_path: Server path (e.g., /cloudflare-docs)
+            server_path: Entity path (e.g. "/cloudflare-docs").
 
         Returns:
-            Dictionary containing scan results, or None if no scan found
+            The scan as a dict, or None when never scanned or unreadable.
         """
-        try:
-            # Get latest scan from repository
-            scan_result = await self._scan_repo.get_latest(server_path)
-
-            if scan_result:
-                logger.info("Loaded security scan results from repository")
-                if hasattr(scan_result, "model_dump"):
-                    return scan_result.model_dump()
-                return scan_result
-
-            logger.warning("No security scan results found for server")
-            return None
-
-        except Exception as exc:
-            logger.error(
-                f"Unexpected security scan result lookup failure type={type(exc).__name__}",
-            )
-            return None
+        return await latest_scan_result(self._scan_repo, server_path, entity_label="server")
 
 
 # Global singleton instance

@@ -22,9 +22,13 @@ from common.observability.outbound_trace_context import disable_tracing_for_subp
 
 from ..repositories.factory import get_security_scan_repository
 from ..schemas.agent_security import AgentSecurityScanConfig, AgentSecurityScanResult
-from .scanner_llm_analyzer import (
-    ensure_llm_analyzer_available,
+from .scan_analysis import (
+    _scanner_high_severity_count,
+    analyze_scan_findings,
+    latest_scan_result,
+    latest_scan_summaries,
 )
+from .scanner_llm_analyzer import ensure_llm_analyzer_available
 
 logger = logging.getLogger(__name__)
 
@@ -125,22 +129,6 @@ def _build_a2a_raw_output(
             raw_output["analysis_results"][analyzer_name]["findings"].append(finding)
 
     return raw_output
-
-
-def _scanner_high_severity_count(
-    scan_results: Any,
-) -> int | None:
-    """Return the scanner's own "high_severity_count", or None when unusable.
-
-    The count is the predicate the scanner uses for its exit-1 decision. A missing
-    key, a non-integer value, and a bool (an int subclass in Python) are all unusable.
-    """
-    if not isinstance(scan_results, dict):
-        return None
-    count = scan_results.get("high_severity_count")
-    if isinstance(count, bool) or not isinstance(count, int):
-        return None
-    return count
 
 
 def _has_blocking_findings(
@@ -426,104 +414,35 @@ class AgentScannerService:
                 logger.warning(f"Failed to delete temporary agent card file: {e}")
 
     def _analyze_scan_results(self, raw_output: dict) -> tuple[bool, int, int, int, int]:
-        """
-        Analyze scan results and extract severity counts.
-
-        Returns:
-            Tuple of (is_safe, critical_count, high_count, medium_count, low_count)
-        """
-        critical_count = 0
-        high_count = 0
-        medium_count = 0
-        low_count = 0
-
-        # Navigate the raw output structure to find findings
-        analysis_results = raw_output.get("analysis_results", {})
-
-        for _analyzer_name, analyzer_data in analysis_results.items():
-            if isinstance(analyzer_data, dict):
-                findings = analyzer_data.get("findings", [])
-                for finding in findings:
-                    severity = finding.get("severity", "").lower()
-                    if severity == "critical":
-                        critical_count += 1
-                    elif severity == "high":
-                        high_count += 1
-                    elif severity == "medium":
-                        medium_count += 1
-                    elif severity == "low":
-                        low_count += 1
-
-        # The scanner decides its exit code from its in-memory HIGH count, while the
-        # severities printed per finding come from its threat taxonomy and can read
-        # MEDIUM for a finding the scanner counted as HIGH. Never report fewer HIGH
-        # findings than the scanner counted. It is 0 for a scan that exited 0.
-        scanner_high_count = _scanner_high_severity_count(raw_output.get("scan_results"))
-        if scanner_high_count is not None:
-            high_count = max(high_count, scanner_high_count)
-
-        # Determine if safe: no critical or high severity issues
-        is_safe = critical_count == 0 and high_count == 0
-
-        logger.info("Agent security analysis results:")
-        logger.info(f"  Critical Issues: {critical_count}")
-        logger.info(f"  High Severity: {high_count}")
-        logger.info(f"  Medium Severity: {medium_count}")
-        logger.info(f"  Low Severity: {low_count}")
-        logger.info(f"  Overall Assessment: {'SAFE' if is_safe else 'UNSAFE'}")
-
-        return is_safe, critical_count, high_count, medium_count, low_count
-
-    async def get_scan_summaries(self) -> dict[str, dict]:
-        """
-        Bulk-load lightweight scan summaries for all agents.
-
-        Returns a path -> summary map (scan_failed + per-severity counts) so the
-        agents list endpoint can attach icon data inline instead of forcing the
-        frontend to fetch each agent's scan individually (N+1).
-
-        Returns:
-            Mapping of agent path to its lightweight scan summary. Empty on error.
-        """
-        from .scan_summary import build_scan_summary_map
-
-        try:
-            # list_latest() collapses scan history to one (newest) doc per path
-            # at the data layer, so we don't transfer the full history. The map
-            # builder still dedups defensively in case a backend returns dupes.
-            scans = await self._scan_repo.list_latest()
-            return build_scan_summary_map(scans)
-        except Exception:
-            logger.exception("Failed to bulk-load agent security scan summaries")
-            return {}
-
-    async def get_scan_result(self, agent_path: str) -> dict | None:
-        """
-        Get the latest scan result for an agent.
+        """Tally findings by severity and decide the verdict.
 
         Args:
-            agent_path: Agent path (e.g., /code-reviewer)
+            raw_output: Parsed scanner output.
 
         Returns:
-            Dictionary containing scan results, or None if no scan found
+            Tuple of (is_safe, critical_count, high_count, medium_count, low_count).
         """
-        try:
-            # Get latest scan from repository
-            scan_result = await self._scan_repo.get_latest(agent_path)
+        return analyze_scan_findings(raw_output, entity_label="agent")
 
-            if scan_result:
-                logger.info(f"Loaded agent scan results for {agent_path} from repository")
-                # Convert to dict if needed
-                if hasattr(scan_result, "model_dump"):
-                    return scan_result.model_dump()
-                return scan_result
+    async def get_scan_summaries(self) -> dict[str, dict]:
+        """Bulk-load lightweight scan summaries for every agent.
 
-            logger.warning(f"No scan results found for agent: {agent_path}")
-            return None
+        Returns:
+            Mapping of agent path to its summary, so the list endpoint can attach
+            icon data inline instead of forcing an N+1 fetch. Empty on error.
+        """
+        return await latest_scan_summaries(self._scan_repo, entity_label="agent")
 
-        except Exception as e:
-            logger.exception(f"Unexpected error loading agent scan results for {agent_path}")
-            return None
+    async def get_scan_result(self, agent_path: str) -> dict | None:
+        """Get the latest scan result for one agent.
+
+        Args:
+            agent_path: Entity path (e.g. "/cloudflare-docs").
+
+        Returns:
+            The scan as a dict, or None when never scanned or unreadable.
+        """
+        return await latest_scan_result(self._scan_repo, agent_path, entity_label="agent")
 
 
 # Global singleton instance
