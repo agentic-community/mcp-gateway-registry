@@ -314,6 +314,31 @@ class CognitoProvider(AuthProvider):
             "scopes_supported": ["openid", "email", "profile"],
         }
 
+    async def map_session_user(
+        self,
+        claims: dict[str, Any],
+        *,
+        access_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Map a verified Cognito ACCESS-token validation onto the session identity.
+
+        Cognito is the outlier: group membership (``cognito:groups``) rides on the
+        access token, not the id_token, so the login flow validates the access
+        token and passes that result here. A Cognito ``username`` is normally the
+        user's email, which is why it serves as both.
+        """
+        username = claims.get("username")
+        return {
+            "username": username,
+            "email": username,
+            "name": username,
+            "subject": claims.get("sub") or username,
+            "groups": normalize_groups_claim(
+                claims.get("groups"),
+                source="cognito session groups",
+            ),
+        }
+
     def get_provider_info(self) -> dict[str, Any]:
         """Get provider-specific information."""
         return {

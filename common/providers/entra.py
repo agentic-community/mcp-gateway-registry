@@ -1380,6 +1380,46 @@ class EntraIdProvider(AuthProvider):
             "scopes_supported": ["openid", "email", "profile", "offline_access"],
         }
 
+    async def map_session_user(
+        self,
+        claims: dict[str, Any],
+        *,
+        access_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Map verified Entra id_token claims onto the session identity.
+
+        Two Entra-specific wrinkles live here and nowhere else:
+
+        - Groups arrive as ``groups`` OR as ``roles``, depending on whether the
+          app registration emits group claims or app roles.
+        - GROUP OVERAGE (issue #929): past roughly 150 groups Entra omits them
+          from the token and signals that with ``hasgroups`` or
+          ``_claim_names.groups``. Without resolving those through Microsoft
+          Graph the user lands in an empty session and loses every group-derived
+          permission. A Graph failure keeps whatever the token carried rather
+          than emptying the session.
+        """
+        groups = normalize_groups_claim(
+            claims.get("groups"),
+            source="entra session groups",
+        )
+        if not groups:
+            groups = normalize_groups_claim(
+                claims.get("roles"),
+                source="entra session roles",
+            )
+
+        return {
+            "username": claims.get("preferred_username")
+            or claims.get("email")
+            or claims.get("upn")
+            or claims.get("sub"),
+            "email": claims.get("email") or claims.get("preferred_username"),
+            "name": claims.get("name") or claims.get("given_name"),
+            "subject": claims.get("sub"),
+            "groups": groups,
+        }
+
     def get_provider_info(self) -> dict[str, Any]:
         """Get provider-specific information.
 

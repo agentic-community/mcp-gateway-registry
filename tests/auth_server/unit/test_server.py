@@ -2911,6 +2911,20 @@ class TestOAuth2CallbackIdTokenVerification:
         fake_provider = MagicMock()
         fake_provider.validate_id_token.side_effect = validate_side_effect
 
+        async def _map_session_user(claims, *, access_token=None):
+            # Identity mapping lives on the provider adapter; this class is about
+            # VERIFICATION, so the mapping is a faithful stand-in rather than a
+            # per-IdP one. It is only ever reached with VERIFIED claims.
+            return {
+                "username": claims.get("preferred_username") or claims.get("sub"),
+                "email": claims.get("email"),
+                "name": claims.get("name"),
+                "subject": claims.get("sub"),
+                "groups": claims.get("groups", []),
+            }
+
+        fake_provider.map_session_user = _map_session_user
+
         patched_config = dict(srv.OAUTH2_CONFIG)
         patched_config["providers"] = dict(patched_config.get("providers", {}))
         patched_config["providers"][provider] = {
@@ -2942,7 +2956,7 @@ class TestOAuth2CallbackIdTokenVerification:
 
         return response, create_called["value"], captured
 
-    @pytest.mark.parametrize("provider", ["keycloak", "entra", "okta", "pingfederate"])
+    @pytest.mark.parametrize("provider", ["keycloak", "entra", "okta", "pingfederate", "auth0"])
     def test_forged_id_token_denies_login_and_never_persists_groups(self, provider):
         """A present id_token that fails verification must fail closed: the
         session is never created, so forged group/identity claims cannot reach
@@ -3689,6 +3703,20 @@ class TestOAuth2PkceAndNonce:
 
         fake_provider = MagicMock()
         fake_provider.validate_id_token.side_effect = validate_side_effect
+
+        async def _map_session_user(claims, *, access_token=None):
+            # Identity mapping lives on the provider adapter; this class is about
+            # VERIFICATION, so the mapping is a faithful stand-in rather than a
+            # per-IdP one. It is only ever reached with VERIFIED claims.
+            return {
+                "username": claims.get("preferred_username") or claims.get("sub"),
+                "email": claims.get("email"),
+                "name": claims.get("name"),
+                "subject": claims.get("sub"),
+                "groups": claims.get("groups", []),
+            }
+
+        fake_provider.map_session_user = _map_session_user
 
         patched_config = dict(srv.OAUTH2_CONFIG)
         patched_config["providers"] = dict(patched_config.get("providers", {}))

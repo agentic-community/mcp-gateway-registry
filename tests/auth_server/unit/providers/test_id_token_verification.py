@@ -327,23 +327,14 @@ class TestPerProviderWiring:
             claims = provider.validate_id_token(token)
         assert claims["email"] == "alice@example.com"
 
-    def test_auth0_extract_user_carries_subject(self):
-        """The id_token sub becomes the session subject the egress vault keys on."""
-        from common.providers.auth0 import Auth0Provider
+    def test_auth0_forged_token_rejected_by_verification(self):
+        """A forged Auth0 id_token must fail verification, which is the only way
+        claims can reach Auth0's session mapping.
 
-        provider = Auth0Provider(
-            domain="example.auth0.com",
-            client_id="auth0-client",
-            client_secret="secret",  # noqa: S106 - test fixture
-        )
-        private_key, jwks = _build_keypair()
-        token = _sign_id_token(private_key, _base_claims(provider.issuer, provider.client_id))
-        with patch.object(provider, "get_jwks", return_value=jwks):
-            user = provider.extract_user_from_tokens({"id_token": token, "access_token": "x"})
-        assert user["subject"] == "user-123"
-
-    def test_auth0_extract_user_rejects_forged_token(self):
-        """extract_user_from_tokens must propagate verification failure (fail closed)."""
+        (The end-to-end denial -- no session persisted -- is asserted at the
+        endpoint by TestOAuth2CallbackIdTokenVerification, which parametrizes
+        auth0 alongside the other id_token providers.)
+        """
         from common.providers.auth0 import Auth0Provider
         from common.providers.base import IdTokenVerificationError
 
@@ -357,7 +348,7 @@ class TestPerProviderWiring:
         forged = _sign_id_token(attacker_key, _base_claims(provider.issuer, provider.client_id))
         with patch.object(provider, "get_jwks", return_value=jwks):
             with pytest.raises(IdTokenVerificationError):
-                provider.extract_user_from_tokens({"id_token": forged, "access_token": "x"})
+                provider.validate_id_token(forged)
 
 
 # =============================================================================
@@ -438,6 +429,9 @@ class TestBaseDefaultFailsClosed:
 
             def get_jwks(self):
                 return {"keys": []}
+
+            async def map_session_user(self, claims, *, access_token=None):
+                return {}
 
             def exchange_code_for_token(self, code, redirect_uri):
                 return {}

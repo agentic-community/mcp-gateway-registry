@@ -35,13 +35,15 @@ class TestAuthProviderInterface:
     def test_only_provider_specific_behavior_is_left_abstract(self):
         """A new IdP adapter must supply what genuinely differs -- and nothing else.
 
-        Token validation, JWKS retrieval, the M2M grant and AS metadata are
-        provider-specific: each IdP validates differently, publishes keys
-        differently, and shapes its metadata differently. The interactive OIDC
-        flows are NOT -- they are the same authorization-code/refresh/userinfo
-        dance everywhere, so they are inherited. If one of them shows up here
-        again it means a provider is re-implementing shared protocol mechanics,
-        which is how the six copies of this code drifted apart before.
+        Token validation, JWKS retrieval, the M2M grant, AS metadata and the
+        claims-to-session mapping are provider-specific: each IdP validates
+        differently, publishes keys differently, shapes its metadata differently,
+        and answers "who is this user and what groups do they have" from
+        different claims. The interactive OIDC flows are NOT -- they are the same
+        authorization-code/refresh/userinfo dance everywhere, so they are
+        inherited. If one of them shows up here again it means a provider is
+        re-implementing shared protocol mechanics, which is how the six copies of
+        this code drifted apart before.
         """
         import inspect
 
@@ -58,6 +60,7 @@ class TestAuthProviderInterface:
             "get_jwks",
             "get_m2m_token",
             "authorization_server_metadata",
+            "map_session_user",
         }
 
 
@@ -77,6 +80,17 @@ class TestConcreteImplementation:
 
             def get_jwks(self) -> dict[str, Any]:
                 return {"keys": []}
+
+            async def map_session_user(
+                self, claims: dict[str, Any], *, access_token: str | None = None
+            ) -> dict[str, Any]:
+                return {
+                    "username": "test",
+                    "email": None,
+                    "name": None,
+                    "subject": "test",
+                    "groups": [],
+                }
 
             def exchange_code_for_token(self, code: str, redirect_uri: str) -> dict[str, Any]:
                 return {"access_token": "test"}
@@ -139,6 +153,9 @@ class TestProtectedResourceMetadataDefault:
                 return {}
 
             def get_jwks(self):
+                return {}
+
+            async def map_session_user(self, claims, *, access_token=None):
                 return {}
 
             def exchange_code_for_token(self, code, redirect_uri):
@@ -221,6 +238,9 @@ class TestProtectedResourceMetadataDefault:
                 return {}
 
             def get_jwks(self):
+                return {}
+
+            async def map_session_user(self, claims, *, access_token=None):
                 return {}
 
             def exchange_code_for_token(self, code, redirect_uri):

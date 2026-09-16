@@ -365,6 +365,30 @@ class OktaProvider(AuthProvider):
             "scopes_supported": ["openid", "email", "profile", "groups"],
         }
 
+    async def map_session_user(
+        self,
+        claims: dict[str, Any],
+        *,
+        access_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Map verified Okta id_token claims onto the session identity.
+
+        Okta's userinfo endpoint does NOT return groups, which is why the login
+        flow reads them from the verified id_token instead.
+        """
+        return {
+            "username": claims.get("preferred_username")
+            or claims.get("email")
+            or claims.get("sub"),
+            "email": claims.get("email"),
+            "name": claims.get("name") or claims.get("given_name"),
+            "subject": claims.get("sub"),
+            "groups": normalize_groups_claim(
+                claims.get("groups"),
+                source="okta session groups",
+            ),
+        }
+
     def get_provider_info(self) -> dict[str, Any]:
         """Get provider-specific information.
 

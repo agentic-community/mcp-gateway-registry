@@ -488,6 +488,29 @@ class KeycloakProvider(AuthProvider):
         except Exception:
             return False
 
+    async def map_session_user(
+        self,
+        claims: dict[str, Any],
+        *,
+        access_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Map verified Keycloak id_token claims onto the session identity.
+
+        Keycloak issues ``preferred_username`` (the realm login name) and puts
+        realm/client roles in ``groups`` when the realm is configured with a
+        groups mapper.
+        """
+        return {
+            "username": claims.get("preferred_username") or claims.get("sub"),
+            "email": claims.get("email"),
+            "name": claims.get("name") or claims.get("given_name"),
+            "subject": claims.get("sub"),
+            "groups": _extract_keycloak_groups(
+                claims,
+                source="keycloak session groups",
+            ),
+        }
+
     def get_provider_info(self) -> dict[str, Any]:
         """Get provider-specific information."""
         return {

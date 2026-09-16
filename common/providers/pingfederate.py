@@ -371,6 +371,33 @@ class PingFederateProvider(AuthProvider):
         """
         return self._get_openid_configuration()
 
+    async def map_session_user(
+        self,
+        claims: dict[str, Any],
+        *,
+        access_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Map verified PingFederate id_token claims onto the session identity.
+
+        The groups claim NAME is deployment-specific (PINGFEDERATE_GROUPS_CLAIM,
+        default ``groups``): PingFederate installs commonly surface directory
+        memberships under a custom claim such as ``memberOf``. Reading the
+        literal "groups" everywhere would hand those users an empty session.
+        """
+        groups_claim = os.getenv("PINGFEDERATE_GROUPS_CLAIM", "groups")
+        return {
+            "username": claims.get("preferred_username")
+            or claims.get("email")
+            or claims.get("sub"),
+            "email": claims.get("email"),
+            "name": claims.get("name") or claims.get("given_name"),
+            "subject": claims.get("sub"),
+            "groups": normalize_groups_claim(
+                claims.get(groups_claim),
+                source="pingfederate session groups",
+            ),
+        }
+
     def get_provider_info(self) -> dict[str, Any]:
         """Get provider-specific information.
 

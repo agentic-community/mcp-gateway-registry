@@ -7,7 +7,7 @@ from typing import Any
 import jwt
 import requests
 
-from .base import AuthProvider, IdTokenVerificationError, normalize_groups_claim
+from .base import AuthProvider, normalize_groups_claim
 
 # Constants for self-signed token validation
 JWT_ISSUER = os.environ.get("JWT_ISSUER", "mcp-auth-server")
@@ -278,82 +278,6 @@ class Auth0Provider(AuthProvider):
             id_token, [self.issuer], [self.client_id], expected_nonce=expected_nonce
         )
 
-    def extract_user_from_tokens(
-        self,
-        token_data: dict[str, Any],
-        expected_nonce: str | None = None,
-    ) -> dict[str, Any]:
-        """Extract user information from Auth0 token response.
-
-        Parses the ID token from the OAuth2 token exchange response to extract
-        user identity and group memberships. The ID token is validated for
-        issuer and audience claims to prevent token forgery.
-
-        Groups are extracted from a custom namespaced claim (e.g.,
-        'https://mcp-gateway/groups') which must be configured via an
-        Auth0 Action or Rule. If no groups are found, falls back to the
-        'permissions' claim from Auth0 RBAC.
-
-        Args:
-            token_data: Token response from Auth0 containing 'id_token'
-                and 'access_token' keys
-            expected_nonce: The nonce bound to this login. When not ``None`` the
-                verified id_token's ``nonce`` claim must match it (replay
-                protection).
-
-        Returns:
-            Dictionary containing:
-                - username: User's nickname, email, or sub claim
-                - email: User's email address
-                - name: User's display name
-                - groups: List of group memberships
-                - subject: The id_token ``sub`` (the egress vault key)
-
-        Raises:
-            ValueError: The ID token is missing or a group claim has an invalid type.
-            IdTokenVerificationError: If the ID token is present but fails
-                cryptographic verification (signature/issuer/audience/expiry).
-                Callers MUST fail closed on this error.
-        """
-        if "id_token" not in token_data:
-            raise ValueError("Missing ID token in Auth0 response")
-
-        try:
-            # Cryptographically verify the ID token against Auth0's JWKS
-            # (signature + issuer + audience + expiry) before trusting any
-            # claim. The gateway's client_id is the id_token 'aud' for Auth0.
-            id_token_claims = self.validate_id_token(
-                token_data["id_token"], expected_nonce=expected_nonce
-            )
-            logger.info(f"Auth0 ID token claims decoded for sub: {id_token_claims.get('sub')}")
-
-            # Validate the primary claim before the permissions fallback, just
-            # as bearer validation does. A falsy malformed claim must deny login.
-            groups = normalize_groups_claim(
-                id_token_claims.get(self.groups_claim), source="auth0 id_token groups"
-            )
-            if not groups:
-                groups = normalize_groups_claim(
-                    id_token_claims.get("permissions"), source="auth0 id_token permissions"
-                )
-
-            return {
-                "username": id_token_claims.get("nickname")
-                or id_token_claims.get("email")
-                or id_token_claims.get("sub"),
-                "email": id_token_claims.get("email"),
-                "name": id_token_claims.get("name") or id_token_claims.get("given_name"),
-                "groups": groups,
-                # Persisted as the session subject: the egress vault keys on it.
-                "subject": id_token_claims.get("sub"),
-            }
-
-        except IdTokenVerificationError:
-            # Propagate the verification failure unchanged so the caller can
-            # fail closed (deny the login) rather than fall back to an
-            # unverified identity source.
-            raise
-
     def authorization_server_metadata(self) -> dict[str, Any]:
         """Return Auth0's RFC 8414 metadata.
 
@@ -384,6 +308,49 @@ class Auth0Provider(AuthProvider):
             "id_token_signing_alg_values_supported": ["RS256"],
             "scopes_supported": ["openid", "email", "profile"],
         }
+
+    def _map_session_claims(
+        self,
+        claims: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Map already-verified Auth0 claims through one canonical path."""
+        groups = normalize_groups_claim(
+            claims.get(self.groups_claim),
+            source="auth0 session groups",
+        )
+        if not groups:
+            groups = normalize_groups_claim(
+                claims.get("permissions"),
+                source="auth0 session permissions",
+            )
+        return {
+            "username": claims.get("nickname") or claims.get("email") or claims.get("sub"),
+            "email": claims.get("email"),
+            "name": claims.get("name") or claims.get("given_name"),
+            "subject": claims.get("sub"),
+            "groups": groups,
+        }
+
+    def extract_user_from_tokens(
+        self,
+        token_data: dict[str, Any],
+        expected_nonce: str | None = None,
+    ) -> dict[str, Any]:
+        """Verify a legacy token response, then use the canonical mapper."""
+        id_token = token_data.get("id_token")
+        if not isinstance(id_token, str) or not id_token:
+            raise ValueError("Missing ID token in Auth0 response")
+        claims = self.validate_id_token(id_token, expected_nonce=expected_nonce)
+        return self._map_session_claims(claims)
+
+    async def map_session_user(
+        self,
+        claims: dict[str, Any],
+        *,
+        access_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Map verified Auth0 id_token claims onto the session identity."""
+        return self._map_session_claims(claims)
 
     def get_provider_info(self) -> dict[str, Any]:
         """Get provider-specific information.

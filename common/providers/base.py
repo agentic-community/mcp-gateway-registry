@@ -905,9 +905,45 @@ class AuthProvider(ABC):
         )
 
     @abstractmethod
+    async def map_session_user(
+        self,
+        claims: dict[str, Any],
+        *,
+        access_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Map this IdP's VERIFIED claims onto the gateway's session identity.
+
+        Every IdP answers the same five questions with different claims: who is
+        this, what is their email, what do we display, what stable subject do we
+        key on, and which groups do they carry. That mapping is the one piece of
+        the login flow that genuinely cannot be shared -- Entra may put groups in
+        ``roles``, PingFederate in a deployment-configured claim, Cognito in the
+        access token -- so it belongs to the adapter that knows the IdP, not to
+        the callback route.
+
+        SECURITY: ``claims`` MUST already be cryptographically verified. The
+        caller verifies (signature, issuer, audience, expiry, nonce) at a single
+        fail-closed chokepoint and passes the result here; an implementation must
+        never re-derive identity from an unverified token.
+
+        Args:
+            claims: Verified id_token claims (or, for Cognito, the verified
+                access-token validation result).
+            access_token: The access token, for the rare provider that must call
+                the IdP again to complete the mapping -- Entra resolves group
+                overage through Microsoft Graph. Never used as a claim source.
+
+        Returns:
+            Dictionary with ``username``, ``email``, ``name``, ``subject`` and
+            ``groups``. ``groups`` is always a list, never None: an absent claim
+            means "no groups", and a caller must not have to distinguish that
+            from a mapping failure.
+        """
+        pass
+
     def get_provider_info(self) -> dict[str, Any]:
         """Return non-secret provider metadata used by auth-server routes."""
-        pass
+        raise NotImplementedError(f"{type(self).__name__} does not implement get_provider_info()")
 
     @abstractmethod
     def get_m2m_token(

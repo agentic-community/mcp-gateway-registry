@@ -130,7 +130,6 @@ from common.providers.base import normalize_groups_claim
 from common.providers.cognito import resolve_cognito_domain_prefix
 from common.providers.entra import GraphGroupLookupError, configure_obo_exchange
 from common.providers.factory import get_auth_provider
-from common.providers.keycloak import _extract_keycloak_groups
 from common.request_origin import origin_of_url, origin_refusal
 from common.request_utils import get_client_ip
 from common.response_redaction import (
@@ -234,6 +233,11 @@ MAX_LOGOUT_URL_LENGTH: int = 2000
 # Recognized transport route tails for legacy URL parsing and direct proxy
 # routing; a trusted registered path can itself end in one of these names.
 MCP_TRANSPORT_ENDPOINTS: frozenset[str] = frozenset({"mcp", "sse", "messages"})
+
+# Providers whose callback identity comes from a nonce-bound, verified id_token.
+_OIDC_ID_TOKEN_PROVIDERS: frozenset[str] = frozenset(
+    {"keycloak", "entra", "okta", "auth0", "pingfederate"}
+)
 
 # Rate limiting for token generation (simple in-memory counter)
 user_token_generation_counts: dict[str, int] = {}
@@ -7663,377 +7667,100 @@ async def oauth2_callback(
         logger.info(f"Token data keys: {list(token_data.keys())}")
         entra_graph_groups_resolved = False
 
-        # For Cognito and Keycloak, try to extract user info from JWT tokens
-        if provider in ["cognito", "keycloak"]:
-            try:
-                if provider == "cognito":
-                    # Extract Cognito configuration from environment
-                    user_pool_id = os.environ.get("COGNITO_USER_POOL_ID")
-                    client_id = provider_config["client_id"]
-                    region = os.environ.get("AWS_REGION", "us-east-1")
-
-                    if user_pool_id and client_id:
-                        # Use our existing token validation to get groups from JWT
-                        validator = SimplifiedCognitoValidator(region)
-                        token_validation = validator.validate_token(
-                            token_data["access_token"], user_pool_id, client_id, region
-                        )
-
-                        logger.debug(
-                            "Cognito token validation succeeded (groups=%d)",
-                            len(token_validation.get("groups", []) or []),
-                        )
-
-                        # Extract user info from token validation
-                        mapped_user = {
-                            "username": token_validation.get("username"),
-                            "email": token_validation.get(
-                                "username"
-                            ),  # Cognito username is usually email
-                            "name": token_validation.get("username"),
-                            # The immutable Cognito sub. Never the username:
-                            # Cognito frees a username for reuse when its user
-                            # is deleted, and the egress vault keys on this.
-                            "subject": token_validation.get("sub"),
-                            "groups": token_validation.get("groups", []),
-                        }
-                        logger.info(
-                            "User extracted from Cognito JWT token: %s",
-                            safe_identity_summary(mapped_user),
-                        )
-                    else:
-                        logger.warning(
-                            "Missing Cognito configuration for JWT validation, falling back to userInfo"
-                        )
-                        raise ValueError("Missing Cognito config")
-                elif provider == "keycloak":
-                    # For Keycloak, verify the ID token and extract user info.
-                    if "id_token" in token_data:
-                        # Verify signature/issuer/audience/expiry against the
-                        # realm JWKS before trusting any claim. A present but
-                        # unverifiable id_token denies the login (fail closed);
-                        # we never fall back to unverified claims.
-                        id_token_claims = _verify_id_token_or_deny(
-                            "keycloak", token_data["id_token"], expected_nonce=expected_nonce
-                        )
-                        logger.info(
-                            "Keycloak ID token verified: %s",
-                            safe_identity_summary(id_token_claims),
-                        )
-
-                        keycloak_claims = id_token_claims
-                        # Extract user info from ID token claims
-                        mapped_user = {
-                            "username": id_token_claims.get("preferred_username")
-                            or id_token_claims.get("sub"),
-                            "email": id_token_claims.get("email"),
-                            "name": id_token_claims.get("name")
-                            or id_token_claims.get("given_name"),
-                            "subject": id_token_claims.get("sub"),
-                        }
-                        logger.info(
-                            "User extracted from Keycloak ID token: %s",
-                            safe_identity_summary(mapped_user),
-                        )
-                    else:
-                        logger.warning(
-                            "No ID token found in Keycloak response, falling back to userInfo"
-                        )
-                        raise ValueError("Missing ID token")
-
-            except HTTPException:
-                # A denied login (e.g. id_token verification failure) must not
-                # be swallowed by the userInfo fallback below. Fail closed.
-                raise
-            except Exception as e:
-                logger.warning(
-                    f"JWT token validation failed: {e}, falling back to userInfo endpoint"
+        # Verify provider tokens once, then let the adapter map only VERIFIED
+        # claims onto the session identity. A present but invalid id_token never
+        # falls back to userInfo.
+        adapter = None
+        try:
+            if provider == "cognito":
+                adapter = get_auth_provider(provider)
+                user_pool_id = os.environ.get("COGNITO_USER_POOL_ID")
+                client_id = provider_config["client_id"]
+                region = os.environ.get("AWS_REGION", "us-east-1")
+                if not (user_pool_id and client_id):
+                    raise ValueError("Missing Cognito config")
+                validator = SimplifiedCognitoValidator(region)
+                verified_claims = validator.validate_token(
+                    token_data["access_token"],
+                    user_pool_id,
+                    client_id,
+                    region,
                 )
-                # Fallback to userInfo endpoint (only reached when there is no
-                # id_token to verify, or for non-verification config errors).
-                user_info = await get_user_info(token_data["access_token"], provider_config)
-                logger.info(
-                    "User info fetched from %s userInfo: %s",
-                    provider,
-                    safe_identity_summary(user_info),
-                )
-                mapped_user = map_user_info(user_info, provider_config)
-                if provider == "keycloak":
-                    # Keep the authenticated source intact: generic mapping can
-                    # coerce malformed claims and cannot identify path provenance.
-                    keycloak_claims = user_info
-                logger.info(
-                    "User mapped from %s userInfo: %s",
-                    provider,
-                    safe_identity_summary(mapped_user),
-                )
-        elif provider == "entra":
-            # Entra login requires an ID token; a userinfo-only response cannot
-            # supply this flow's verified nonce and group claims.
-            try:
-                if "id_token" in token_data:
-                    from common.providers.entra import EntraIdProvider
-
-                    # Verify signature/issuer/audience/expiry against the tenant
-                    # JWKS before trusting any claim. A present but unverifiable
-                    # id_token denies the login (fail closed).
-                    id_token_claims = _verify_id_token_or_deny(
-                        "entra", token_data["id_token"], expected_nonce=expected_nonce
-                    )
-                    logger.info(
-                        "Entra ID token verified: %s",
-                        safe_identity_summary(id_token_claims),
-                    )
-
-                    # Inline claims remain authoritative unless the token signals
-                    # overage. Recover absent claims, including nested memberships.
-                    try:
-                        requested_scopes = temp_session_data.get("requested_scopes")
-                        graph_requested = (
-                            isinstance(requested_scopes, str)
-                            and "User.Read" in requested_scopes.split()
-                        )
-                        groups = await EntraIdProvider.resolve_groups(
-                            id_token_claims,
-                            token_data["access_token"],
-                            graph_requested=graph_requested,
-                        )
-                        # resolve_groups returns only a list. Distinguish a Graph
-                        # result from an inline claim or disabled recovery before
-                        # allowing the local user-group fallback below.
-                        from common.providers.entra import _group_recovery_enabled
-
-                        entra_graph_groups_resolved = (
-                            graph_requested
-                            and _group_recovery_enabled()
-                            and (
-                                EntraIdProvider.has_group_overage(id_token_claims)
-                                or not (
-                                    id_token_claims.get("groups") or id_token_claims.get("roles")
-                                )
-                            )
-                        )
-                    except GraphGroupLookupError as e:
-                        logger.warning("Entra login group recovery failed; reason=%s", e.reason)
-                        raise HTTPException(
-                            status_code=503, detail="Entra group lookup unavailable"
-                        ) from e
-                    except ValueError as e:
-                        raise HTTPException(
-                            status_code=401, detail="Invalid Entra group claims"
-                        ) from e
-
-                    mapped_user = {
-                        "username": id_token_claims.get("preferred_username")
-                        or id_token_claims.get("email")
-                        or id_token_claims.get("upn")
-                        or id_token_claims.get("sub"),
-                        "email": id_token_claims.get("email")
-                        or id_token_claims.get("preferred_username"),
-                        "name": id_token_claims.get("name") or id_token_claims.get("given_name"),
-                        "subject": id_token_claims.get("sub"),
-                        "groups": groups,
-                    }
-                    logger.info(
-                        "User extracted from Entra ID token: %s",
-                        safe_identity_summary(mapped_user),
-                    )
-                else:
-                    raise HTTPException(status_code=401, detail="Missing Entra ID token")
-
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.warning("Entra ID token processing failed; type=%s", type(e).__name__)
-                raise HTTPException(status_code=401, detail="Invalid Entra ID token") from e
-
-        elif provider == "okta":
-            # For Okta, verify the ID token to get groups (userinfo doesn't include groups)
-            try:
-                if "id_token" in token_data:
-                    # Verify signature/issuer/audience/expiry against the Okta
-                    # JWKS before trusting any claim. A present but unverifiable
-                    # id_token denies the login (fail closed).
-                    id_token_claims = _verify_id_token_or_deny(
-                        "okta", token_data["id_token"], expected_nonce=expected_nonce
-                    )
-                    logger.info(
-                        "Okta ID token verified: %s",
-                        safe_identity_summary(id_token_claims),
-                    )
-
-                    mapped_user = {
-                        "username": id_token_claims.get("preferred_username")
-                        or id_token_claims.get("email")
-                        or id_token_claims.get("sub"),
-                        "email": id_token_claims.get("email"),
-                        "name": id_token_claims.get("name") or id_token_claims.get("given_name"),
-                        "subject": id_token_claims.get("sub"),
-                        "groups": id_token_claims.get("groups", []),
-                    }
-                    logger.info(
-                        "User extracted from Okta ID token: %s",
-                        safe_identity_summary(mapped_user),
-                    )
-                else:
-                    logger.warning("No ID token found in Okta response, falling back to userInfo")
+            elif provider in _OIDC_ID_TOKEN_PROVIDERS:
+                adapter = get_auth_provider(provider)
+                if "id_token" not in token_data:
+                    if provider == "entra":
+                        raise HTTPException(status_code=401, detail="Missing Entra ID token")
                     raise ValueError("Missing ID token")
+                verified_claims = _verify_id_token_or_deny(
+                    provider,
+                    token_data["id_token"],
+                    expected_nonce=expected_nonce,
+                )
+                if provider == "entra":
+                    from common.providers.entra import EntraIdProvider, _group_recovery_enabled
 
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.warning(
-                    f"Okta ID token parsing failed: {e}, falling back to userInfo endpoint"
-                )
-                user_info = await get_user_info(token_data["access_token"], provider_config)
-                logger.info(
-                    "User info fetched from %s userInfo: %s",
-                    provider,
-                    safe_identity_summary(user_info),
-                )
-                mapped_user = map_user_info(user_info, provider_config)
-                logger.info(
-                    "User mapped from %s userInfo: %s",
-                    provider,
-                    safe_identity_summary(mapped_user),
-                )
-        elif provider == "auth0":
-            # For Auth0, delegate ID token parsing to the Auth0Provider
-            # which verifies signature/issuer/audience against the Auth0 JWKS
-            # and extracts groups from a custom namespaced claim configured via
-            # Auth0 Actions/Rules.
-            try:
-                if "id_token" in token_data:
-                    # A present id_token must verify; extraction internally calls
-                    # the JWKS-backed verifier and denies on failure (fail closed).
-                    auth0_provider = get_auth_provider("auth0")
-                    try:
-                        mapped_user = auth0_provider.extract_user_from_tokens(
-                            token_data, expected_nonce=expected_nonce
+                    requested_scopes = temp_session_data.get("requested_scopes")
+                    graph_requested = (
+                        isinstance(requested_scopes, str)
+                        and "User.Read" in requested_scopes.split()
+                    )
+                    groups = await EntraIdProvider.resolve_groups(
+                        verified_claims,
+                        token_data["access_token"],
+                        graph_requested=graph_requested,
+                    )
+                    entra_graph_groups_resolved = (
+                        graph_requested
+                        and _group_recovery_enabled()
+                        and (
+                            EntraIdProvider.has_group_overage(verified_claims)
+                            or not (verified_claims.get("groups") or verified_claims.get("roles"))
                         )
-                    except HTTPException:
-                        raise
-                    except Exception as e:
-                        # Any failure extracting/verifying a present id_token is a
-                        # tampering/config signal: deny, never fall back.
-                        logger.warning(f"ID token verification failed for {provider}: {e}")
-                        raise HTTPException(
-                            status_code=401, detail="ID token verification failed"
-                        ) from e
-                    logger.info(
-                        "User extracted from Auth0 ID token: %s",
-                        safe_identity_summary(mapped_user),
                     )
-                else:
-                    logger.warning("No ID token found in Auth0 response, falling back to userInfo")
-                    raise ValueError("Missing ID token")
+                    verified_claims = {**verified_claims, "groups": groups}
+            else:
+                raise ValueError(f"{provider} has no id_token flow")
 
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.warning(
-                    f"Auth0 ID token parsing failed: {e}, falling back to userInfo endpoint"
-                )
-                # Fallback to userInfo endpoint (only when no id_token present).
-                user_info = await get_user_info(token_data["access_token"], provider_config)
-                logger.info(
-                    "User info fetched from %s userInfo: %s",
-                    provider,
-                    safe_identity_summary(user_info),
-                )
-                mapped_user = map_user_info(user_info, provider_config)
-                logger.info(
-                    "User mapped from %s userInfo: %s",
-                    provider,
-                    safe_identity_summary(mapped_user),
-                )
-        elif provider == "pingfederate":
-            # For PingFederate, verify the ID token to get groups
-            try:
-                if "id_token" in token_data:
-                    # Verify signature/issuer/audience/expiry against the
-                    # discovered JWKS before trusting any claim. A present but
-                    # unverifiable id_token denies the login (fail closed).
-                    id_token_claims = _verify_id_token_or_deny(
-                        "pingfederate", token_data["id_token"], expected_nonce=expected_nonce
-                    )
-                    logger.info(
-                        "PingFederate ID token verified: %s",
-                        safe_identity_summary(id_token_claims),
-                    )
-
-                    groups_claim_name = os.getenv("PINGFEDERATE_GROUPS_CLAIM", "groups")
-                    mapped_user = {
-                        "username": id_token_claims.get("preferred_username")
-                        or id_token_claims.get("email")
-                        or id_token_claims.get("sub"),
-                        "email": id_token_claims.get("email"),
-                        "name": id_token_claims.get("name") or id_token_claims.get("given_name"),
-                        "subject": id_token_claims.get("sub"),
-                        "groups": id_token_claims.get(groups_claim_name, []),
-                    }
-                    logger.info(
-                        "User extracted from PingFederate ID token: %s",
-                        safe_identity_summary(mapped_user),
-                    )
-                else:
-                    logger.warning(
-                        "No ID token found in PingFederate response, falling back to userInfo"
-                    )
-                    raise ValueError("Missing ID token")
-
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.warning(
-                    f"PingFederate ID token parsing failed: {e}, falling back to userInfo endpoint"
-                )
-                user_info = await get_user_info(token_data["access_token"], provider_config)
-                logger.info(
-                    "User info fetched from %s userInfo: %s",
-                    provider,
-                    safe_identity_summary(user_info),
-                )
-                mapped_user = map_user_info(user_info, provider_config)
-                logger.info(
-                    "User mapped from %s userInfo: %s",
-                    provider,
-                    safe_identity_summary(mapped_user),
-                )
-        else:
-            # For other providers (e.g. GitHub, which is OAuth2, not OIDC, and
-            # never returns an id_token), use the userInfo endpoint: the
-            # access_token is authenticated by the IdP at its userInfo endpoint
-            # over TLS, and identity comes from that authenticated response.
-            #
-            # NOTE: any NEW OpenID Connect provider that returns an id_token
-            # MUST be given its own explicit branch above that routes through
-            # `_verify_id_token_or_deny(..., expected_nonce=expected_nonce)`.
-            # This userInfo path performs neither id_token signature
-            # verification nor nonce binding and must not be used to trust
-            # claims lifted from an unverified id_token.
-            user_info = await get_user_info(token_data["access_token"], provider_config)
-            logger.info(
-                "User info fetched from %s userInfo: %s",
-                provider,
-                safe_identity_summary(user_info),
+            if adapter is None:
+                raise RuntimeError(f"No session mapper for OIDC provider {provider}")
+            mapped_user = await adapter.map_session_user(
+                verified_claims,
+                access_token=token_data.get("access_token"),
             )
-            mapped_user = map_user_info(user_info, provider_config)
+            logger.info(
+                "User extracted from %s token: %s",
+                provider,
+                safe_identity_summary(mapped_user),
+            )
+        except GraphGroupLookupError as exc:
+            logger.warning("Entra login group recovery failed; reason=%s", exc.reason)
+            raise HTTPException(status_code=503, detail="Entra group lookup unavailable") from exc
+        except HTTPException:
+            raise
+        except Exception as exc:
+            if provider in _OIDC_ID_TOKEN_PROVIDERS and "id_token" in token_data:
+                logger.warning("%s verified-claim mapping failed", provider)
+                raise HTTPException(status_code=401, detail="Invalid ID token claims") from exc
+            logger.warning(
+                "%s token identity mapping unavailable; using userInfo endpoint",
+                provider,
+            )
+            user_info = await get_user_info(token_data["access_token"], provider_config)
+            if provider in _OIDC_ID_TOKEN_PROVIDERS:
+                if adapter is None:
+                    raise HTTPException(status_code=401, detail="OIDC mapper unavailable")
+                mapped_user = await adapter.map_session_user(
+                    user_info,
+                    access_token=token_data.get("access_token"),
+                )
+            else:
+                mapped_user = map_user_info(user_info, provider_config)
             logger.info(
                 "User mapped from %s userInfo: %s",
                 provider,
                 safe_identity_summary(mapped_user),
             )
-
-        if provider == "keycloak":
-            # Select from the same verified ID token or authenticated userInfo
-            # response before storing normalized groups in the session.
-            try:
-                mapped_user["groups"] = _extract_keycloak_groups(
-                    keycloak_claims, source="keycloak login groups"
-                )
-            except ValueError as e:
-                raise HTTPException(status_code=401, detail="Invalid Keycloak groups claim") from e
 
         _require_login_subject(provider, mapped_user, token_data)
 
