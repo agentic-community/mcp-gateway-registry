@@ -5,7 +5,6 @@ to track service accounts and their group mappings without hardcoding them in
 authorization server expressions.
 """
 
-import json
 import logging
 import os
 from datetime import datetime
@@ -18,6 +17,12 @@ from registry.schemas.okta_m2m_client import OktaM2MClient
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s,p%(process)s,{%(filename)s:%(lineno)d},%(levelname)s,%(message)s",
+)
+
+from .m2m_client_groups import (
+    load_client_groups_mapping,
+    read_client_groups,
+    write_client_groups,
 )
 
 logger = logging.getLogger(__name__)
@@ -37,52 +42,13 @@ OKTA_M2M_CLIENT_GROUPS_ENV = "OKTA_M2M_CLIENT_GROUPS"
 def _load_client_groups_mapping() -> dict[str, list[str]]:
     """Load the Okta M2M client-id -> groups mapping from the environment.
 
-    Reads ``OKTA_M2M_CLIENT_GROUPS`` as a JSON object mapping each client_id to
-    a list of group names. Fails closed: a malformed or unset value yields an
-    empty mapping (no client is auto-assigned any group). Entries whose value is
-    not a list of strings are dropped with a warning rather than trusted.
+    Thin wrapper over the shared parser so ``OKTA_M2M_CLIENT_GROUPS_ENV`` is the only
+    Okta-specific part. Fail-closed semantics live there.
 
     Returns:
         Mapping of client_id to the list of group names to assign.
     """
-    raw = os.environ.get(OKTA_M2M_CLIENT_GROUPS_ENV, "").strip()
-    if not raw:
-        return {}
-
-    try:
-        parsed = json.loads(raw)
-    except (ValueError, TypeError) as exc:
-        logger.error(
-            "%s is not valid JSON; no M2M client groups will be assigned: %s",
-            OKTA_M2M_CLIENT_GROUPS_ENV,
-            exc,
-        )
-        return {}
-
-    if not isinstance(parsed, dict):
-        logger.error(
-            "%s must be a JSON object of client_id -> [groups]; got %s. "
-            "No M2M client groups will be assigned.",
-            OKTA_M2M_CLIENT_GROUPS_ENV,
-            type(parsed).__name__,
-        )
-        return {}
-
-    mapping: dict[str, list[str]] = {}
-    for client_id, groups in parsed.items():
-        if (
-            isinstance(client_id, str)
-            and isinstance(groups, list)
-            and all(isinstance(g, str) for g in groups)
-        ):
-            mapping[client_id] = groups
-        else:
-            logger.warning(
-                "Ignoring malformed %s entry for client_id=%r (expected list[str])",
-                OKTA_M2M_CLIENT_GROUPS_ENV,
-                client_id,
-            )
-    return mapping
+    return load_client_groups_mapping(OKTA_M2M_CLIENT_GROUPS_ENV)
 
 
 class OktaM2MSync:
@@ -335,7 +301,7 @@ class OktaM2MSync:
         return clients
 
     async def get_client_groups(self, client_id: str) -> list[str]:
-        """Get groups for a specific client ID.
+        """Get groups for a specific Okta client ID.
 
         Args:
             client_id: Okta client ID
@@ -343,17 +309,14 @@ class OktaM2MSync:
         Returns:
             List of group names, empty if client not found
         """
-        doc = await self.collection.find_one({"client_id": client_id})
-        if doc:
-            return doc.get("groups", [])
-        return []
+        return await read_client_groups(self.collection, client_id)
 
     async def update_client_groups(
         self,
         client_id: str,
         groups: list[str],
     ) -> bool:
-        """Update groups for a specific client.
+        """Replace a Okta client's groups.
 
         Args:
             client_id: Okta client ID
@@ -362,33 +325,12 @@ class OktaM2MSync:
         Returns:
             True if updated, False if client not found
         """
-        result = await self.collection.update_one(
-            {"client_id": client_id},
-            {
-                "$set": {
-                    "groups": groups,
-                    "updated_at": datetime.utcnow(),
-                }
-            },
+        return await write_client_groups(
+            self.collection,
+            self.idp_collection,
+            client_id,
+            groups,
         )
-
-        # Also update in generic idp_m2m_clients collection
-        await self.idp_collection.update_one(
-            {"client_id": client_id},
-            {
-                "$set": {
-                    "groups": groups,
-                    "updated_at": datetime.utcnow(),
-                }
-            },
-        )
-
-        if result.modified_count > 0:
-            logger.info(f"Updated groups for client {client_id}: {groups}")
-            return True
-
-        logger.warning(f"Client {client_id} not found for update")
-        return False
 
 
 def get_okta_m2m_sync(db: AsyncIOMotorDatabase) -> OktaM2MSync | None:
