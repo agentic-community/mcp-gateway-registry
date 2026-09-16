@@ -4383,6 +4383,188 @@ async def health_check():
     return {"status": "healthy", "service": "simplified-auth-server"}
 
 
+def _enforce_resource_binding(
+    validation_result: dict[str, Any],
+    original_url: str,
+    request: Request | None = None,
+    registration: dict[str, Any] | None = None,
+    virtual_original_url: str = "",
+) -> None:
+    """Fail closed unless a resource token matches the selected route.
+
+    The route context is server-derived: the current nginx template supplies
+    virtual route markers, and ordinary locations clear client copies.
+    """
+    token_claims = validation_result.get("data") or {}
+    token_kind = token_claims.get(TOKEN_KIND_CLAIM)
+    validation_method = validation_result.get("method")
+    if token_kind is None:
+        if validation_method == AUTH_METHOD_SELF_SIGNED:
+            logger.warning(
+                "Self-signed token without token_kind claim rejected "
+                f"for user {hash_username(validation_result.get('username') or '')} "
+                "(token_kind is required on every self-signed token)"
+            )
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Token is missing the required token_kind claim. "
+                    "Re-issue the token from the current gateway."
+                ),
+                headers={"Connection": "close"},
+            )
+        # External IdP / session / static / federation: no token_kind
+        # and never has been — treat as user token, no warning.
+    elif token_kind == TokenKind.USER:
+        # Explicit no-op branch for clarity: user-kind tokens have no
+        # resource binding and reach the same enforcement path as a
+        # legacy/external-IdP token.
+        pass
+    elif token_kind == TokenKind.RESOURCE:
+        claim_type = token_claims.get(RESOURCE_TYPE_CLAIM)
+        claim_id = token_claims.get(RESOURCE_ID_CLAIM)
+        # Strip whitespace before the truthy check so a whitespace-only
+        # claim (e.g. ``resource_id: "   "``) is reported as "missing
+        # required claims" rather than giving a misleading
+        # "does not permit this request" error downstream.
+        if (
+            not isinstance(claim_type, str)
+            or not claim_type.strip()
+            or not isinstance(claim_id, str)
+            or not claim_id.strip()
+        ):
+            logger.warning(
+                f"Resource token for {hash_username(validation_result.get('username') or '')} "
+                "missing resource_type or resource_id claim"
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="Resource-bound token is missing required claims",
+                headers={"Connection": "close"},
+            )
+
+        # Fail-closed if the edge did not forward the original URL.
+        # Without it, we cannot determine which resource was requested,
+        # so a resource-bound token must not be accepted blindly.
+        if not original_url:
+            logger.warning(
+                f"Resource token for {hash_username(validation_result.get('username') or '')} "
+                "rejected: X-Original-URL header missing from subrequest"
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="Resource-bound token cannot be validated: request URL unavailable",
+                headers={"Connection": "close"},
+            )
+
+        request_path = urlparse(original_url).path
+        if not check_resource_token_allowed(request_path, root_path=REGISTRY_ROOT_PATH):
+            logger.warning(
+                f"Resource token for {hash_username(validation_result.get('username') or '')} "
+                f"rejected at blocked endpoint: {original_url}"
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="Resource-bound tokens cannot access this endpoint",
+                headers={"Connection": "close"},
+            )
+
+        # Introspection endpoints on the allow-list (e.g. /api/auth/me)
+        # are reachable by every token but do not classify to any
+        # (type, id) — they are utility endpoints, not resources.
+        # Accept here, before classification, so resource-bound tokens
+        # can verify themselves without tripping the "unclassifiable"
+        # check below.
+        if is_resource_token_introspection_path(request_path, root_path=REGISTRY_ROOT_PATH):
+            logger.info(f"Resource-bound token on introspection endpoint: {request_path}")
+        else:
+            classified = classify_request_url(request_path, root_path=REGISTRY_ROOT_PATH)
+            # Only the generated internal /_vs_auth_* location can forward
+            # this header: normal nginx /validate blocks clear it. Scope
+            # authorization above still checks the REAL backend URL/body.
+            # A virtual-bound resource token may reuse its verified ingress
+            # identity at that backend hop, but only for its own parent URI.
+            if virtual_original_url:
+                # virtual_original_url is non-empty only behind a current
+                # nginx template (_nginx_registration), and only the internal
+                # virtual-backend auth location asserts route mode "virtual".
+                parent_path = urlparse(virtual_original_url).path
+                parent = classify_request_url(parent_path, root_path=REGISTRY_ROOT_PATH)
+                if (
+                    registration is None
+                    or request is None
+                    or registration.get("route_mode") != "virtual"
+                    or not request.headers.get("X-Resolved-Upstream")
+                    or parent is None
+                    or parent[0] != ResourceType.VIRTUAL_SERVER
+                    or classified is None
+                    or classified[0] != ResourceType.SERVER
+                ):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Virtual backend binding could not be validated",
+                        headers={"Connection": "close"},
+                    )
+                classified = parent
+            if classified is None:
+                logger.warning(
+                    f"Resource token for "
+                    f"{hash_username(validation_result.get('username') or '')} "
+                    f"could not classify request URL: {original_url}"
+                )
+                raise HTTPException(
+                    status_code=403,
+                    detail="Resource-bound token cannot be used on this endpoint",
+                    headers={"Connection": "close"},
+                )
+
+            req_type, req_id = classified
+            # Compare normalized ids so the claim "foo" matches URL
+            # "/foo". ResourceType inherits from str so req_type ==
+            # claim_type compares string values.
+            # Use the same normalizer mint-side uses, so the claim is
+            # canonicalized identically on both ends (strips leading
+            # AND trailing slashes). Mint-side normalization guarantees
+            # the claim is already canonical, but re-normalizing at
+            # the edge keeps the two paths symmetric and prevents a
+            # future claim that slips through without canonicalization
+            # from silently failing comparison.
+            normalized_claim_id = normalize_resource_id(claim_id or "")
+            if req_type.value != claim_type or req_id != normalized_claim_id:
+                # Keep the specific binding details in the server log
+                # for operational debugging, but return a generic
+                # client-facing error so a leaked token does not
+                # disclose the exact resource it was issued for.
+                logger.warning(
+                    "Resource token binding mismatch for user "
+                    f"{hash_username(validation_result.get('username') or '')}: "
+                    f"claim={claim_type}:{normalized_claim_id}, "
+                    f"request={req_type}:{req_id}"
+                )
+                raise HTTPException(
+                    status_code=403,
+                    detail="Resource-bound token does not permit this request",
+                    headers={"Connection": "close"},
+                )
+            logger.info(f"Resource-bound token match: {claim_type}:{normalized_claim_id}")
+    else:
+        # Unknown ``token_kind`` value. Only this code is supposed to
+        # mint self-signed tokens (and it emits "user" or "resource").
+        # Anything else came from a forged claim (the attacker would
+        # need SECRET_KEY) or a future feature that has not yet been
+        # taught how to enforce. Fail-closed so the failure mode of
+        # an unexpected claim is "denied", not "silently admin".
+        logger.warning(
+            f"Unknown token_kind {token_kind!r} rejected for user "
+            f"{hash_username(validation_result.get('username') or '')}"
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="Token has an unrecognized token_kind claim",
+            headers={"Connection": "close"},
+        )
+
+
 def _mcp_trace_of(
     request: Request,
 ) -> McpSpanContext:
@@ -5464,195 +5646,15 @@ async def _validate_request(request: Request):
         else:
             logger.debug("No server information available, skipping scope validation")
 
-        # --- Resource-bound token enforcement ---
-        # Resource-bound tokens carry the claims `token_kind: "resource"`,
-        # `resource_type`, and `resource_id`. At the edge we:
-        #   1. Refuse to let a resource-bound token reach endpoints that
-        #      could escalate or bypass the binding
-        #      (/api/tokens/generate, /api/admin/*, /api/search/*).
-        #   2. Require the claims to match the (resource_type, resource_id)
-        #      parsed from the request URL. Mismatch = 403.
-        #
-        # Every self-signed token this server mints since carries
-        # a ``token_kind`` claim. Self-signed tokens WITHOUT the claim are
-        # either artifacts that outlived their deployment or forged
-        # attempts — neither is acceptable, so we reject hard.
-        #
-        # External IdP tokens (Cognito, Keycloak, Entra, Okta, Auth0) and
-        # session-cookie authentication do NOT produce a self-signed JWT;
-        # their ``validation_result["data"]`` does not contain
-        # ``token_kind`` by design, and they flow through the
-        # ``token_kind is None`` branch as unrestricted user tokens. The
-        # rejection therefore gates on ``validation_method`` being the
-        # self-signed method specifically — an external-IdP request without
-        # a ``token_kind`` claim is the normal, permanent behavior, not a
-        # legacy state.
-        token_claims = validation_result.get("data") or {}
-        token_kind = token_claims.get(TOKEN_KIND_CLAIM)
-        validation_method = validation_result.get("method")
-        if token_kind is None:
-            if validation_method == AUTH_METHOD_SELF_SIGNED:
-                logger.warning(
-                    "Self-signed token without token_kind claim rejected "
-                    f"for user {hash_username(validation_result.get('username') or '')} "
-                    "(token_kind is required on every self-signed token)"
-                )
-                raise HTTPException(
-                    status_code=403,
-                    detail=(
-                        "Token is missing the required token_kind claim. "
-                        "Re-issue the token from the current gateway."
-                    ),
-                    headers={"Connection": "close"},
-                )
-            # External IdP / session / static / federation: no token_kind
-            # and never has been — treat as user token, no warning.
-        elif token_kind == TokenKind.USER:
-            # Explicit no-op branch for clarity: user-kind tokens have no
-            # resource binding and reach the same enforcement path as a
-            # legacy/external-IdP token.
-            pass
-        elif token_kind == TokenKind.RESOURCE:
-            claim_type = token_claims.get(RESOURCE_TYPE_CLAIM)
-            claim_id = token_claims.get(RESOURCE_ID_CLAIM)
-            # Strip whitespace before the truthy check so a whitespace-only
-            # claim (e.g. ``resource_id: "   "``) is reported as "missing
-            # required claims" rather than giving a misleading
-            # "does not permit this request" error downstream.
-            if (
-                not isinstance(claim_type, str)
-                or not claim_type.strip()
-                or not isinstance(claim_id, str)
-                or not claim_id.strip()
-            ):
-                logger.warning(
-                    f"Resource token for {hash_username(validation_result.get('username') or '')} "
-                    "missing resource_type or resource_id claim"
-                )
-                raise HTTPException(
-                    status_code=403,
-                    detail="Resource-bound token is missing required claims",
-                    headers={"Connection": "close"},
-                )
-
-            # Fail-closed if the edge did not forward the original URL.
-            # Without it, we cannot determine which resource was requested,
-            # so a resource-bound token must not be accepted blindly.
-            if not original_url:
-                logger.warning(
-                    f"Resource token for {hash_username(validation_result.get('username') or '')} "
-                    "rejected: X-Original-URL header missing from subrequest"
-                )
-                raise HTTPException(
-                    status_code=403,
-                    detail="Resource-bound token cannot be validated: request URL unavailable",
-                    headers={"Connection": "close"},
-                )
-
-            request_path = urlparse(original_url).path
-            if not check_resource_token_allowed(request_path, root_path=REGISTRY_ROOT_PATH):
-                logger.warning(
-                    f"Resource token for {hash_username(validation_result.get('username') or '')} "
-                    f"rejected at blocked endpoint: {original_url}"
-                )
-                raise HTTPException(
-                    status_code=403,
-                    detail="Resource-bound tokens cannot access this endpoint",
-                    headers={"Connection": "close"},
-                )
-
-            # Introspection endpoints on the allow-list (e.g. /api/auth/me)
-            # are reachable by every token but do not classify to any
-            # (type, id) — they are utility endpoints, not resources.
-            # Accept here, before classification, so resource-bound tokens
-            # can verify themselves without tripping the "unclassifiable"
-            # check below.
-            if is_resource_token_introspection_path(request_path, root_path=REGISTRY_ROOT_PATH):
-                logger.info(f"Resource-bound token on introspection endpoint: {request_path}")
-            else:
-                classified = classify_request_url(request_path, root_path=REGISTRY_ROOT_PATH)
-                # Only the generated internal /_vs_auth_* location can forward
-                # this header: normal nginx /validate blocks clear it. Scope
-                # authorization above still checks the REAL backend URL/body.
-                # A virtual-bound resource token may reuse its verified ingress
-                # identity at that backend hop, but only for its own parent URI.
-                if virtual_original_url:
-                    # virtual_original_url is non-empty only behind a current
-                    # nginx template (_nginx_registration), and only the internal
-                    # virtual-backend auth location asserts route mode "virtual".
-                    parent_path = urlparse(virtual_original_url).path
-                    parent = classify_request_url(parent_path, root_path=REGISTRY_ROOT_PATH)
-                    if (
-                        registration["route_mode"] != "virtual"
-                        or not request.headers.get("X-Resolved-Upstream")
-                        or parent is None
-                        or parent[0] != ResourceType.VIRTUAL_SERVER
-                        or classified is None
-                        or classified[0] != ResourceType.SERVER
-                    ):
-                        raise HTTPException(
-                            status_code=403,
-                            detail="Virtual backend binding could not be validated",
-                            headers={"Connection": "close"},
-                        )
-                    classified = parent
-                if classified is None:
-                    logger.warning(
-                        f"Resource token for "
-                        f"{hash_username(validation_result.get('username') or '')} "
-                        f"could not classify request URL: {original_url}"
-                    )
-                    raise HTTPException(
-                        status_code=403,
-                        detail="Resource-bound token cannot be used on this endpoint",
-                        headers={"Connection": "close"},
-                    )
-
-                req_type, req_id = classified
-                # Compare normalized ids so the claim "foo" matches URL
-                # "/foo". ResourceType inherits from str so req_type ==
-                # claim_type compares string values.
-                # Use the same normalizer mint-side uses, so the claim is
-                # canonicalized identically on both ends (strips leading
-                # AND trailing slashes). Mint-side normalization guarantees
-                # the claim is already canonical, but re-normalizing at
-                # the edge keeps the two paths symmetric and prevents a
-                # future claim that slips through without canonicalization
-                # from silently failing comparison.
-                normalized_claim_id = normalize_resource_id(claim_id or "")
-                if req_type.value != claim_type or req_id != normalized_claim_id:
-                    # Keep the specific binding details in the server log
-                    # for operational debugging, but return a generic
-                    # client-facing error so a leaked token does not
-                    # disclose the exact resource it was issued for.
-                    logger.warning(
-                        "Resource token binding mismatch for user "
-                        f"{hash_username(validation_result.get('username') or '')}: "
-                        f"claim={claim_type}:{normalized_claim_id}, "
-                        f"request={req_type}:{req_id}"
-                    )
-                    raise HTTPException(
-                        status_code=403,
-                        detail="Resource-bound token does not permit this request",
-                        headers={"Connection": "close"},
-                    )
-                logger.info(f"Resource-bound token match: {claim_type}:{normalized_claim_id}")
-        else:
-            # Unknown ``token_kind`` value. Only this code is supposed to
-            # mint self-signed tokens (and it emits "user" or "resource").
-            # Anything else came from a forged claim (the attacker would
-            # need SECRET_KEY) or a future feature that has not yet been
-            # taught how to enforce. Fail-closed so the failure mode of
-            # an unexpected claim is "denied", not "silently admin".
-            logger.warning(
-                f"Unknown token_kind {token_kind!r} rejected for user "
-                f"{hash_username(validation_result.get('username') or '')}"
-            )
-            raise HTTPException(
-                status_code=403,
-                detail="Token has an unrecognized token_kind claim",
-                headers={"Connection": "close"},
-            )
+        # Enforce resource binding only after the selected route and scopes
+        # have been authenticated.
+        _enforce_resource_binding(
+            validation_result,
+            original_url,
+            request,
+            registration,
+            virtual_original_url,
+        )
 
         # Rate limiting (issue #295): enforced AFTER authorization, keyed on the
         # validated-token identity. No-op unless RATE_LIMITING_ENABLED. Raises 429
