@@ -869,21 +869,6 @@ class VirtualServerService:
         except Exception as e:
             logger.warning(f"Failed to index virtual server '{config.path}' for search: {e}")
 
-    async def _remove_from_search(
-        self,
-        path: str,
-    ) -> None:
-        """Remove a virtual server from the search index.
-
-        Args:
-            path: Virtual server path to remove
-        """
-        try:
-            search_repo = get_search_repository()
-            await search_repo.remove_entity(path)
-        except Exception as e:
-            logger.warning(f"Failed to remove virtual server '{path}' from search: {e}")
-
     async def _trigger_nginx_reload(self) -> bool:
         """Trigger nginx configuration regeneration.
 

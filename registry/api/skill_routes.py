@@ -61,6 +61,7 @@ from ..schemas.duplicate_check_models import (
     DuplicateCheckResult,
     SkillDuplicateCheckRequest,
 )
+from ..schemas.rating import RatingRequest
 from ..schemas.skill_models import (
     DiscoveryResponse,
     SkillCard,
@@ -127,12 +128,6 @@ logging.basicConfig(
     format="%(asctime)s,p%(process)s,{%(filename)s:%(lineno)d},%(levelname)s,%(message)s",
 )
 logger = logging.getLogger(__name__)
-
-
-class RatingRequest(BaseModel):
-    """Request model for rating a skill."""
-
-    rating: int
 
 
 class UpstreamHeadersUpdateRequest(BaseModel):

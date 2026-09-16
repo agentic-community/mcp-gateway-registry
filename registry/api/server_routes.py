@@ -52,6 +52,7 @@ from ..core.schemas import (
     OAuthDiscoveryConfigRequest,
 )
 from ..observability.meters import registry_asset_id_supplied_total
+from ..schemas.rating import RatingRequest
 from ..schemas.registry_card import LifecycleStatus
 from ..schemas.server_update_models import (
     SERVER_REGISTRANT_ONLY_FIELDS,
@@ -109,10 +110,6 @@ from ._etag_utils import parse_if_match, updated_ms, weak_etag_for_timestamp
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-
-class RatingRequest(BaseModel):
-    rating: int
 
 
 # Templates
@@ -2872,18 +2869,9 @@ async def internal_remove_service(
             },
         )
 
-    logger.debug("INTERNAL REMOVE: Service removed successfully, updating search index")
-
-    # Remove from DocumentDB search index
-    try:
-        from ..repositories.factory import get_search_repository
-
-        search_repo = get_search_repository()
-        await search_repo.remove_entity(service_path)
-    except Exception as e:
-        logger.warning(f"Failed to remove search index for {service_path}: {e}")
-
-    logger.debug("INTERNAL REMOVE: Regenerating Nginx configuration")
+    # server_service.remove_server already removed the embedding before deleting
+    # the document, aborting the delete if that failed (issue #1145).
+    logger.debug("INTERNAL REMOVE: Service removed successfully, regenerating Nginx configuration")
 
     # Flush nginx config immediately (delete must take effect before response)
     from ..core.nginx_service import nginx_reload_scheduler

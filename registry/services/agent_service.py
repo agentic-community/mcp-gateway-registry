@@ -501,33 +501,6 @@ class AgentService:
         """
         return await self._repo.get_all_states()
 
-    async def index_agent(
-        self,
-        agent_card: AgentCard,
-    ) -> None:
-        """
-        Add agent to search index.
-
-        Args:
-            agent_card: Agent card to index
-        """
-        try:
-            agent_data = agent_card.model_dump(mode="json")
-            is_enabled = await self.is_agent_enabled(agent_card.path)
-            # NOTE: `index_entity` is not defined on any SearchRepository backend;
-            # this unused method's body is a latent bug (the call raises
-            # AttributeError at runtime, swallowed by the surrounding except).
-            # Preserving existing behavior; ignore the attr-defined error here.
-            await self._search_repo.index_entity(  # type: ignore[attr-defined]
-                entity_path=agent_card.path,
-                entity_data=agent_data,
-                entity_type="a2a_agent",
-                is_enabled=is_enabled,
-            )
-            logger.info(f"Indexed agent '{agent_card.name}' in search")
-        except Exception as e:
-            logger.error(f"Failed to index agent: {e}", exc_info=True)
-
     async def get_agent_info(
         self,
         path: str,

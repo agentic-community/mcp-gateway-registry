@@ -27,7 +27,7 @@ from fastapi import (
     status,
 )
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 from common.audit.request_id import sanitize_correlation_id
 from common.auth.resource_binding import normalize_request_path
@@ -67,6 +67,7 @@ from ..schemas.duplicate_check_models import (
     AgentDuplicateCheckRequest,
     DuplicateCheckResult,
 )
+from ..schemas.rating import RatingRequest
 from ..services._asset_id import (
     InvalidAssetIdError,
     check_caller_supplied_id_allowed,
@@ -271,10 +272,6 @@ async def _perform_agent_security_scan_on_registration(
             registration_type="agent",
         )
         return True  # Agent remains enabled on scan error
-
-
-class RatingRequest(BaseModel):
-    rating: int
 
 
 def _build_agent_health_urls(
@@ -3219,12 +3216,10 @@ async def delete_agent(
             content={"detail": "Failed to delete agent"},
         )
 
-    try:
-        search_repo = get_search_repository()
-        await search_repo.remove_entity(path)
-    except Exception as e:
-        logger.warning(f"Failed to remove search index for {path}: {e}")
-
+    # The embedding is removed by agent_service.delete_agent BEFORE the document
+    # is deleted, and a failure there aborts the delete (issue #1145). No
+    # best-effort second pass here: it would swallow exactly the failure the
+    # guarded removal is designed to surface.
     logger.info(f"Agent at path '{path}' deleted by user '{user_context['username']}'")
 
     asyncio.create_task(

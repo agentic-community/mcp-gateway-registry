@@ -18,7 +18,6 @@ from fastapi import (
     Request,
     status,
 )
-from pydantic import BaseModel
 
 from common.exceptions import (
     VirtualServerAlreadyExistsError,
@@ -31,6 +30,7 @@ from ..audit.context import set_audit_action
 from ..auth.asset_permissions import can_view_all
 from ..auth.csrf import verify_csrf_token_flexible
 from ..auth.dependencies import nginx_proxied_auth
+from ..schemas.rating import RatingRequest
 from ..schemas.virtual_server_models import (
     CreateVirtualServerRequest,
     ToggleVirtualServerRequest,
@@ -267,12 +267,6 @@ async def get_virtual_server_tools(
 
 
 # --- Rating Endpoints (must be before catch-all GET) ---
-
-
-class RatingRequest(BaseModel):
-    """Request model for rating a virtual server."""
-
-    rating: int
 
 
 @router.post(

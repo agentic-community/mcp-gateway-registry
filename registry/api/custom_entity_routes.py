@@ -33,6 +33,7 @@ from ..schemas.custom_entity_models import (
     CustomEntityRecord,
     CustomEntityUpdate,
 )
+from ..schemas.rating import RatingRequest
 from ..services.custom_entity_errors import (
     CustomEntityNotFoundError,
     CustomEntityValidationError,
@@ -69,12 +70,6 @@ UUID_PARAM = Path(
     ...,
     pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
 )
-
-
-class RatingRequest(BaseModel):
-    """Body for POST /api/custom/{type}/{uuid}/rate."""
-
-    rating: int
 
 
 class UpstreamHeadersUpdateRequest(BaseModel):
