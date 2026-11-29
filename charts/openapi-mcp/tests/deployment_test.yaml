@@ -5,7 +5,7 @@ release:
   name: test
   namespace: default
 tests:
-  - it: renders one pod with the pinned global image and port 9876
+  - it: renders one pod with a pinned global image and port 9876
     asserts:
       - isKind:
           of: Deployment
@@ -15,12 +15,24 @@ tests:
       - equal:
           path: spec.strategy.type
           value: Recreate
-      - equal:
+      # Assert the repository and a semver tag rather than hardcoding a release
+      # number: global.image.tag advances on every release, and pinning a literal
+      # version broke this suite when 1.39.0 bumped values.yaml. The override case
+      # below sets image.tag explicitly to cover tag plumbing.
+      - matchRegex:
           path: spec.template.spec.containers[0].image
-          value: public.ecr.aws/p3v1o3c6/openapi-mcp:1.38.2
+          pattern: "^public\\.ecr\\.aws/p3v1o3c6/openapi-mcp:[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$"
       - equal:
           path: spec.template.spec.containers[0].ports[0].containerPort
           value: 9876
+
+  - it: honors an explicit image.tag override
+    set:
+      image.tag: 9.9.9
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: public.ecr.aws/p3v1o3c6/openapi-mcp:9.9.9
 
   - it: probes /health on the http port
     asserts:
