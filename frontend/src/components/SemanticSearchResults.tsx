@@ -9,8 +9,6 @@ import {
   ArrowDownTrayIcon
 } from '@heroicons/react/24/outline';
 import axios from 'axios';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import {
   SemanticServerHit,
   SemanticToolHit,
@@ -21,7 +19,10 @@ import {
 } from '../hooks/useSemanticSearch';
 import { humanize } from '../utils/humanize';
 import { isSafeUrl } from '../utils/safeUrl';
-import { SafeLink, safeMarkdownAnchor } from './SafeLink';
+import { SafeLink } from './SafeLink';
+import SkillMdView from './SkillMdView';
+import type { SkillMdContentResponse } from '../types/skill';
+import { SkillMdDocument, toSkillMdDocument } from '../utils/skillMdDocument';
 import ServerConfigModal from './ServerConfigModal';
 import AgentDetailsModal from './AgentDetailsModal';
 import type { Server } from './ServerCard';
@@ -94,32 +95,6 @@ const ToolSchemaModal: React.FC<ToolSchemaModalProps> = ({
     </div>
   );
 };
-
-// Helper function to parse YAML frontmatter from markdown
-const parseYamlFrontmatter = (content: string): { frontmatter: Record<string, string> | null; body: string } => {
-  const frontmatterRegex = /^---\s*\n([\s\S]*?)\n---\s*\n([\s\S]*)$/;
-  const match = content.match(frontmatterRegex);
-
-  if (match) {
-    const yamlContent = match[1];
-    const body = match[2];
-    const frontmatter: Record<string, string> = {};
-    const lines = yamlContent.split('\n');
-    for (const line of lines) {
-      const colonIndex = line.indexOf(':');
-      if (colonIndex > 0) {
-        const key = line.substring(0, colonIndex).trim();
-        const value = line.substring(colonIndex + 1).trim();
-        if (key && value) {
-          frontmatter[key] = value;
-        }
-      }
-    }
-    return { frontmatter: Object.keys(frontmatter).length > 0 ? frontmatter : null, body };
-  }
-  return { frontmatter: null, body: content };
-};
-
 
 interface ServerDetailsModalProps {
   server: SemanticServerHit;
@@ -260,7 +235,9 @@ const SkillContentModal: React.FC<SkillContentModalProps> = ({
   onClose
 }) => {
   const [loading, setLoading] = useState(false);
-  const [content, setContent] = useState<string | null>(null);
+  // The registry splits and parses the frontmatter; see utils/skillMdDocument.
+  const [skillMd, setSkillMd] = useState<SkillMdDocument | null>(null);
+  const content = skillMd?.content || null;
   const [error, setError] = useState<string | null>(null);
 
   useEscapeKey(onClose, isOpen);
@@ -268,7 +245,7 @@ const SkillContentModal: React.FC<SkillContentModalProps> = ({
   // Fetch content when modal opens
   React.useEffect(() => {
     if (!isOpen) {
-      setContent(null);
+      setSkillMd(null);
       setError(null);
       return;
     }
@@ -281,8 +258,8 @@ const SkillContentModal: React.FC<SkillContentModalProps> = ({
         const apiPath = skill.path.startsWith('/skills/')
           ? skill.path.replace('/skills/', '/')
           : skill.path;
-        const response = await axios.get(`/api/skills${apiPath}/content`);
-        setContent(response.data.content);
+        const response = await axios.get<SkillMdContentResponse>(`/api/skills${apiPath}/content`);
+        setSkillMd(toSkillMdDocument(response.data));
       } catch (err: any) {
         console.error('Failed to fetch SKILL.md content:', err);
         setError(err.response?.data?.detail || 'Failed to load SKILL.md content');
@@ -315,8 +292,6 @@ const SkillContentModal: React.FC<SkillContentModalProps> = ({
       URL.revokeObjectURL(url);
     }
   };
-
-  const { frontmatter, body } = content ? parseYamlFrontmatter(content) : { frontmatter: null, body: '' };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
@@ -407,32 +382,8 @@ const SkillContentModal: React.FC<SkillContentModalProps> = ({
                 </p>
               )}
             </div>
-          ) : content ? (
-            <>
-              {/* YAML Frontmatter Table */}
-              {frontmatter && (
-                <div className="mb-6 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
-                  <table className="w-full text-sm">
-                    <tbody>
-                      {Object.entries(frontmatter).map(([key, value]) => (
-                        <tr key={key} className="border-b border-gray-200 dark:border-gray-700 last:border-b-0">
-                          <td className="px-4 py-2 bg-gray-50 dark:bg-gray-900/50 font-medium text-gray-700 dark:text-gray-300 w-1/4">
-                            {key}
-                          </td>
-                          <td className="px-4 py-2 text-gray-900 dark:text-white">
-                            {value}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-              {/* Markdown Body */}
-              <div className="prose prose-sm dark:prose-invert max-w-none prose-headings:text-skill-800 dark:prose-headings:text-skill-200 prose-a:text-skill-600 dark:prose-a:text-skill-400 prose-code:bg-gray-100 dark:prose-code:bg-gray-900 prose-code:px-1 prose-code:py-0.5 prose-code:rounded prose-pre:bg-gray-100 dark:prose-pre:bg-gray-900">
-                <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: safeMarkdownAnchor }}>{body}</ReactMarkdown>
-              </div>
-            </>
+          ) : skillMd && content ? (
+            <SkillMdView skillMd={skillMd} />
           ) : (
             <div className="text-center py-12 text-fg-muted">
               <p>Could not load SKILL.md content.</p>
