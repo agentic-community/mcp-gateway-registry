@@ -1,5 +1,6 @@
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
+import axios from 'axios';
 
 // react-markdown / remark-gfm are ESM-only; mock them (matches SkillResources.test).
 jest.mock('react-markdown', () => {
@@ -144,5 +145,42 @@ describe('SemanticSearchResults', () => {
     );
     expect(screen.getByText(/Matching Skills/)).toBeInTheDocument();
     expect(screen.getByText('doc-writer')).toBeInTheDocument();
+  });
+
+  it('shows the registry-parsed description in the SKILL.md modal', async () => {
+    const getSpy = jest.spyOn(axios, 'get').mockResolvedValue({
+      data: {
+        content: '---\ndescription: >\n  First line\n  second line.\n---\n# Doc Writer\n',
+        frontmatter: { description: 'First line second line.\n' },
+        frontmatter_raw: 'description: >\n  First line\n  second line.\n',
+        body: '# Doc Writer\n',
+      },
+    });
+    try {
+      render(
+        <SemanticSearchResults
+          {...baseProps}
+          skills={[
+            {
+              skill_name: 'doc-writer',
+              path: '/skills/doc-writer',
+              description: 'writes docs',
+              relevance_score: 0.7,
+              visibility: 'public',
+              is_enabled: true,
+              tags: [],
+            } as any,
+          ]}
+        />,
+      );
+
+      fireEvent.click(screen.getByTitle('View SKILL.md content'));
+
+      const keyCell = await screen.findByText('description', { selector: 'td' });
+      expect(getSpy).toHaveBeenCalledWith('/api/skills/doc-writer/content');
+      expect(keyCell.nextElementSibling?.textContent).toBe('First line second line.');
+    } finally {
+      getSpy.mockRestore();
+    }
   });
 });

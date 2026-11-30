@@ -112,3 +112,38 @@ export interface Skill {
   is_read_only?: boolean;
   ard_source_url?: string;
 }
+
+
+/**
+ * A value in a SKILL.md frontmatter mapping as the registry parses it. The
+ * registry's data-only YAML loader keeps every scalar a string, so these are
+ * the only shapes it returns.
+ */
+export type SkillFrontmatterValue =
+  | string
+  | SkillFrontmatterValue[]
+  | { [key: string]: SkillFrontmatterValue };
+
+
+export type SkillFrontmatter = { [key: string]: SkillFrontmatterValue };
+
+
+/**
+ * Response of GET /api/skills/{path}/content for SKILL.md itself.
+ * Mirrors registry/api/skill_routes.py::get_skill_content.
+ */
+export interface SkillMdContentResponse {
+  /** The whole document, unchanged. Used for copy, download and zip. */
+  content: string;
+  /** Leading frontmatter parsed by the registry, or null if absent or invalid. */
+  frontmatter?: SkillFrontmatter | null;
+  /** The frontmatter block's YAML as written, or null when there is no block. */
+  frontmatter_raw?: string | null;
+  /** Markdown after the frontmatter block; the whole document when there is none. */
+  body?: string;
+  url?: string;
+  source?: string;
+  path?: string;
+  resource_manifest?: SkillResourceManifest | null;
+  drift_detected?: boolean;
+}

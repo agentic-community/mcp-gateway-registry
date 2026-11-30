@@ -1,7 +1,5 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import axios from 'axios';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import {
   SparklesIcon,
   PencilIcon,
@@ -21,17 +19,19 @@ import {
   ShieldCheckIcon,
   ShieldExclamationIcon,
 } from '@heroicons/react/24/outline';
-import { Skill, SkillResourceManifest } from '../types/skill';
+import { Skill, SkillMdContentResponse, SkillResourceManifest } from '../types/skill';
 import StatusBadge from './StatusBadge';
 import StarRatingWidget from './StarRatingWidget';
 import SecurityScanModal from './SecurityScanModal';
 import useEscapeKey from '../hooks/useEscapeKey';
 import ResourceBoundTokenButton from './ResourceBoundTokenButton';
 import SkillResources from './SkillResources';
+import SkillMdView from './SkillMdView';
 import ProxyConnectButton from './ProxyConnectButton';
-import { SafeLink, safeMarkdownAnchor } from './SafeLink';
+import { SafeLink } from './SafeLink';
 import { toScanSummary } from '../utils/securityScan';
 import { readOnlyAdminDenial } from '../utils/readOnlyAdmin';
+import { SkillMdDocument, toSkillMdDocument } from '../utils/skillMdDocument';
 
 /**
  * Props for the SkillCard component.
@@ -49,37 +49,6 @@ interface SkillCardProps {
   onSkillUpdate?: (path: string, updates: Partial<Skill>) => void;
   authToken?: string | null;
 }
-
-// Helper function to parse YAML frontmatter from markdown
-const parseYamlFrontmatter = (content: string): { frontmatter: Record<string, string> | null; body: string } => {
-  // Check if content starts with --- (YAML frontmatter delimiter)
-  const frontmatterRegex = /^---\s*\n([\s\S]*?)\n---\s*\n([\s\S]*)$/;
-  const match = content.match(frontmatterRegex);
-
-  if (match) {
-    const yamlContent = match[1];
-    const body = match[2];
-
-    // Simple YAML parsing for key: value pairs
-    const frontmatter: Record<string, string> = {};
-    const lines = yamlContent.split('\n');
-    for (const line of lines) {
-      const colonIndex = line.indexOf(':');
-      if (colonIndex > 0) {
-        const key = line.substring(0, colonIndex).trim();
-        const value = line.substring(colonIndex + 1).trim();
-        if (key && value) {
-          frontmatter[key] = value;
-        }
-      }
-    }
-
-    return { frontmatter: Object.keys(frontmatter).length > 0 ? frontmatter : null, body };
-  }
-
-  return { frontmatter: null, body: content };
-};
-
 
 // Helper function to format time since last checked
 const formatTimeSince = (timestamp: string | null | undefined): string | null => {
@@ -135,7 +104,9 @@ const SkillCard: React.FC<SkillCardProps> = React.memo(({
 }) => {
   const [showDetails, setShowDetails] = useState(false);
   const [loadingDetails, setLoadingDetails] = useState(false);
-  const [skillMdContent, setSkillMdContent] = useState<string | null>(null);
+  // The registry splits and parses the frontmatter; see utils/skillMdDocument.
+  const [skillMd, setSkillMd] = useState<SkillMdDocument | null>(null);
+  const skillMdContent = skillMd?.content || null;
   // resource_manifest is exposed by /content but NOT by the listing schema
   // (SkillInfo). Capture it from the same /content fetch the modal already
   // makes so the Resources section can render against the modal-scoped data.
@@ -231,26 +202,26 @@ const SkillCard: React.FC<SkillCardProps> = React.memo(({
   const handleViewDetails = useCallback(async () => {
     setShowDetails(true);
     setLoadingDetails(true);
-    setSkillMdContent(null);
+    setSkillMd(null);
     setResourceManifest(null);
 
     try {
       // Fetch SKILL.md content via backend proxy to avoid CORS issues
       const headers = authToken ? { Authorization: `Bearer ${authToken}` } : undefined;
-      const response = await axios.get(
+      const response = await axios.get<SkillMdContentResponse>(
         `/api/skills${skillApiPath}/content`,
         headers ? { headers } : undefined
       );
-      setSkillMdContent(response.data.content);
+      setSkillMd(toSkillMdDocument(response.data));
       setResourceManifest(response.data.resource_manifest ?? null);
     } catch (error: any) {
       console.error('Failed to fetch SKILL.md content:', error);
       const detail = error.response?.data?.detail;
       const readOnlyAdminNote = readOnlyAdminDenial(error);
       if (readOnlyAdminNote) {
-        setSkillMdContent(`> **SKILL.md not shown**\n>\n> ${readOnlyAdminNote}`);
+        setSkillMd(toSkillMdDocument({ content: `> **SKILL.md not shown**\n>\n> ${readOnlyAdminNote}` }));
       } else if (error.response?.status === 409 && detail) {
-        setSkillMdContent(`> **Content Drift Detected**\n>\n> ${detail}\n>\n> Re-register this skill to update the integrity baseline and re-enable it.`);
+        setSkillMd(toSkillMdDocument({ content: `> **Content Drift Detected**\n>\n> ${detail}\n>\n> Re-register this skill to update the integrity baseline and re-enable it.` }));
       } else if (onShowToast) {
         onShowToast(detail || 'Failed to load SKILL.md content', 'error');
       }
@@ -833,51 +804,23 @@ const SkillCard: React.FC<SkillCardProps> = React.memo(({
               <div className="flex items-center justify-center py-12">
                 <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-skill-600"></div>
               </div>
-            ) : skillMdContent ? (
-              (() => {
-                const { frontmatter, body } = parseYamlFrontmatter(skillMdContent);
-                return (
-                  <>
-                    {/* YAML Frontmatter Table */}
-                    {frontmatter && (
-                      <div className="mb-6 rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
-                        <table className="w-full text-sm">
-                          <tbody>
-                            {Object.entries(frontmatter).map(([key, value]) => (
-                              <tr key={key} className="border-b border-gray-200 dark:border-gray-700 last:border-b-0">
-                                <td className="px-4 py-2 bg-gray-50 dark:bg-gray-900/50 font-medium text-gray-700 dark:text-gray-300 w-1/4">
-                                  {key}
-                                </td>
-                                <td className="px-4 py-2 text-gray-900 dark:text-white">
-                                  {value}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                    {/* Resources section (self-gated: hidden for federated skills,
-                        empty manifests, and skills without manifests).
+            ) : skillMd && skillMdContent ? (
+              <SkillMdView skillMd={skillMd}>
+                {/* Resources section (self-gated: hidden for federated skills,
+                    empty manifests, and skills without manifests).
 
-                        The manifest is sourced from the /content fetch above
-                        because the listing schema (SkillInfo) intentionally
-                        omits resource_manifest to keep the listing payload
-                        small; only the full SkillCard exposes it. */}
-                    <SkillResources
-                      skill={skill}
-                      skillApiPath={skillApiPath}
-                      authToken={authToken}
-                      skillMdContent={skillMdContent}
-                      resourceManifest={resourceManifest}
-                    />
-                    {/* Markdown Body */}
-                    <div className="prose prose-sm dark:prose-invert max-w-none prose-headings:text-skill-800 dark:prose-headings:text-skill-200 prose-a:text-skill-600 dark:prose-a:text-skill-400 prose-code:bg-gray-100 dark:prose-code:bg-gray-900 prose-code:px-1 prose-code:py-0.5 prose-code:rounded prose-pre:bg-gray-100 dark:prose-pre:bg-gray-900">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: safeMarkdownAnchor }}>{body}</ReactMarkdown>
-                    </div>
-                  </>
-                );
-              })()
+                    The manifest is sourced from the /content fetch above
+                    because the listing schema (SkillInfo) intentionally
+                    omits resource_manifest to keep the listing payload
+                    small; only the full SkillCard exposes it. */}
+                <SkillResources
+                  skill={skill}
+                  skillApiPath={skillApiPath}
+                  authToken={authToken}
+                  skillMdContent={skillMdContent}
+                  resourceManifest={resourceManifest}
+                />
+              </SkillMdView>
             ) : (
               <div className="text-center py-12 text-fg-muted">
                 <p>Could not load SKILL.md content.</p>
