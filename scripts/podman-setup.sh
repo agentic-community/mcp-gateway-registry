@@ -65,24 +65,39 @@ EOF
 }
 
 
-# Replace the Docker URLs shipped in .env.example with their Podman equivalents.
-# Only the exact shipped values change, so a customized URL is left alone.
+# Replace the Docker URLs shipped in .env.example (or default Podman port 8080
+# when REGISTRY_HTTP_HOST_PORT moves the gateway) with their Podman equivalents.
+# Custom external URLs and custom non-8080 ports are left alone.
 podman_apply_url_defaults() {
-    GATEWAY_PORT="${REGISTRY_HTTP_HOST_PORT:-8080}" python3 - <<'PYEOF'
+    GATEWAY_PORT="${REGISTRY_HTTP_HOST_PORT:-}" python3 - <<'PYEOF'
 import os
 import re
 
-gateway = f"http://localhost:{os.environ['GATEWAY_PORT']}"
+content = open(".env").read()
+env_port_match = re.search(r"^REGISTRY_HTTP_HOST_PORT=(\d+)\s*$", content, flags=re.M)
+gateway_port = (
+    os.environ.get("GATEWAY_PORT")
+    or (env_port_match.group(1) if env_port_match else "")
+    or "8080"
+)
+gateway = f"http://localhost:{gateway_port}"
 keycloak = "http://localhost:18080"
 replacements = {
-    "REGISTRY_URL": ("http://localhost", gateway),
-    "AUTH_SERVER_EXTERNAL_URL": ("http://localhost:8888", gateway),
-    "KEYCLOAK_EXTERNAL_URL": ("http://localhost:8080", keycloak),
-    "KEYCLOAK_ADMIN_URL": ("http://localhost:8080", keycloak),
+    "REGISTRY_URL": (("http://localhost", "http://localhost:8080"), gateway),
+    "AUTH_SERVER_EXTERNAL_URL": (
+        ("http://localhost", "http://localhost:8888", "http://localhost:8080"),
+        gateway,
+    ),
+    "KEYCLOAK_EXTERNAL_URL": (("http://localhost:8080",), keycloak),
+    "KEYCLOAK_ADMIN_URL": (("http://localhost:8080",), keycloak),
 }
 content = open(".env").read()
-for key, (shipped, value) in replacements.items():
-    pattern = rf"^{key}={re.escape(shipped)}$"
+for key, (defaults, value) in replacements.items():
+    candidates = [d for d in defaults if d != value]
+    if not candidates:
+        continue
+    alternation = "|".join(re.escape(d) for d in candidates)
+    pattern = rf"^{key}=(?:{alternation})$"
     content, count = re.subn(pattern, f"{key}={value}", content, flags=re.M)
     if count:
         print(f"Set {key} to {value} for Podman")
@@ -139,8 +154,18 @@ podman_prepare_log_dir() {
         return
     fi
 
-    log "Preparing ${PODMAN_LOG_DIR} for rootless Podman..."
+    log "Preparing ${PODMAN_LOG_DIR} and host bind mounts for rootless Podman..."
     bash -c "$commands"
+    for host_path in \
+        "${HOME}/mcp-gateway/servers" \
+        "${HOME}/mcp-gateway/agents" \
+        "${HOME}/mcp-gateway/models" \
+        "${HOME}/mcp-gateway/federation.json"
+    do
+        if [ -e "$host_path" ]; then
+            podman unshare chown -R "${PODMAN_CONTAINER_UID}:${PODMAN_CONTAINER_UID}" "$host_path"
+        fi
+    done
 }
 
 
@@ -204,14 +229,15 @@ podman_migrate_mongodb_auth() {
 
     log "Adding the MongoDB root user to the existing data volume..."
     _podman_stop_migration_container
-    podman run -d --rm --name "$PODMAN_MONGO_MIGRATION_CONTAINER" \
+    podman run -d --name "$PODMAN_MONGO_MIGRATION_CONTAINER" \
         --hostname mongodb --network none \
         -v "${data_volume}:/data/db" -v "${config_volume}:/data/configdb" \
         "$PODMAN_MONGO_IMAGE" mongod --replSet rs0 --bind_ip 127.0.0.1,mongodb >/dev/null || return 1
 
     if ! _podman_wait_for_mongo_primary; then
         log "ERROR: MongoDB did not become primary during the auth upgrade."
-        log "Inspect it with: podman logs ${PODMAN_MONGO_MIGRATION_CONTAINER}"
+        podman logs --tail 30 "$PODMAN_MONGO_MIGRATION_CONTAINER" >&2 || true
+        _podman_stop_migration_container
         return 1
     fi
     if ! _podman_create_mongo_root_user; then

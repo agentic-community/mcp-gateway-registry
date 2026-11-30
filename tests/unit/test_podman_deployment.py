@@ -43,11 +43,13 @@ def _line_index(
 
 def _apply_url_defaults(
     env_path: Path,
+    gateway_port: str | None = None,
 ) -> None:
     """Run podman_apply_url_defaults against an env file."""
     bash = shutil.which("bash")
     assert bash is not None
-    command = f'log() {{ :; }}; . "{PODMAN_HELPERS}"; podman_apply_url_defaults'
+    port_prefix = f"REGISTRY_HTTP_HOST_PORT={gateway_port}; " if gateway_port else ""
+    command = f'log() {{ :; }}; {port_prefix}. "{PODMAN_HELPERS}"; podman_apply_url_defaults'
     subprocess.run(  # nosec B603 - hardcoded command sourcing a repository script
         [bash, "-c", command],
         cwd=env_path.parent,
@@ -72,6 +74,11 @@ def test_secrets_exist_before_compose_down() -> None:
 
 def test_port_check_runs_before_compose_down() -> None:
     assert _line_index("podman_check_ports") < _line_index("down --remove-orphans")
+
+
+def test_port_check_runs_before_frontend_build_and_url_rewrite() -> None:
+    assert _line_index("podman_check_ports") < _line_index("npm install")
+    assert _line_index("podman_check_ports") < _line_index("podman_apply_url_defaults")
 
 
 def test_script_avoids_gnu_only_sed_in_place() -> None:
@@ -114,6 +121,41 @@ def test_podman_auth_server_port_is_loopback() -> None:
 def test_auth_server_receives_external_url() -> None:
     environment = _services()["auth-server"]["environment"]
     assert any(item.startswith("AUTH_SERVER_EXTERNAL_URL=") for item in environment)
+
+
+def test_mcpgw_server_receives_external_url() -> None:
+    environment = _services()["mcpgw-server"]["environment"]
+    assert any(item.startswith("REGISTRY_EXTERNAL_URL=") for item in environment)
+
+
+def test_podman_writable_audit_and_scan_dirs_use_named_volumes() -> None:
+    services = _services()
+    assert "registry-logs:/app/logs" in services["registry"]["volumes"]
+    assert "registry-scans:/app/security_scans" in services["registry"]["volumes"]
+    assert "auth-logs:/app/logs" in services["auth-server"]["volumes"]
+    assert "metrics-logs:/app/logs" in services["metrics-service"]["volumes"]
+
+
+def test_migration_stops_container_when_primary_wait_fails() -> None:
+    helpers = PODMAN_HELPERS.read_text()
+    assert "podman run -d --rm" not in helpers
+    failure_block = helpers.split("if ! _podman_wait_for_mongo_primary; then", maxsplit=1)[1].split(
+        "fi", maxsplit=1
+    )[0]
+    assert "_podman_stop_migration_container" in failure_block
+
+
+def test_url_defaults_update_previous_podman_port_when_host_port_moves(
+    tmp_path: Path,
+) -> None:
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        "REGISTRY_URL=http://localhost:8080\nAUTH_SERVER_EXTERNAL_URL=http://localhost:8080\n"
+    )
+    _apply_url_defaults(env_path, gateway_port="8081")
+    assert env_path.read_text() == (
+        "REGISTRY_URL=http://localhost:8081\nAUTH_SERVER_EXTERNAL_URL=http://localhost:8081\n"
+    )
 
 
 def test_url_defaults_replace_shipped_docker_values(

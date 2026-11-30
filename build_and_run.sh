@@ -191,53 +191,8 @@ fi
 log "Using compose files: $COMPOSE_FILES"
 log "Starting MCP Gateway deployment script"
 
-# Only check Node.js and build frontend when building locally
-if [ "$USE_PREBUILT" = false ]; then
-    # Check if Node.js and npm are installed
-    if ! command -v node &> /dev/null; then
-        log "ERROR: Node.js is not installed"
-        log "Please install Node.js (version 16 or higher): https://nodejs.org/"
-        exit 1
-    fi
-
-    if ! command -v npm &> /dev/null; then
-        log "ERROR: npm is not installed"
-        log "Please install npm (usually comes with Node.js): https://nodejs.org/"
-        exit 1
-    fi
-
-    # Check Node.js version
-    NODE_VERSION=$(node -v | cut -d'v' -f2 | cut -d'.' -f1)
-    if [ "$NODE_VERSION" -lt 16 ]; then
-        log "ERROR: Node.js version $NODE_VERSION is too old. Please install Node.js 16 or higher."
-        exit 1
-    fi
-
-    log "Node.js $(node -v) and npm $(npm -v) are available"
-
-    # Build the React frontend
-    log "Building React frontend..."
-    if [ ! -d "frontend" ]; then
-        handle_error "Frontend directory not found"
-    fi
-
-    cd frontend
-
-    # Install frontend dependencies
-    log "Installing frontend dependencies..."
-    npm install || handle_error "Failed to install frontend dependencies"
-
-    # Build the React application
-    log "Building React application for production..."
-    npm run build || handle_error "Failed to build React application"
-
-    log "Frontend build completed successfully"
-    cd ..
-else
-    log "Skipping frontend build (using pre-built images)"
-fi
-
-# Check if .env file exists
+# Check if .env file exists before building the frontend so missing config or a
+# host port conflict fails immediately instead of after an npm build.
 if [ ! -f .env ]; then
     log "ERROR: .env file not found"
     log "Please create a .env file with your configuration values:"
@@ -247,9 +202,11 @@ if [ ! -f .env ]; then
     exit 1
 fi
 
+chmod 600 .env
 log "Found .env file"
 
-# Load environment variables from .env file early so we can check STORAGE_BACKEND
+# Load environment variables from .env early (without exporting into child
+# processes yet, so npm build runs in a clean environment).
 source .env
 
 # OpenAPI MCP servers (issue #2022): start the openapi-mcp service with the
@@ -343,18 +300,62 @@ if [ "$USE_PODMAN_RUNTIME" = true ] && ! grep -qE '^DOCUMENTDB_USERNAME=.+' .env
     log "DOCUMENTDB_USERNAME set to admin in .env"
 fi
 
+# Check host ports before rewriting URLs in .env or building the frontend.
 if [ "$USE_PODMAN_RUNTIME" = true ]; then
+    podman_check_ports || exit 1
     podman_apply_url_defaults || handle_error "Failed to set Podman URLs in .env"
 fi
 
-# Reload generated values so every compose command below can resolve them.
+# Only check Node.js and build frontend when building locally
+if [ "$USE_PREBUILT" = false ]; then
+    # Check if Node.js and npm are installed
+    if ! command -v node &> /dev/null; then
+        log "ERROR: Node.js is not installed"
+        log "Please install Node.js (version 16 or higher): https://nodejs.org/"
+        exit 1
+    fi
+
+    if ! command -v npm &> /dev/null; then
+        log "ERROR: npm is not installed"
+        log "Please install npm (usually comes with Node.js): https://nodejs.org/"
+        exit 1
+    fi
+
+    # Check Node.js version
+    NODE_VERSION=$(node -v | cut -d'v' -f2 | cut -d'.' -f1)
+    if [ "$NODE_VERSION" -lt 16 ]; then
+        log "ERROR: Node.js version $NODE_VERSION is too old. Please install Node.js 16 or higher."
+        exit 1
+    fi
+
+    log "Node.js $(node -v) and npm $(npm -v) are available"
+
+    # Build the React frontend
+    log "Building React frontend..."
+    if [ ! -d "frontend" ]; then
+        handle_error "Frontend directory not found"
+    fi
+
+    cd frontend
+
+    # Install frontend dependencies
+    log "Installing frontend dependencies..."
+    npm install || handle_error "Failed to install frontend dependencies"
+
+    # Build the React application
+    log "Building React application for production..."
+    npm run build || handle_error "Failed to build React application"
+
+    log "Frontend build completed successfully"
+    cd ..
+else
+    log "Skipping frontend build (using pre-built images)"
+fi
+
+# Export generated and updated .env values so every compose command below can resolve them.
 set -a
 source .env
 set +a
-
-if [ "$USE_PODMAN_RUNTIME" = true ]; then
-    podman_check_ports || exit 1
-fi
 
 # Stop and remove existing services if they exist. The openapi-mcp profile is
 # always included here: compose ignores a service whose profile is inactive,

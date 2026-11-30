@@ -449,15 +449,15 @@ services:
       - ${HOME}/mcp-gateway/servers:/app/registry/servers
       - ${HOME}/mcp-gateway/agents:/app/registry/agents
       - ${HOME}/mcp-gateway/models:/app/registry/models
-      # Audit logs kept under ${HOME}/mcp-gateway/logs (legacy path)
-      - ${HOME}/mcp-gateway/logs:/app/logs
-      - ${HOME}/mcp-gateway/security_scans:/app/security_scans
       - ${HOME}/mcp-gateway/federation.json:/app/config/federation.json
       - ${HOME}/mcp-gateway/ssl:/etc/ssl:ro
       # UI branding folder (manifest.json, theme.css, logos), read-only; see docs/ui-branding.md
       - ${MCP_BRANDING_DIR:-./branding}:/app/branding:ro
       # Application log files (bind mount to host for Splunk ingestion, Issue #987)
       - /var/log/containers/ai-registry:/var/log/containers/ai-registry
+      # Audit logs + security scans (named volumes so rootless Linux UID 1000 can write)
+      - registry-logs:/app/logs
+      - registry-scans:/app/security_scans
     depends_on:
       auth-server:
         condition: service_started
@@ -508,7 +508,7 @@ services:
       # so it needs no host mapping. Not published.
     volumes:
       - metrics-db-data:/var/lib/sqlite
-      - ${HOME}/mcp-gateway/logs:/app/logs
+      - metrics-logs:/app/logs
     depends_on:
       - metrics-db
     restart: unless-stopped
@@ -769,10 +769,10 @@ services:
       - path: ${MCP_EXTRA_ENV_DIR:-./extra_env}/auth-server.env
         required: false
     volumes:
-      # Audit logs kept under ${HOME}/mcp-gateway/logs (legacy path)
-      - ${HOME}/mcp-gateway/logs:/app/logs
       # Application log files (bind mount to host for Splunk ingestion, Issue #987)
       - /var/log/containers/ai-registry:/var/log/containers/ai-registry
+      # Audit logs (named volume so rootless Linux UID 1000 can write)
+      - auth-logs:/app/logs
     depends_on:
       metrics-service:
         condition: service_healthy
@@ -807,6 +807,7 @@ services:
       - HOST=0.0.0.0
       - PORT=8003
       - REGISTRY_BASE_URL=http://registry:8080
+      - REGISTRY_EXTERNAL_URL=${REGISTRY_URL:-http://localhost:8080}
       # Application file-log location (Issue #987) + format (json|text)
       - APP_LOG_DIR=${APP_LOG_DIR:-/var/log/containers/ai-registry}
       - APP_LOG_FILE_FORMAT=${APP_LOG_FILE_FORMAT:-json}
@@ -1203,6 +1204,10 @@ volumes:
   mongodb-config:
   mongodb-keyfile:
   pingfederate-data:
+  registry-logs:
+  registry-scans:
+  auth-logs:
+  metrics-logs:
 
 networks:
   # openapi-mcp answers /s/<slug>/mcp without authentication of its own (the

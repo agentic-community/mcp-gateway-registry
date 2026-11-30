@@ -79,7 +79,4 @@ jobs:
         if: failure()
         run: |
           podman ps -a --format '{{.Names}} {{.Status}}'
-          for service in mcp-mongodb-init mcp-gateway-registry-auth-server-1 mcp-gateway-registry-registry-1; do
-            echo "--- ${service}"
-            podman logs --tail 40 "$service" 2>&1 || true
-          done
+          podman compose -f docker-compose.podman.yml logs --tail 50 || true
