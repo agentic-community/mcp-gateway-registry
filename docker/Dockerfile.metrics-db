@@ -1,5 +1,5 @@
 # Pin to specific version for reproducibility
-FROM public.ecr.aws/docker/library/alpine:3.22
+FROM public.ecr.aws/docker/library/alpine:3.24
 
 ENV SQLITE_DB_PATH=/var/lib/sqlite/metrics.db
 
