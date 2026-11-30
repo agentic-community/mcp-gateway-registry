@@ -1,0 +1,67 @@
+suite: Keycloak bootstrap security
+release:
+  name: test
+  namespace: default
+templates:
+  - templates/role.yaml
+  - templates/sa.yaml
+  - templates/job.yaml
+  - templates/configmap.yaml
+tests:
+  - it: limits Secret reads and patches to registry credentials and allows creation
+    templates:
+      - templates/role.yaml
+    asserts:
+      - isKind:
+          of: Role
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: [secrets]
+              resourceNames: [registry-login-credentials]
+              verbs: [get, patch]
+            - apiGroups: [""]
+              resources: [secrets]
+              verbs: [create]
+
+  - it: disables token automount by default for the bootstrap account
+    templates:
+      - templates/sa.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: keycloak-configure-sa
+      - equal:
+          path: automountServiceAccountToken
+          value: false
+
+  - it: runs the bootstrap Job with API credentials and container security controls
+    templates:
+      - templates/job.yaml
+    asserts:
+      - isKind:
+          of: Job
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: keycloak-configure-sa
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: true
+      - equal:
+          path: spec.template.spec.securityContext.seccompProfile.type
+          value: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation
+          value: false
+
+  - it: reads and writes the registry credentials Secret
+    templates:
+      - templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["script.sh"]
+          pattern: 'kubectl get secret "registry-login-credentials"'
+      - matchRegex:
+          path: data["script.sh"]
+          pattern: 'kubectl create secret generic "registry-login-credentials"'

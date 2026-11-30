@@ -172,6 +172,26 @@ helm install mcp-stack ./charts/mcp-gateway-registry-stack \
 - **Existing Secrets**: All charts support referencing pre-existing Kubernetes secrets instead of having Helm manage
   them. See the [stack chart README](mcp-gateway-registry-stack/README.md#using-existing-secrets) for details.
 
+### Workload security on upgrade
+
+The registry, auth server, MCP gateway, and MongoDB setup Job no longer mount the default Kubernetes API token by
+default. The charts still mount it for OpenBao Kubernetes auth when the registry uses the egress vault or the auth
+server uses the OBO cache. If a custom integration needs the default token, set
+`serviceAccount.automountServiceAccountToken: true` on its subchart before upgrading. This leaves separate token
+projections from Istio and AWS workload identity in place.
+
+The chart-managed application pods and setup Jobs use the container runtime's `RuntimeDefault` seccomp profile. The
+Keycloak and OpenBao setup Jobs can read and patch their own output Secrets. They retain namespace-level Secret creation
+for first-time setup because Kubernetes cannot restrict `create` to named objects.
+
+The MongoDB operator and both OpenBao containers drop all Linux capabilities and disallow privilege escalation. The
+MongoDB operator pod also uses `RuntimeDefault` seccomp. The OpenBao StatefulSet uses `OnDelete`, so recreate its pod
+after upgrading to apply the new settings. Schedule for a brief vault outage if you run the standalone instance.
+
+The bundled Keycloak pods no longer mount the default Kubernetes API token. Istio still projects its own token. If a custom Keycloak extension needs the Kubernetes API, set `keycloak.automountServiceAccountToken: true` and `keycloak.serviceAccount.automountServiceAccountToken: true` before upgrading.
+
+MongoDB replica pods use `RuntimeDefault` seccomp and drop all Linux capabilities from `mongod`, the agent, and their init containers. The agent keeps its Kubernetes API token. After upgrading, wait for the operator to roll the replica set and check that all members return to Ready. If you set `mongodb-kubernetes.managedSecurityContext: true`, your cluster still supplies the replica security contexts.
+
 ### Domain Configuration
 
 The stack chart uses `global.domain` to automatically configure all service endpoints. You can choose between two

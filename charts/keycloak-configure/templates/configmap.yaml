@@ -1170,7 +1170,7 @@ data:
         # the secret advertises the new one. Operators lose the ability to log
         # in until they reset by hand.
         if [ -z "$INITIAL_ADMIN_PASSWORD" ]; then
-            existing_admin=$(kubectl get secret registry-login-credentials \
+            existing_admin=$(kubectl get secret {{ include "keycloak-configure.loginCredentialsSecretName" . | quote }} \
                 -o jsonpath='{.data.REGISTRY_ADMIN_PASSWORD}' 2>/dev/null \
                 | base64 -d 2>/dev/null || true)
             if [ -n "$existing_admin" ]; then
@@ -1183,7 +1183,7 @@ data:
         fi
 
         if [ -z "$INITIAL_USER_PASSWORD" ]; then
-            existing_user=$(kubectl get secret registry-login-credentials \
+            existing_user=$(kubectl get secret {{ include "keycloak-configure.loginCredentialsSecretName" . | quote }} \
                 -o jsonpath='{.data.REGISTRY_USER_PASSWORD}' 2>/dev/null \
                 | base64 -d 2>/dev/null || true)
             if [ -n "$existing_user" ]; then
@@ -1281,7 +1281,7 @@ data:
         # Feed credentials over stdin so they are absent from kubectl argv and logs.
         printf 'REGISTRY_ADMIN_NAME=%s\nREGISTRY_ADMIN_PASSWORD=%s\nREGISTRY_USER_NAME=%s\nREGISTRY_USER_PASSWORD=%s\n' \
           'admin' "$INITIAL_ADMIN_PASSWORD" 'testuser' "$INITIAL_USER_PASSWORD" \
-          | kubectl create secret generic registry-login-credentials \
+          | kubectl create secret generic {{ include "keycloak-configure.loginCredentialsSecretName" . | quote }} \
               --from-env-file=/dev/stdin --dry-run=client -o yaml \
           | kubectl apply -f -
 

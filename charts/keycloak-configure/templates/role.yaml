@@ -4,12 +4,11 @@ metadata:
   name: secret-read-write
   namespace: {{ .Release.Namespace | quote }}
 rules:
-  - apiGroups: [""] # "" indicates the core API group
+  - apiGroups: [""]
     resources: ["secrets"]
-    # `update` and `patch` are required because the Job is a
-    # post-install + post-upgrade Helm hook and uses
-    # `kubectl create ... --dry-run=client -o yaml | kubectl apply -f -`
-    # to idempotently write registry-login-credentials (and to read the
-    # passwords already stored there). Plain `create` would 403 on upgrade
-    # when that Secret already exists.
-    verbs: ["get", "watch", "list", "create", "update", "patch"]
+    resourceNames: [{{ include "keycloak-configure.loginCredentialsSecretName" . | quote }}]
+    verbs: ["get", "patch"]
+  # Kubernetes authorizes Secret creation at the collection level.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]

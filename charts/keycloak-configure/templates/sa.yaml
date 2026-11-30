@@ -3,4 +3,4 @@ kind: ServiceAccount
 metadata:
   name: keycloak-configure-sa
   namespace: {{ .Release.Namespace | quote }}
-automountServiceAccountToken: true
+automountServiceAccountToken: false

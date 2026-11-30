@@ -26,6 +26,8 @@ serviceAccount:
   create: true
   name: "" # defaults to "setup-mongodb" when empty
   annotations: {}
+  # Set true only if an integration needs the default Kubernetes API token.
+  automountServiceAccountToken: false
 # Image for the init Job. This chart runs the REGISTRY image, because the
 # initialization script, the scope seed JSONs it loads and the pinned
 # motor/pymongo venv all already live in it at /app. Nothing is copied into a

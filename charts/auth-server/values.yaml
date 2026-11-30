@@ -37,6 +37,9 @@ serviceAccount:
   create: true
   name: "" # defaults to app.name ("auth-server") when empty
   annotations: {}
+  # The OBO cache mounts a token when it uses OpenBao Kubernetes auth.
+  # Set true only if another integration needs the default Kubernetes API token.
+  automountServiceAccountToken: false
 # Extra annotations for the pod template, merged with the service-mesh proxy
 # config annotation the chart adds when global.serviceMesh is enabled. With the
 # mesh off this is the only source and defaults to none.

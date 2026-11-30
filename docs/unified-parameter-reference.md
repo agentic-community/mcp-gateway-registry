@@ -92,6 +92,13 @@ Registry metadata used for federation, discovery, and the header UI.
 | Contact / docs URL | `REGISTRY_CONTACT_URL` | `registry_contact_url` | `registry.registryCard.contactUrl` | Optional link. |
 | Federation registry id | — (set at runtime via API) | `registry_id` | `global.federation.registryId` / `registry.app.registryId` | Unique identifier for this instance in peer federation. |
 
+### Kubernetes API token mounts
+
+| Helm value | Purpose |
+|------------|---------|
+| `registry.serviceAccount.automountServiceAccountToken`, `auth-server.serviceAccount.automountServiceAccountToken`, `mcpgw.serviceAccount.automountServiceAccountToken`, `mongodb-configure.serviceAccount.automountServiceAccountToken` | Set to `true` if custom code needs the default Kubernetes API token. Defaults to `false`. The registry egress vault and the auth server's OBO cache mount the token when they use OpenBao Kubernetes auth. For a standalone chart, omit the chart-name prefix. |
+| `keycloak.automountServiceAccountToken`, `keycloak.serviceAccount.automountServiceAccountToken` | Both default to `false` for bundled Keycloak. Set both to `true` if a custom integration needs the default Kubernetes API token. Istio uses a separate token. |
+
 ### Registry Ingress Hostnames (Helm / Kubernetes)
 
 The stack and standalone Registry charts expose these values under `global.ingress`.

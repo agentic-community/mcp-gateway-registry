@@ -34,6 +34,7 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "mcpgw.serviceAccountName" . }}
+      automountServiceAccountToken: {{ eq .Values.serviceAccount.automountServiceAccountToken true }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -43,6 +44,8 @@ spec:
         runAsUser: 1000
         runAsGroup: 1000
         fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: {{ .Values.app.name }}
           image: "{{ $imgRegistry }}/{{ $imgRepository }}:{{ $imgTag }}"
