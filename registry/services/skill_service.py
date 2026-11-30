@@ -7,6 +7,7 @@ Simplified design:
 - SKILL.md URL validation on registration
 """
 
+import asyncio
 import hashlib
 import logging
 import re
@@ -17,7 +18,6 @@ from typing import (
 from urllib.parse import urlparse
 
 import httpx
-import yaml
 
 from ..common.log_redaction import redact_url
 from ..core.config import settings
@@ -65,6 +65,7 @@ from ..utils.url_utils import (
 )
 from ._asset_id import resolve_asset_id
 from .github_auth import github_auth_provider as _github_auth
+from .skill_frontmatter import extract_skill_md_metadata
 from .visibility import can_skip_read_visibility
 
 # Configure logging
@@ -77,8 +78,6 @@ logger = logging.getLogger(__name__)
 
 # Constants
 URL_VALIDATION_TIMEOUT: int = 10
-MAX_SKILL_FRONTMATTER_CHARS: int = 64 * 1024
-MAX_SKILL_YAML_DEPTH: int = 32
 
 # Upper bound on GitLab tree-API pages fetched during resource discovery, so a
 # server that keeps echoing the x-next-page header cannot loop indefinitely.
@@ -639,30 +638,6 @@ async def _validate_skill_md_url(
         raise SkillUrlValidationError(url, str(e)) from e
 
 
-def _load_skill_frontmatter(frontmatter: str) -> dict[str, Any]:
-    if len(frontmatter) > MAX_SKILL_FRONTMATTER_CHARS:
-        return {}
-    source = frontmatter + "\n"
-    depth = 0
-    try:
-        for event in yaml.parse(source, Loader=yaml.BaseLoader):
-            if isinstance(event, yaml.AliasEvent) or getattr(event, "tag", None) is not None:
-                return {}
-            if isinstance(event, yaml.ScalarEvent):
-                event.value.encode("utf-8")
-            if isinstance(event, yaml.MappingStartEvent | yaml.SequenceStartEvent):
-                depth += 1
-                if depth > MAX_SKILL_YAML_DEPTH:
-                    return {}
-            elif isinstance(event, yaml.MappingEndEvent | yaml.SequenceEndEvent):
-                depth -= 1
-        # BaseLoader preserves scalar text and cannot construct Python objects.
-        metadata = yaml.load(source, Loader=yaml.BaseLoader)  # nosec B506 - data-only loader
-    except (yaml.YAMLError, ValueError):
-        return {}
-    return metadata if isinstance(metadata, dict) else {}
-
-
 async def _parse_skill_md_content(
     url: str,
     auth_scheme: str = "none",
@@ -671,7 +646,9 @@ async def _parse_skill_md_content(
 ) -> dict[str, Any]:
     """Parse SKILL.md content and extract metadata.
 
-    Parses the SKILL.md markdown file to extract:
+    Fetches the SKILL.md file and extracts, through
+    ``skill_frontmatter.extract_skill_md_metadata`` (the parser the SKILL.md
+    viewer also uses):
     - name: From H1 heading or YAML frontmatter
     - description: From first paragraph or YAML frontmatter
     - version: From YAML frontmatter if present
@@ -690,8 +667,6 @@ async def _parse_skill_md_content(
     Raises:
         SkillUrlValidationError: If URL is not accessible
     """
-    import re
-
     # Translate URL to get both user-provided and raw URL
     user_url, raw_url = translate_skill_url(url)
 
@@ -745,106 +720,14 @@ async def _parse_skill_md_content(
             if response.status_code >= 400:
                 raise SkillUrlValidationError(url, f"HTTP {response.status_code}")
 
-            content = response.text
             result: dict[str, Any] = {
-                "name": None,
-                "description": None,
-                "version": None,
-                "tags": [],
                 "content_version": hashlib.sha256(response.content).hexdigest()[:16],
                 "skill_md_url": user_url,
                 "skill_md_raw_url": raw_url,
                 "repository_url": repository_url,
             }
 
-            # Try to parse YAML frontmatter from multiple formats:
-            # 1. Standard: --- at start of file
-            # 2. Code block with ---: ```yaml\n---\n...\n---\n```
-            # 3. Code block without ---: ```yaml\n...\n```
-            frontmatter = None
-            frontmatter_end_pos = 0
-            scan = content[: MAX_SKILL_FRONTMATTER_CHARS + 1]
-
-            # Format 1: Standard frontmatter at start of file
-            frontmatter_match = re.match(r"^---[^\S\n]*\n(.*?)\n---[^\S\n]*\n", scan, re.DOTALL)
-            if frontmatter_match:
-                frontmatter = frontmatter_match.group(1)
-                frontmatter_end_pos = frontmatter_match.end()
-            else:
-                fence = re.search(r"```ya?ml[^\S\n]*\n", scan, re.IGNORECASE)
-                if fence:
-                    end = scan.find("\n```", fence.end())
-                    if end != -1:
-                        frontmatter = scan[fence.end() : end]
-                        frontmatter = re.sub(r"^---[^\S\n]*\n|\n---[^\S\n]*$", "", frontmatter)
-                        frontmatter_end_pos = end + len("\n```")
-
-            if frontmatter:
-                metadata = _load_skill_frontmatter(frontmatter)
-                if metadata:
-                    for key, value in metadata.items():
-                        if not isinstance(key, str):
-                            continue
-                        key = key.lower()
-                        if key in ("name", "description", "version") and isinstance(value, str):
-                            result[key] = value
-                        elif key == "tags":
-                            if isinstance(value, str):
-                                value = value.split(",")
-                            if isinstance(value, list):
-                                result[key] = [
-                                    tag.strip()
-                                    for tag in value
-                                    if isinstance(tag, str) and tag.strip()
-                                ]
-
-                # Remove frontmatter from content for further parsing
-                content = content[frontmatter_end_pos:]
-
-            # Extract name from first H1 heading if not in frontmatter
-            if not result["name"]:
-                h1_match = re.search(r"^#\s+(.+)$", content, re.MULTILINE)
-                if h1_match:
-                    result["name"] = h1_match.group(1).strip()
-
-            # Extract description from first paragraph if not in frontmatter
-            if not result["description"]:
-                # Skip headings and find first non-empty paragraph
-                lines = content.split("\n")
-                paragraph_lines = []
-                in_paragraph = False
-
-                for line in lines:
-                    stripped = line.strip()
-                    # Skip headings and empty lines at start
-                    if stripped.startswith("#"):
-                        if in_paragraph:
-                            break
-                        continue
-                    if not stripped:
-                        if in_paragraph:
-                            break
-                        continue
-                    # Skip code blocks
-                    if stripped.startswith("```"):
-                        if in_paragraph:
-                            break
-                        continue
-
-                    in_paragraph = True
-                    paragraph_lines.append(stripped)
-
-                if paragraph_lines:
-                    result["description"] = " ".join(paragraph_lines)[:500]
-
-            # Convert name to slug format if found
-            if result["name"]:
-                # Convert "My Skill Name" to "my-skill-name"
-                name_slug = result["name"].lower()
-                name_slug = re.sub(r"[^a-z0-9]+", "-", name_slug)
-                name_slug = re.sub(r"-+", "-", name_slug)
-                name_slug = name_slug.strip("-")
-                result["name_slug"] = name_slug
+            result.update(await asyncio.to_thread(extract_skill_md_metadata, response.text))
 
             logger.info(
                 f"Parsed SKILL.md from {redact_url(user_url)} (raw: {redact_url(raw_url)}): "

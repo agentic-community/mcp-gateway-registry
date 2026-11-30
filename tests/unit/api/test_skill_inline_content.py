@@ -617,3 +617,125 @@ class TestTextResourceContent:
         assert data["path"] == "references/notes.md"
         assert "content_base64" not in data
         assert "encoding" not in data
+
+
+FRONTMATTER_SKILL_MD: str = (
+    "---\nname: inline-test\ndescription: >\n  First line\n  second line.\n"
+    "metadata:\n  author: qa\n---\n# Inline Skill\n\nBody.\n"
+)
+
+
+@pytest.mark.unit
+class TestSkillContentFrontmatter:
+    """The SKILL.md response carries the parsed frontmatter and body."""
+
+    def test_inline_content_includes_parsed_frontmatter(
+        self,
+        test_client,
+        mock_skill_service,
+    ):
+        """Inline SKILL.md is split into parsed frontmatter and markdown body."""
+        # Arrange
+        mock_skill_service.get_skill.return_value = _make_mock_skill(
+            skill_md_content=FRONTMATTER_SKILL_MD
+        )
+
+        # Act
+        data = test_client.get("/api/skills/inline-test/content").json()
+
+        # Assert
+        assert (data["frontmatter"], data["body"], data["content"]) == (
+            {
+                "name": "inline-test",
+                "description": "First line second line.\n",
+                "metadata": {"author": "qa"},
+            },
+            "# Inline Skill\n\nBody.\n",
+            FRONTMATTER_SKILL_MD,
+        )
+
+    def test_fetched_content_includes_parsed_frontmatter(
+        self,
+        test_client,
+        mock_skill_service,
+    ):
+        """URL-fetched SKILL.md is split the same way as inline content."""
+        # Arrange
+        mock_skill_service.get_skill.return_value = _make_mock_skill(skill_md_content=None)
+        upstream = httpx.Response(200, text=FRONTMATTER_SKILL_MD)
+
+        # Act
+        with patch(
+            "registry.api.skill_routes._fetch_authenticated_content",
+            AsyncMock(return_value=upstream),
+        ):
+            data = test_client.get("/api/skills/inline-test/content").json()
+
+        # Assert
+        assert (data["frontmatter"]["description"], data["body"], data["url"]) == (
+            "First line second line.\n",
+            "# Inline Skill\n\nBody.\n",
+            SKILL_MD_RAW_URL,
+        )
+
+    def test_content_without_frontmatter_returns_whole_document_as_body(
+        self,
+        test_client,
+        mock_skill_service,
+    ):
+        """A document with no frontmatter block returns null frontmatter and the full body."""
+        # Arrange
+        mock_skill_service.get_skill.return_value = _make_mock_skill(
+            skill_md_content=INLINE_SKILL_MD_CONTENT
+        )
+
+        # Act
+        data = test_client.get("/api/skills/inline-test/content").json()
+
+        # Assert
+        assert (data["frontmatter"], data["frontmatter_raw"], data["body"]) == (
+            None,
+            None,
+            INLINE_SKILL_MD_CONTENT,
+        )
+
+    def test_invalid_frontmatter_is_returned_raw(
+        self,
+        test_client,
+        mock_skill_service,
+    ):
+        """A block that is not valid YAML comes back as raw text so the viewer can show it."""
+        # Arrange
+        document = "---\ndescription: Use when: asked\n---\n# Title\n"
+        mock_skill_service.get_skill.return_value = _make_mock_skill(skill_md_content=document)
+
+        # Act
+        data = test_client.get("/api/skills/inline-test/content").json()
+
+        # Assert
+        assert (data["frontmatter"], data["frontmatter_raw"], data["body"]) == (
+            None,
+            "description: Use when: asked\n",
+            "# Title\n",
+        )
+
+    def test_resource_responses_have_no_frontmatter_fields(
+        self,
+        test_client,
+        mock_skill_service,
+    ):
+        """Companion resources are returned as written, never split as SKILL.md."""
+        # Arrange
+        skill = _make_skill_with_resources(_resource_entry("references/guide.md", "reference"))
+
+        # Act
+        response = _fetch_resource_via_http(
+            test_client,
+            mock_skill_service,
+            skill,
+            "references/guide.md",
+            b"---\nname: not-skill-md\n---\nGuide.\n",
+        )
+
+        # Assert
+        assert "frontmatter" not in response.json()

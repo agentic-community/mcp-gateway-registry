@@ -244,6 +244,11 @@ The modal displays:
 - Links to GitHub source
 - Copy and download buttons
 
+The registry reads the frontmatter with the same YAML parser it uses at registration, and the modal renders what it
+returns. Folded (`>`) and literal (`|`) descriptions show their text, lists show one item per line, and nested maps such
+as `metadata` show as a nested table. If the registry cannot parse the frontmatter (for example, it is not valid YAML),
+the modal shows it as written above the markdown.
+
 **CLI:**
 ```bash
 uv run python api/registry_management.py \
@@ -252,13 +257,21 @@ uv run python api/registry_management.py \
   skill-content --path pdf-processing
 ```
 
-Response example:
+API response example (`GET /api/skills/{path}/content`):
 ```json
 {
-  "content": "---\nname: pdf-processing\n...",
-  "url": "https://raw.githubusercontent.com/org/repo/main/skills/pdf-processing/SKILL.md"
+  "content": "---\nname: pdf-processing\ndescription: >\n  Extract text\n  from PDFs.\n---\n# PDF Processing\n...",
+  "url": "https://raw.githubusercontent.com/org/repo/main/skills/pdf-processing/SKILL.md",
+  "frontmatter": {"name": "pdf-processing", "description": "Extract text from PDFs.\n"},
+  "frontmatter_raw": "name: pdf-processing\ndescription: >\n  Extract text\n  from PDFs.\n",
+  "body": "# PDF Processing\n..."
 }
 ```
+
+`content` is the whole file, unchanged. `frontmatter` is the parsed leading `---` block, or `null` when the file has
+none or the registry cannot parse it. `frontmatter_raw` is that block as written, or `null` when there is no block.
+`body` is the markdown after the block, or the whole file when there is no block. Companion resource responses (
+`?resource=`) do not carry these fields.
 
 ### Fetch Companion Resources
 
