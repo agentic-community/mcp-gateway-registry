@@ -110,11 +110,8 @@ hf download sentence-transformers/all-MiniLM-L6-v2 --local-dir ${HOME}/mcp-gatew
 # 6. Configure environment - edit .env with your passwords
 nano .env
 # Set: KEYCLOAK_ADMIN_PASSWORD, INITIAL_ADMIN_PASSWORD (must match), KEYCLOAK_DB_PASSWORD
-# On Podman, build_and_run.sh sets the browser-facing URLs for you
-
-# Generate SECRET_KEY
-SECRET_KEY=$(python3 -c "import secrets; print(secrets.token_urlsafe(64))")
-sed -i "s/^#*\s*SECRET_KEY=.*/SECRET_KEY=$SECRET_KEY/" .env
+# On Podman, build_and_run.sh sets the browser-facing URLs and generates SECRET_KEY,
+# DOCUMENTDB_PASSWORD, and OPENBAO_TOKEN for you
 
 # 7. Deploy with Podman
 export DOCKERHUB_ORG=mcpgateway
@@ -380,7 +377,7 @@ open http://localhost
 The deployment uses `docker-compose.podman.yml` when using Podman, which:
 
 1. **Uses unprivileged ports**: Publishes the gateway on ports 8080 and 8443
-2. **Adds SELinux labels**: Adds `:z` mount options for SELinux compatibility (Linux)
+2. **Prepares log directory and SELinux label**: `build_and_run.sh` creates `/var/log/containers/ai-registry` inside the Podman VM (or via `podman unshare` on rootless Linux) and sets `container_file_t` when SELinux is enabled
 3. **Maintains compatibility**: All internal service-to-service communication unchanged
 4. **Requires MongoDB authentication**: `build_and_run.sh` adds a root user to a data volume created before authentication was on, and keeps your data
 

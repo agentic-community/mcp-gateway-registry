@@ -125,8 +125,10 @@ For every phase below, apply this rule:
 ```bash
 echo "=== Container runtime ==="
 if docker --version >/dev/null 2>&1 && docker ps >/dev/null 2>&1; then
+    export CONTAINER_RUNTIME=docker
     echo "DOCKER_OK"
 elif podman info >/dev/null 2>&1 && podman compose version >/dev/null 2>&1; then
+    export CONTAINER_RUNTIME=podman
     echo "PODMAN_OK"
 else
     echo "DOCKER_FAIL"
@@ -327,13 +329,21 @@ import re, os
 env_path = '.env'
 content = open(env_path).read()
 
+use_podman = os.environ.get('CONTAINER_RUNTIME') == 'podman'
+gateway_url = 'http://localhost:8080' if use_podman else 'http://localhost'
+keycloak_url = 'http://localhost:18080' if use_podman else 'http://localhost:8080'
+
 updates = {
     'AUTH_PROVIDER': 'keycloak',
-    'AUTH_SERVER_EXTERNAL_URL': 'http://localhost',
+    'REGISTRY_URL': gateway_url,
+    'AUTH_SERVER_EXTERNAL_URL': gateway_url,
+    'KEYCLOAK_EXTERNAL_URL': keycloak_url,
+    'KEYCLOAK_ADMIN_URL': keycloak_url,
     'KEYCLOAK_ADMIN_PASSWORD': os.environ.get('KEYCLOAK_ADMIN_PASSWORD', ''),
     'KEYCLOAK_DB_PASSWORD': os.environ.get('KEYCLOAK_DB_PASSWORD', ''),
     'SECRET_KEY': os.environ.get('SECRET_KEY', ''),
     # Required by docker-compose.yml as ${VAR:?...}; see the generation block above.
+    'DOCUMENTDB_USERNAME': 'admin',
     'DOCUMENTDB_PASSWORD': os.environ.get('DOCUMENTDB_PASSWORD', ''),
     'OPENBAO_TOKEN': os.environ.get('OPENBAO_TOKEN', ''),
     'GRAFANA_ADMIN_PASSWORD': os.environ.get('GRAFANA_ADMIN_PASSWORD', ''),
@@ -352,11 +362,14 @@ for key, value in updates.items():
     pattern = rf'^{key}=.*'
     replacement = f'{key}={value}'
     if re.search(pattern, content, flags=re.MULTILINE):
-        content = re.sub(pattern, replacement, content, flags=re.MULTILINE)
+        content = re.sub(pattern, lambda _m, r=replacement: r, content, flags=re.MULTILINE)
     else:
         content += f'\n{key}={value}'
 
-open(env_path, 'w').write(content)
+fd = os.open('.env.tmp', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, 'w') as handle:
+    handle.write(content)
+os.replace('.env.tmp', env_path)
 print('Environment file updated successfully')
 PYEOF
 ```
@@ -644,12 +657,14 @@ Script: [`keycloak/setup/setup-agent-service-account.sh`](https://github.com/age
 cd "${INSTALL_DIR}"
 chmod +x keycloak/setup/setup-agent-service-account.sh
 
-export KEYCLOAK_ADMIN_PASSWORD="${KEYCLOAK_ADMIN_PASSWORD}"
+set -a
+source .env
+set +a
 
 echo "Creating test-agent..."
 ./keycloak/setup/setup-agent-service-account.sh \
     --agent-id test-agent \
-    --group mcp-servers-unrestricted
+    --group mcp-registry-admin
 echo "test-agent exit code: $?"
 
 echo "Creating ai-coding-assistant..."
@@ -889,17 +904,22 @@ docker compose ps
 
 echo ""
 echo "=== Endpoint Health ==="
-declare -A ENDPOINTS=(
-    ["Main UI"]="http://localhost/"
-    ["Registry Health"]="http://localhost/health"
-    ["Keycloak mcp-gateway realm"]="http://localhost:8080/realms/mcp-gateway"
-    ["Cloudflare MCP endpoint"]="http://localhost/cloudflare-docs/mcp"
-)
-
-for NAME in "${!ENDPOINTS[@]}"; do
-    URL="${ENDPOINTS[$NAME]}"
+GATEWAY_CHECK_URL="http://localhost"
+KEYCLOAK_CHECK_URL="http://localhost:8080"
+if [ "${CONTAINER_RUNTIME:-docker}" = "podman" ]; then
+    GATEWAY_CHECK_URL="http://localhost:8080"
+    KEYCLOAK_CHECK_URL="http://localhost:18080"
+fi
+for entry in \
+    "Main UI|${GATEWAY_CHECK_URL}/" \
+    "Registry Health|${GATEWAY_CHECK_URL}/health" \
+    "Keycloak mcp-gateway realm|${KEYCLOAK_CHECK_URL}/realms/mcp-gateway" \
+    "Cloudflare MCP endpoint|${GATEWAY_CHECK_URL}/cloudflare-docs/mcp"
+do
+    NAME="${entry%%|*}"
+    URL="${entry#*|}"
     STATUS=$(curl -s -o /dev/null -w "%{http_code}" "${URL}" 2>/dev/null || echo "000")
-    echo "  ${NAME}: ${URL} — HTTP ${STATUS}"
+    echo "  ${NAME}: ${URL} - HTTP ${STATUS}"
 done
 
 echo ""
