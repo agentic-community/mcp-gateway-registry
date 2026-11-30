@@ -245,9 +245,9 @@ The modal displays:
 - Copy and download buttons
 
 The registry reads the frontmatter with the same YAML parser it uses at registration, and the modal renders what it
-returns. Folded (`>`) and literal (`|`) descriptions show their text, lists show one item per line, and nested maps such
-as `metadata` show as a nested table. If the registry cannot parse the frontmatter (for example, it is not valid YAML),
-the modal shows it as written above the markdown.
+returns. Folded (`>`) and literal (`|`) descriptions show their text with the whitespace YAML gives them, lists show one
+item per line, and nested maps such as `metadata` show as a nested table. If the registry cannot parse the frontmatter (
+for example, it is not valid YAML), the modal shows it as written above the markdown.
 
 **CLI:**
 ```bash
@@ -257,21 +257,17 @@ uv run python api/registry_management.py \
   skill-content --path pdf-processing
 ```
 
-API response example (`GET /api/skills/{path}/content`):
+API response example (`GET /api/skills/{path}/content?include_frontmatter=true`):
 ```json
 {
   "content": "---\nname: pdf-processing\ndescription: >\n  Extract text\n  from PDFs.\n---\n# PDF Processing\n...",
   "url": "https://raw.githubusercontent.com/org/repo/main/skills/pdf-processing/SKILL.md",
   "frontmatter": {"name": "pdf-processing", "description": "Extract text from PDFs.\n"},
-  "frontmatter_raw": "name: pdf-processing\ndescription: >\n  Extract text\n  from PDFs.\n",
-  "body": "# PDF Processing\n..."
+  "frontmatter_block": "---\nname: pdf-processing\ndescription: >\n  Extract text\n  from PDFs.\n---\n"
 }
 ```
 
-`content` is the whole file, unchanged. `frontmatter` is the parsed leading `---` block, or `null` when the file has
-none or the registry cannot parse it. `frontmatter_raw` is that block as written, or `null` when there is no block.
-`body` is the markdown after the block, or the whole file when there is no block. Companion resource responses (
-`?resource=`) do not carry these fields.
+`content` is always the whole file, unchanged. The `frontmatter` and `frontmatter_block` fields appear only with `include_frontmatter=true`, which the UI sends. `frontmatter` is the parsed leading `---` block, or `null` when the file has none or the registry cannot parse it. `frontmatter_block` is that block exactly as `content` starts with it, marker lines included, or `null` when there is no block, so the markdown body is the rest of `content`. Both fields are left out for a file longer than 524,288 characters, and companion resource responses (`?resource=`) never carry them.
 
 ### Fetch Companion Resources
 

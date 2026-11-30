@@ -43,13 +43,13 @@ describe('SkillMdView', () => {
   it('shows a folded description as text, not the block indicator', () => {
     render(<SkillMdView skillMd={makeDocument()} />);
 
-    expect(valueCellFor('description').textContent).toBe(FOLDED_DESCRIPTION.trimEnd());
+    expect(valueCellFor('description').textContent).toBe(FOLDED_DESCRIPTION);
   });
 
-  it('keeps the line breaks of a literal description', () => {
-    render(<SkillMdView skillMd={makeDocument({ frontmatter: { description: 'first\nsecond\n' } })} />);
+  it('keeps the whitespace of a literal description exactly', () => {
+    render(<SkillMdView skillMd={makeDocument({ frontmatter: { description: 'first\nsecond\n\n' } })} />);
 
-    expect(valueCellFor('description').textContent).toBe('first\nsecond');
+    expect(valueCellFor('description').textContent).toBe('first\nsecond\n\n');
   });
 
   it('renders a list value as list items', () => {
@@ -88,13 +88,12 @@ describe('SkillMdView', () => {
   });
 
   it('shows a block the registry could not parse as written', () => {
-    render(
-      <SkillMdView
-        skillMd={makeDocument({ frontmatter: null, frontmatterRaw: 'description: Use when: asked\n' })}
-      />,
+    const block = '---\ndescription: Use when: asked\n---\n';
+    const { container } = render(
+      <SkillMdView skillMd={makeDocument({ frontmatter: null, frontmatterRaw: block })} />,
     );
 
-    expect(screen.getByText('description: Use when: asked', { selector: 'pre' })).toBeInTheDocument();
+    expect(container.querySelector('pre')?.textContent).toBe(block);
   });
 
   it('renders no table when the document has no frontmatter', () => {

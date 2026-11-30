@@ -29,9 +29,9 @@ import type { Skill } from '../../types/skill';
 
 const mockedAxios = axios as jest.Mocked<typeof axios>;
 
-const SKILL_MD =
-  '---\nname: example-skill\ndescription: >\n  Summarizes a document.\n' +
-  '  Use when asked.\n---\n# Example Skill\n';
+const FRONTMATTER_BLOCK =
+  '---\nname: example-skill\ndescription: >\n  Summarizes a document.\n  Use when asked.\n---\n';
+const SKILL_MD = `${FRONTMATTER_BLOCK}# Example Skill\n`;
 
 const skill = {
   name: 'example-skill',
@@ -63,8 +63,7 @@ describe('SkillCard SKILL.md modal', () => {
           name: 'example-skill',
           description: 'Summarizes a document. Use when asked.\n',
         },
-        frontmatter_raw: 'name: example-skill\n',
-        body: '# Example Skill\n',
+        frontmatter_block: FRONTMATTER_BLOCK,
       },
     });
   });
@@ -73,12 +72,20 @@ describe('SkillCard SKILL.md modal', () => {
     mockedAxios.get.mockReset();
   });
 
+  it('asks the registry for the parsed frontmatter', async () => {
+    await openSkillMdModal();
+
+    expect(mockedAxios.get).toHaveBeenCalledWith('/api/skills/example-skill/content', {
+      params: { include_frontmatter: true },
+    });
+  });
+
   it('shows the parsed description instead of the block indicator', async () => {
     await openSkillMdModal();
 
     const keyCell = screen.getByText('description', { selector: 'td' });
     expect(keyCell.nextElementSibling?.textContent).toBe(
-      'Summarizes a document. Use when asked.',
+      'Summarizes a document. Use when asked.\n',
     );
   });
 

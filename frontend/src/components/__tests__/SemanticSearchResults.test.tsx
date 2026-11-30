@@ -152,8 +152,7 @@ describe('SemanticSearchResults', () => {
       data: {
         content: '---\ndescription: >\n  First line\n  second line.\n---\n# Doc Writer\n',
         frontmatter: { description: 'First line second line.\n' },
-        frontmatter_raw: 'description: >\n  First line\n  second line.\n',
-        body: '# Doc Writer\n',
+        frontmatter_block: '---\ndescription: >\n  First line\n  second line.\n---\n',
       },
     });
     try {
@@ -177,8 +176,10 @@ describe('SemanticSearchResults', () => {
       fireEvent.click(screen.getByTitle('View SKILL.md content'));
 
       const keyCell = await screen.findByText('description', { selector: 'td' });
-      expect(getSpy).toHaveBeenCalledWith('/api/skills/doc-writer/content');
-      expect(keyCell.nextElementSibling?.textContent).toBe('First line second line.');
+      expect(getSpy).toHaveBeenCalledWith('/api/skills/doc-writer/content', {
+        params: { include_frontmatter: true },
+      });
+      expect(keyCell.nextElementSibling?.textContent).toBe('First line second line.\n');
     } finally {
       getSpy.mockRestore();
     }

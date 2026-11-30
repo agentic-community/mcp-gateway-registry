@@ -258,7 +258,9 @@ const SkillContentModal: React.FC<SkillContentModalProps> = ({
         const apiPath = skill.path.startsWith('/skills/')
           ? skill.path.replace('/skills/', '/')
           : skill.path;
-        const response = await axios.get<SkillMdContentResponse>(`/api/skills${apiPath}/content`);
+        const response = await axios.get<SkillMdContentResponse>(`/api/skills${apiPath}/content`, {
+          params: { include_frontmatter: true },
+        });
         setSkillMd(toSkillMdDocument(response.data));
       } catch (err: any) {
         console.error('Failed to fetch SKILL.md content:', err);
