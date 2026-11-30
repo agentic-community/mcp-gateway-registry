@@ -76,6 +76,7 @@ from ..services.lifecycle_events import (
 )
 from ..services.registration_gate_service import check_registration_gate
 from ..services.security_pending import tags_after_passing_scan
+from ..services.skill_frontmatter import parse_skill_md_for_display
 from ..services.skill_service import (
     SKILL_MD_GONE_STATUSES,
     SkillService,
@@ -662,6 +663,26 @@ def _decode_text_asset(
         return None
 
 
+async def _skill_md_display_fields(
+    content: str,
+) -> dict[str, Any]:
+    """Split SKILL.md into its frontmatter and markdown body for the viewer.
+
+    The viewer renders these instead of parsing YAML in the browser, so the
+    viewer and registration read frontmatter the same way. A large frontmatter
+    can take a noticeable fraction of a second to parse, so the parse runs off
+    the event loop.
+
+    Args:
+        content: The SKILL.md document.
+
+    Returns:
+        A dict with ``frontmatter``, ``frontmatter_raw`` and ``body`` (see
+        ``parse_skill_md_for_display``).
+    """
+    return await asyncio.to_thread(parse_skill_md_for_display, content)
+
+
 @router.get("/{skill_path:path}/content", summary="Get SKILL.md content")
 async def get_skill_content(
     user_context: Annotated[dict, Depends(nginx_proxied_auth)],
@@ -675,6 +696,15 @@ async def get_skill_content(
     """Fetch skill content.
 
     Without ``resource``: returns SKILL.md markdown and the resource manifest.
+    The SKILL.md response also carries three fields for display.
+    ``frontmatter`` is the leading ``---`` block parsed with the data-only
+    loader registration uses: a mapping of strings, lists and nested mappings,
+    or ``null`` when the document has no block or the block is not valid,
+    plain YAML. ``frontmatter_raw`` is that block's YAML as written, or
+    ``null`` when there is no block. ``body`` is the markdown after the block,
+    or the whole document when there is none. ``content`` is still the whole,
+    unchanged document.
+
     With ``resource``: returns the content of the specified companion file
     (validated against the stored manifest to prevent path traversal).
     ``reference``, ``script`` and ``agent`` resources are returned as text in
@@ -730,6 +760,7 @@ async def get_skill_content(
             "content": skill.skill_md_content,
             "source": "inline",
             "path": normalized_path,
+            **(await _skill_md_display_fields(skill.skill_md_content)),
         }
 
     raw_url = skill.skill_md_raw_url or skill.skill_md_url
@@ -822,9 +853,11 @@ async def get_skill_content(
         if skill.health_status != "healthy":
             _run_in_background(service.record_skill_health(normalized_path, healthy=True))
 
+        text = response.text
         result: dict[str, Any] = {
-            "content": response.text,
+            "content": text,
             "url": str(raw_url),
+            **(await _skill_md_display_fields(text)),
         }
         if skill.resource_manifest:
             result["resource_manifest"] = skill.resource_manifest.model_dump()
