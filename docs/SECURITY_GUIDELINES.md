@@ -1177,6 +1177,9 @@ surface.
   the revision format), producing an inconsistent, non-reproducible lockfile. Do
   not run `uv run` between relock and commit — it re-resolves the root lock against
   the older committed cutoff and silently strips the freshly-written header.
+- **Pass the release cutoff to npm and validate the generated lockfiles.** `make npm-update-locks` passes the seven-day
+  cutoff to `npm update` through `--before` and checks each lockfile with a dry run of `npm ci`. If an npm update or
+  check fails, the weekly workflow discards the npm batch and can still publish the uv updates.
 - **A dangerous operational toggle** (disabling TLS, wiping data) must require an
   explicit acknowledgement flag AND a fail-closed environment guard (e.g.
   localhost-only). Setup scripts must force credential rotation (`temporary:

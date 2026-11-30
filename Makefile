@@ -77,7 +77,7 @@ help:
 	@echo "  uv-update-locks             Refresh every uv.lock under the repo with a 7-day"
 	@echo "                              supply-chain quarantine (UV_EXCLUDE_NEWER=now-7d)"
 	@echo "  npm-update-locks            Refresh every package-lock.json under the repo with a 7-day"
-	@echo "                              supply-chain quarantine (CUTOFF_EPOCH=now-7d)"
+	@echo "                              supply-chain quarantine and validate each lock with npm ci"
 
 # Installation
 install-dev:
@@ -325,16 +325,19 @@ uv-update-locks:
 
 npm-update-locks:
 	@set -e; \
-	if date -u -v-$(UV_EXCLUDE_NEWER_DAYS)d +%Y-%m-%dT%H:%M:%SZ >/dev/null 2>&1; then \
-		CUTOFF=$$(date -u -v-$(UV_EXCLUDE_NEWER_DAYS)d +%Y-%m-%dT%H:%M:%SZ); \
-	else \
-		CUTOFF=$$(date -u -d '$(UV_EXCLUDE_NEWER_DAYS) days ago' +%Y-%m-%dT%H:%M:%SZ); \
+	CUTOFF="$$CUTOFF_EPOCH"; \
+	if [ -z "$$CUTOFF" ]; then \
+		if date -u -v-$(UV_EXCLUDE_NEWER_DAYS)d +%Y-%m-%dT%H:%M:%SZ >/dev/null 2>&1; then \
+			CUTOFF=$$(date -u -v-$(UV_EXCLUDE_NEWER_DAYS)d +%Y-%m-%dT%H:%M:%SZ); \
+		else \
+			CUTOFF=$$(date -u -d '$(UV_EXCLUDE_NEWER_DAYS) days ago' +%Y-%m-%dT%H:%M:%SZ); \
+		fi; \
 	fi; \
-	export CUTOFF_EPOCH=$$CUTOFF; \
-	echo "CUTOFF_EPOCH=$$CUTOFF_EPOCH"; \
-	for lock in $$(find . -name package-lock.json -not -path '*/.claude/*' | sort); do \
-	  	dir=$$(dirname $$lock); \
+	echo "npm release cutoff: $$CUTOFF"; \
+	for lock in $$(find . -name package-lock.json -not -path '*/node_modules/*' -not -path '*/.claude/*' | sort); do \
+		dir=$$(dirname "$$lock"); \
 		echo ""; \
 		echo "==> Updating $$dir"; \
-		(cd $$dir && npm update --package-lock-only); \
+		(cd "$$dir" && npm update --package-lock-only --ignore-scripts --no-audit --no-fund --before="$$CUTOFF" && \
+			npm ci --dry-run --ignore-scripts --no-audit --no-fund); \
 	done
