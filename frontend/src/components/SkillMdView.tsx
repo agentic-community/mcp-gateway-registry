@@ -37,9 +37,9 @@ const FrontmatterValue: React.FC<{ value: SkillFrontmatterValue }> = ({ value })
   if (value !== null && typeof value === 'object') {
     return <FrontmatterTable frontmatter={value} nested />;
   }
-  // pre-wrap keeps the line breaks of a literal (|) block; trimEnd drops the
-  // final newline YAML keeps on block scalars.
-  return <span className="whitespace-pre-wrap break-words">{String(value ?? '').trimEnd()}</span>;
+  // pre-wrap keeps the value's whitespace exactly as the registry parsed it,
+  // including the line breaks of a literal (|) block.
+  return <span className="whitespace-pre-wrap break-words">{String(value ?? '')}</span>;
 };
 
 

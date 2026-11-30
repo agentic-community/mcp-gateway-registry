@@ -1798,13 +1798,6 @@ class SkillContentResponse(BaseModel):
 
     content: str = Field(..., description="SKILL.md content")
     url: str = Field(..., description="URL content was fetched from")
-    frontmatter: dict[str, Any] | None = Field(
-        None, description="Parsed leading frontmatter, or None when absent or unparseable"
-    )
-    frontmatter_raw: str | None = Field(
-        None, description="The frontmatter block as written, or None when there is no block"
-    )
-    body: str | None = Field(None, description="Markdown after the frontmatter block")
 
 
 class SkillSearchResponse(BaseModel):

@@ -623,34 +623,36 @@ FRONTMATTER_SKILL_MD: str = (
     "---\nname: inline-test\ndescription: >\n  First line\n  second line.\n"
     "metadata:\n  author: qa\n---\n# Inline Skill\n\nBody.\n"
 )
+FRONTMATTER_SKILL_MD_BODY: str = "# Inline Skill\n\nBody.\n"
+CONTENT_WITH_FRONTMATTER: str = "/api/skills/inline-test/content?include_frontmatter=true"
 
 
 @pytest.mark.unit
 class TestSkillContentFrontmatter:
-    """The SKILL.md response carries the parsed frontmatter and body."""
+    """With include_frontmatter, the SKILL.md response carries the parsed frontmatter."""
 
     def test_inline_content_includes_parsed_frontmatter(
         self,
         test_client,
         mock_skill_service,
     ):
-        """Inline SKILL.md is split into parsed frontmatter and markdown body."""
+        """Inline SKILL.md gets the parsed frontmatter and the block it came from."""
         # Arrange
         mock_skill_service.get_skill.return_value = _make_mock_skill(
             skill_md_content=FRONTMATTER_SKILL_MD
         )
 
         # Act
-        data = test_client.get("/api/skills/inline-test/content").json()
+        data = test_client.get(CONTENT_WITH_FRONTMATTER).json()
 
         # Assert
-        assert (data["frontmatter"], data["body"], data["content"]) == (
+        assert (data["frontmatter"], data["frontmatter_block"], data["content"]) == (
             {
                 "name": "inline-test",
                 "description": "First line second line.\n",
                 "metadata": {"author": "qa"},
             },
-            "# Inline Skill\n\nBody.\n",
+            FRONTMATTER_SKILL_MD.removesuffix(FRONTMATTER_SKILL_MD_BODY),
             FRONTMATTER_SKILL_MD,
         )
 
@@ -659,7 +661,7 @@ class TestSkillContentFrontmatter:
         test_client,
         mock_skill_service,
     ):
-        """URL-fetched SKILL.md is split the same way as inline content."""
+        """URL-fetched SKILL.md is parsed the same way as inline content."""
         # Arrange
         mock_skill_service.get_skill.return_value = _make_mock_skill(skill_md_content=None)
         upstream = httpx.Response(200, text=FRONTMATTER_SKILL_MD)
@@ -669,55 +671,89 @@ class TestSkillContentFrontmatter:
             "registry.api.skill_routes._fetch_authenticated_content",
             AsyncMock(return_value=upstream),
         ):
-            data = test_client.get("/api/skills/inline-test/content").json()
+            data = test_client.get(CONTENT_WITH_FRONTMATTER).json()
 
         # Assert
-        assert (data["frontmatter"]["description"], data["body"], data["url"]) == (
+        assert (data["frontmatter"]["description"], data["url"]) == (
             "First line second line.\n",
-            "# Inline Skill\n\nBody.\n",
             SKILL_MD_RAW_URL,
         )
 
-    def test_content_without_frontmatter_returns_whole_document_as_body(
+    def test_frontmatter_is_not_parsed_unless_requested(
         self,
         test_client,
         mock_skill_service,
     ):
-        """A document with no frontmatter block returns null frontmatter and the full body."""
+        """A plain SKILL.md read returns no frontmatter fields and runs no parse."""
+        # Arrange
+        mock_skill_service.get_skill.return_value = _make_mock_skill(
+            skill_md_content=FRONTMATTER_SKILL_MD
+        )
+
+        # Act
+        with patch("registry.api.skill_routes.parse_skill_md_for_display") as parse:
+            data = test_client.get("/api/skills/inline-test/content").json()
+
+        # Assert
+        assert ("frontmatter" in data, "frontmatter_block" in data, parse.called) == (
+            False,
+            False,
+            False,
+        )
+
+    def test_content_without_frontmatter_has_null_fields(
+        self,
+        test_client,
+        mock_skill_service,
+    ):
+        """A document with no frontmatter block returns null frontmatter fields."""
         # Arrange
         mock_skill_service.get_skill.return_value = _make_mock_skill(
             skill_md_content=INLINE_SKILL_MD_CONTENT
         )
 
         # Act
-        data = test_client.get("/api/skills/inline-test/content").json()
+        data = test_client.get(CONTENT_WITH_FRONTMATTER).json()
 
         # Assert
-        assert (data["frontmatter"], data["frontmatter_raw"], data["body"]) == (
-            None,
-            None,
-            INLINE_SKILL_MD_CONTENT,
-        )
+        assert (data["frontmatter"], data["frontmatter_block"]) == (None, None)
 
-    def test_invalid_frontmatter_is_returned_raw(
+    def test_invalid_frontmatter_returns_its_block(
         self,
         test_client,
         mock_skill_service,
     ):
-        """A block that is not valid YAML comes back as raw text so the viewer can show it."""
+        """A block that is not valid YAML comes back unparsed so the viewer can show it."""
         # Arrange
         document = "---\ndescription: Use when: asked\n---\n# Title\n"
         mock_skill_service.get_skill.return_value = _make_mock_skill(skill_md_content=document)
 
         # Act
-        data = test_client.get("/api/skills/inline-test/content").json()
+        data = test_client.get(CONTENT_WITH_FRONTMATTER).json()
 
         # Assert
-        assert (data["frontmatter"], data["frontmatter_raw"], data["body"]) == (
+        assert (data["frontmatter"], data["frontmatter_block"]) == (
             None,
-            "description: Use when: asked\n",
-            "# Title\n",
+            "---\ndescription: Use when: asked\n---\n",
         )
+
+    def test_oversized_document_gets_no_frontmatter_fields(
+        self,
+        test_client,
+        mock_skill_service,
+    ):
+        """A document over the viewer limit is returned whole, without parsing."""
+        # Arrange
+        from registry.services.skill_frontmatter import MAX_SKILL_MD_DISPLAY_CHARS
+
+        document = FRONTMATTER_SKILL_MD + "a" * MAX_SKILL_MD_DISPLAY_CHARS
+        mock_skill_service.get_skill.return_value = _make_mock_skill(skill_md_content=document)
+
+        # Act
+        data = test_client.get(CONTENT_WITH_FRONTMATTER).json()
+
+        # Assert
+        assert ("frontmatter" in data, len(data["content"])) == (False, len(document))
 
     def test_resource_responses_have_no_frontmatter_fields(
         self,
@@ -727,15 +763,20 @@ class TestSkillContentFrontmatter:
         """Companion resources are returned as written, never split as SKILL.md."""
         # Arrange
         skill = _make_skill_with_resources(_resource_entry("references/guide.md", "reference"))
+        mock_skill_service.get_skill.return_value = skill
+        upstream = httpx.Response(200, content=b"---\nname: not-skill-md\n---\nGuide.\n")
 
         # Act
-        response = _fetch_resource_via_http(
-            test_client,
-            mock_skill_service,
-            skill,
-            "references/guide.md",
-            b"---\nname: not-skill-md\n---\nGuide.\n",
-        )
+        with patch(
+            "registry.api.skill_routes._fetch_authenticated_content",
+            AsyncMock(return_value=upstream),
+        ):
+            data = test_client.get(
+                CONTENT_WITH_FRONTMATTER, params={"resource": "references/guide.md"}
+            ).json()
 
         # Assert
-        assert "frontmatter" not in response.json()
+        assert ("frontmatter" in data, data["content"]) == (
+            False,
+            "---\nname: not-skill-md\n---\nGuide.\n",
+        )

@@ -3,17 +3,21 @@ The one SKILL.md frontmatter parser.
 
 Registration (``POST /api/skills/parse-skill-md`` and the stored name,
 description, version and tags) and the SKILL.md viewer
-(``GET /api/skills/{path}/content``) both read frontmatter through this
-module, so the card, the search index and the viewer agree on what a field
-says. The frontend does not parse YAML.
+(``GET /api/skills/{path}/content?include_frontmatter=true``) both read
+frontmatter through this module, so the card, the search index and the viewer
+agree on what a field says. The frontend does not parse YAML.
 
-Frontmatter is registrant-controlled, so it is read with PyYAML's data-only
-``BaseLoader`` behind limits on size and nesting, and documents carrying
-aliases, explicit tags or invalid Unicode are rejected outright.
+Frontmatter is registrant-controlled, so it is read in one pass over PyYAML's
+event stream into plain strings, lists and mappings, behind limits on size and
+nesting. Aliases, explicit tags, invalid Unicode and multiple documents are
+rejected outright. Results are cached by frontmatter text, so viewing an
+unchanged skill again does not reparse it.
 """
 
+import json
 import logging
 import re
+from functools import lru_cache
 from typing import Any
 
 import yaml
@@ -30,16 +34,19 @@ logger = logging.getLogger(__name__)
 # Constants
 MAX_SKILL_FRONTMATTER_CHARS: int = 64 * 1024
 MAX_SKILL_YAML_DEPTH: int = 32
+# Documents larger than this get no viewer fields; the viewer renders
+# ``content`` whole. Matches the companion resource cap in skill_routes.
+MAX_SKILL_MD_DISPLAY_CHARS: int = 512 * 1024
+# Parsed frontmatter kept per process. Each entry holds at most
+# MAX_SKILL_FRONTMATTER_CHARS of source plus its JSON form.
+FRONTMATTER_CACHE_SIZE: int = 64
 MAX_BODY_DESCRIPTION_CHARS: int = 500
 METADATA_STRING_FIELDS: tuple[str, ...] = ("name", "description", "version")
 
-# A leading frontmatter block: an optional BOM, a ``---`` line, the YAML, then a
-# closing ``---`` line that may end the file. ``[^\S\n]`` is horizontal
-# whitespace, which also absorbs the ``\r`` of CRLF line endings.
-_LEADING_BLOCK = re.compile(
-    r"\A\ufeff?---[^\S\n]*\n(.*?)^---[^\S\n]*(?:\n|\Z)",
-    re.DOTALL | re.MULTILINE,
-)
+# The opening line of a leading block: an optional BOM, then ``---`` and
+# horizontal whitespace only. ``[^\S\n]`` also absorbs the ``\r`` of CRLF.
+_BLOCK_OPEN = re.compile(r"\ufeff?---[^\S\n]*\n")
+_BLOCK_CLOSE: str = "\n---"
 # Fallback metadata locations for registration only: a ```yaml or ```yml fence
 # anywhere in the document, optionally wrapping its own ``---`` markers.
 _YAML_FENCE_OPEN = re.compile(r"```ya?ml[^\S\n]*\n", re.IGNORECASE)
@@ -61,35 +68,129 @@ class SkillMdParts(BaseModel):
     )
 
 
-def _is_plain_data(
-    source: str,
-) -> bool:
-    """Check the YAML event stream for anything beyond plain nested data.
+class _RejectedFrontmatter(ValueError):
+    """The frontmatter is valid YAML but holds more than plain data."""
+
+
+def _attach(
+    stack: list[list[Any]],
+    node: Any,
+) -> None:
+    """Attach a parsed node to the container on top of a non-empty stack.
+
+    Each stack entry is ``[container, pending_key]``. In a mapping, nodes
+    alternate between key and value, and a key must be a scalar.
 
     Args:
-        source: YAML text to scan.
+        stack: Containers being built, innermost last.
+        node: The scalar string, list or dict just parsed.
+
+    Raises:
+        _RejectedFrontmatter: A mapping key is a list or mapping.
+    """
+    entry = stack[-1]
+    container = entry[0]
+    if isinstance(container, list):
+        container.append(node)
+    elif entry[1] is None:
+        if not isinstance(node, str):
+            raise _RejectedFrontmatter("mapping key is not a scalar")
+        entry[1] = node
+    else:
+        container[entry[1]] = node
+        entry[1] = None
+
+
+def _build_plain_data(
+    source: str,
+) -> Any:
+    """Parse YAML into strings, lists and dicts in one pass over its events.
+
+    Scalars keep their text exactly as PyYAML's ``BaseLoader`` would
+    (``version: 1.10`` stays ``"1.10"``), and a repeated key keeps its last
+    value, as it does there.
+
+    Args:
+        source: YAML text.
 
     Returns:
-        False when the stream has an alias, an explicit tag, or nesting deeper
-        than ``MAX_SKILL_YAML_DEPTH``; True otherwise.
+        The document's root value, or None for an empty document.
 
     Raises:
         yaml.YAMLError: The text is not valid YAML.
+        _RejectedFrontmatter: The stream has an alias, an explicit tag, a
+            non-scalar key, more than one document, or nesting deeper than
+            ``MAX_SKILL_YAML_DEPTH``.
         UnicodeEncodeError: A scalar holds a lone surrogate.
     """
-    depth = 0
+    stack: list[list[Any]] = []
+    root: Any = None
+    documents = 0
     for event in yaml.parse(source, Loader=yaml.BaseLoader):
-        if isinstance(event, yaml.AliasEvent) or getattr(event, "tag", None) is not None:
-            return False
-        if isinstance(event, yaml.ScalarEvent):
+        if isinstance(event, yaml.AliasEvent):
+            raise _RejectedFrontmatter("alias")
+        if getattr(event, "tag", None) is not None:
+            raise _RejectedFrontmatter("explicit tag")
+        if isinstance(event, yaml.DocumentStartEvent):
+            documents += 1
+            if documents > 1:
+                raise _RejectedFrontmatter("more than one document")
+        elif isinstance(event, yaml.ScalarEvent):
             event.value.encode("utf-8")
-        if isinstance(event, yaml.MappingStartEvent | yaml.SequenceStartEvent):
-            depth += 1
-            if depth > MAX_SKILL_YAML_DEPTH:
-                return False
+            if stack:
+                _attach(stack, event.value)
+            else:
+                root = event.value
+        elif isinstance(event, yaml.MappingStartEvent | yaml.SequenceStartEvent):
+            if len(stack) >= MAX_SKILL_YAML_DEPTH:
+                raise _RejectedFrontmatter("nesting limit")
+            container: dict[str, Any] | list[Any] = (
+                {} if isinstance(event, yaml.MappingStartEvent) else []
+            )
+            if stack:
+                _attach(stack, container)
+            else:
+                root = container
+            stack.append([container, None])
         elif isinstance(event, yaml.MappingEndEvent | yaml.SequenceEndEvent):
-            depth -= 1
-    return True
+            stack.pop()
+    return root if documents else None
+
+
+@lru_cache(maxsize=FRONTMATTER_CACHE_SIZE)
+def _parse_frontmatter_json(
+    source: str,
+) -> str:
+    """Parse frontmatter once per distinct text and keep the result as JSON.
+
+    Caching the JSON form, not the objects, means every caller decodes its own
+    copy and none can alter what the next caller gets.
+
+    Args:
+        source: YAML text, already within ``MAX_SKILL_FRONTMATTER_CHARS``.
+
+    Returns:
+        The mapping as JSON, ``"{}"`` for an empty document, or ``"null"``
+        when the text is rejected.
+    """
+    try:
+        data = _build_plain_data(source)
+    except (yaml.YAMLError, ValueError) as e:
+        logger.debug(f"SKILL.md frontmatter rejected: {type(e).__name__}: {e}")
+        return "null"
+    if data is None:
+        return "{}"
+    if not isinstance(data, dict):
+        logger.debug(f"SKILL.md frontmatter rejected: top level is {type(data).__name__}")
+        return "null"
+    return json.dumps(data)
+
+
+def _is_marker_line_rest(
+    text: str,
+) -> bool:
+    """True when the rest of a ``---`` line is empty or horizontal whitespace."""
+    return not text or text.isspace()
 
 
 def _locate_metadata_block(
@@ -197,6 +298,7 @@ def load_skill_frontmatter(
 
     Scalars stay strings (``version: 1.10`` is ``"1.10"``), so the result holds
     only strings, lists and nested mappings and is JSON-serializable as is.
+    Each call returns a fresh copy, so the caller may modify it.
 
     Args:
         frontmatter: YAML text between the frontmatter markers.
@@ -204,9 +306,9 @@ def load_skill_frontmatter(
     Returns:
         The mapping. An empty or comment-only document yields ``{}``. None
         means the text was rejected: over ``MAX_SKILL_FRONTMATTER_CHARS``,
-        invalid YAML, an alias, an explicit tag, invalid Unicode, nesting
-        deeper than ``MAX_SKILL_YAML_DEPTH``, or a top level that is not a
-        mapping.
+        invalid YAML, an alias, an explicit tag, a non-scalar key, invalid
+        Unicode, more than one document, nesting deeper than
+        ``MAX_SKILL_YAML_DEPTH``, or a top level that is not a mapping.
 
     Example:
         >>> load_skill_frontmatter("description: >\\n  first\\n  second")
@@ -215,22 +317,10 @@ def load_skill_frontmatter(
     if len(frontmatter) > MAX_SKILL_FRONTMATTER_CHARS:
         logger.debug(f"SKILL.md frontmatter rejected: {len(frontmatter)} chars over the limit")
         return None
-    source = frontmatter + "\n"
-    try:
-        if not _is_plain_data(source):
-            logger.debug("SKILL.md frontmatter rejected: alias, tag, or nesting limit")
-            return None
-        # BaseLoader preserves scalar text and cannot construct Python objects.
-        metadata = yaml.load(source, Loader=yaml.BaseLoader)  # nosec B506 - data-only loader
-    except (yaml.YAMLError, ValueError) as e:
-        logger.debug(f"SKILL.md frontmatter rejected: {type(e).__name__}")
-        return None
-    if metadata is None:
-        return {}
-    if not isinstance(metadata, dict):
-        logger.debug(f"SKILL.md frontmatter rejected: top level is {type(metadata).__name__}")
-        return None
-    return metadata
+    # A fenced block ends without its final line break; restore it so block
+    # scalars read the same as in a leading block, which keeps its own.
+    source = frontmatter if frontmatter.endswith("\n") else frontmatter + "\n"
+    return json.loads(_parse_frontmatter_json(source))
 
 
 def split_skill_md(
@@ -239,8 +329,10 @@ def split_skill_md(
     """Split a SKILL.md document at its leading ``---`` frontmatter block.
 
     Accepts a leading BOM, CRLF line endings, an empty block, and a closing
-    marker at the end of the file. A block that does not close within the
-    first ``MAX_SKILL_FRONTMATTER_CHARS`` characters is not a block.
+    marker at the end of the file. The closing line must hold only ``---``
+    and horizontal whitespace up to its line break or the real end of the
+    document. A block whose YAML is longer than
+    ``MAX_SKILL_FRONTMATTER_CHARS`` is not a block.
 
     Args:
         content: The SKILL.md document.
@@ -248,10 +340,23 @@ def split_skill_md(
     Returns:
         The raw frontmatter YAML and the body after it.
     """
-    match = _LEADING_BLOCK.match(content[: MAX_SKILL_FRONTMATTER_CHARS + 1])
-    if not match:
+    opening = _BLOCK_OPEN.match(content)
+    if not opening:
         return SkillMdParts(frontmatter=None, body=content)
-    return SkillMdParts(frontmatter=match.group(1), body=content[match.end() :])
+    start = opening.end()
+    # Search from the opening line's own line break, so an empty block closes.
+    search_from = start - 1
+    while True:
+        marker = content.find(_BLOCK_CLOSE, search_from)
+        line_start = marker + 1
+        if marker == -1 or line_start - start > MAX_SKILL_FRONTMATTER_CHARS:
+            return SkillMdParts(frontmatter=None, body=content)
+        line_break = content.find("\n", line_start)
+        line_end = len(content) if line_break == -1 else line_break
+        if _is_marker_line_rest(content[line_start + len("---") : line_end]):
+            body_start = line_end if line_break == -1 else line_break + 1
+            return SkillMdParts(frontmatter=content[start:line_start], body=content[body_start:])
+        search_from = line_start
 
 
 def parse_skill_md_for_display(
@@ -260,25 +365,29 @@ def parse_skill_md_for_display(
     """Prepare a SKILL.md document for the viewer.
 
     Only a leading ``---`` block is frontmatter here. A ```yaml fence in the
-    body is content and stays in the body.
+    body is content and stays in the body. The added response size is bounded
+    by the block, never by the document: the viewer takes the body from
+    ``content`` itself.
 
     Args:
         content: The SKILL.md document.
 
     Returns:
-        ``frontmatter``: the parsed mapping, or None when the document has no
-        block or ``load_skill_frontmatter`` rejected it. ``frontmatter_raw``:
-        the block's YAML as written, or None when there is no block, so a
-        rejected block can still be shown. ``body``: the markdown after the
-        block, or the whole document when there is no block.
+        An empty dict when the document is over ``MAX_SKILL_MD_DISPLAY_CHARS``.
+        Otherwise ``frontmatter``, the parsed mapping or None when there is no
+        block or it was rejected, and ``frontmatter_block``, the block exactly
+        as ``content`` starts with it (both marker lines included) or None when
+        there is no block. The body is ``content[len(frontmatter_block):]``.
     """
+    if len(content) > MAX_SKILL_MD_DISPLAY_CHARS:
+        logger.debug(f"SKILL.md of {len(content)} chars is over the viewer limit")
+        return {}
     parts = split_skill_md(content)
     if parts.frontmatter is None:
-        return {"frontmatter": None, "frontmatter_raw": None, "body": content}
+        return {"frontmatter": None, "frontmatter_block": None}
     return {
         "frontmatter": load_skill_frontmatter(parts.frontmatter),
-        "frontmatter_raw": parts.frontmatter,
-        "body": parts.body,
+        "frontmatter_block": content[: len(content) - len(parts.body)],
     }
 
 

@@ -210,7 +210,7 @@ const SkillCard: React.FC<SkillCardProps> = React.memo(({
       const headers = authToken ? { Authorization: `Bearer ${authToken}` } : undefined;
       const response = await axios.get<SkillMdContentResponse>(
         `/api/skills${skillApiPath}/content`,
-        headers ? { headers } : undefined
+        { params: { include_frontmatter: true }, ...(headers ? { headers } : {}) }
       );
       setSkillMd(toSkillMdDocument(response.data));
       setResourceManifest(response.data.resource_manifest ?? null);

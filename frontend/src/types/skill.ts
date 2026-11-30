@@ -129,18 +129,21 @@ export type SkillFrontmatter = { [key: string]: SkillFrontmatterValue };
 
 
 /**
- * Response of GET /api/skills/{path}/content for SKILL.md itself.
- * Mirrors registry/api/skill_routes.py::get_skill_content.
+ * Response of GET /api/skills/{path}/content?include_frontmatter=true for
+ * SKILL.md itself. Mirrors registry/api/skill_routes.py::get_skill_content.
  */
 export interface SkillMdContentResponse {
   /** The whole document, unchanged. Used for copy, download and zip. */
   content: string;
   /** Leading frontmatter parsed by the registry, or null if absent or invalid. */
   frontmatter?: SkillFrontmatter | null;
-  /** The frontmatter block's YAML as written, or null when there is no block. */
-  frontmatter_raw?: string | null;
-  /** Markdown after the frontmatter block; the whole document when there is none. */
-  body?: string;
+  /**
+   * The leading block exactly as `content` starts with it, marker lines
+   * included, or null when there is no block. The body is the rest of
+   * `content`. Both fields are absent when not requested or for a very large
+   * document.
+   */
+  frontmatter_block?: string | null;
   url?: string;
   source?: string;
   path?: string;
