@@ -1,5 +1,6 @@
 """Tests for the shared SKILL.md frontmatter parser (registry.services.skill_frontmatter)."""
 
+import logging
 from unittest.mock import patch
 
 import httpx
@@ -80,6 +81,7 @@ def test_multiline_description(style: str, expected: str) -> None:
         "just a scalar",
         "a: b\n...\nc: d",
         "? [complex, key]\n: value",
+        "name: &a one\ndescription: &a two",
     ],
 )
 def test_unsafe_or_non_mapping_frontmatter_is_rejected(source: str) -> None:
@@ -109,6 +111,34 @@ def test_loader_returns_independent_copies() -> None:
     first["tags"].append("mutated")
 
     assert load_skill_frontmatter("tags: [a, b]\n") == {"tags": ["a", "b"]}
+
+
+def test_rejection_log_names_the_error_but_not_the_frontmatter(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    skill_frontmatter._parse_frontmatter_json.cache_clear()
+    caplog.set_level(logging.DEBUG, logger=skill_frontmatter.__name__)
+
+    load_skill_frontmatter("name: ok\ndescription: private-detail: more\n")
+
+    assert (
+        "ScannerError at line 2, column" in caplog.text,
+        "private-detail" in caplog.text,
+    ) == (True, False)
+
+
+def test_rejection_log_for_a_duplicate_anchor_omits_the_anchor_name(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    skill_frontmatter._parse_frontmatter_json.cache_clear()
+    caplog.set_level(logging.DEBUG, logger=skill_frontmatter.__name__)
+
+    load_skill_frontmatter("name: &secretanchor one\ndescription: &secretanchor two\n")
+
+    assert (
+        "_RejectedFrontmatter at line 2, column" in caplog.text,
+        "secretanchor" in caplog.text,
+    ) == (True, False)
 
 
 def test_unchanged_frontmatter_is_parsed_once() -> None:
@@ -190,11 +220,34 @@ def test_split_checks_the_whole_closing_line_at_the_size_limit() -> None:
 
 
 def test_split_accepts_a_block_of_exactly_the_size_limit() -> None:
-    yaml_text = "a: b\n" + "#" * (MAX_SKILL_FRONTMATTER_CHARS - 6) + "\n"
+    # Both marker lines count: "---\n" + YAML + "---\n" is exactly the limit.
+    yaml_text = "a: b\n" + "#" * (MAX_SKILL_FRONTMATTER_CHARS - 14) + "\n"
 
     parts = split_skill_md("---\n" + yaml_text + "---\nBody\n")
 
     assert (parts.frontmatter, parts.body) == (yaml_text, "Body\n")
+
+
+def test_split_rejects_a_block_one_over_the_size_limit() -> None:
+    yaml_text = "a: b\n" + "#" * (MAX_SKILL_FRONTMATTER_CHARS - 13) + "\n"
+    document = "---\n" + yaml_text + "---\nBody\n"
+
+    assert split_skill_md(document).frontmatter is None
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        "---" + " " * MAX_SKILL_FRONTMATTER_CHARS + "\nname: x\n---\nBody\n",
+        "---\nname: x\n---" + " " * MAX_SKILL_FRONTMATTER_CHARS + "\nBody\n",
+        "---\nname: x\n---" + " " * MAX_SKILL_FRONTMATTER_CHARS,
+    ],
+    ids=["padded-opening-line", "padded-closing-line", "padded-closing-line-at-eof"],
+)
+def test_padded_marker_lines_cannot_stretch_the_block(document: str) -> None:
+    view = parse_skill_md_for_display(document)
+
+    assert view == {"frontmatter": None, "frontmatter_block": None}
 
 
 @pytest.mark.parametrize(
@@ -327,7 +380,12 @@ async def test_document_metadata(opening: str, closing: str, tags: str) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "metadata",
-    ["[name, description]", "name: [unfinished", "name: [nested]\ndescription: {nested: value}"],
+    [
+        "[name, description]",
+        "name: [unfinished",
+        "name: [nested]\ndescription: {nested: value}",
+        "name: &a Anchored\ndescription: &a twice",
+    ],
 )
 async def test_invalid_metadata_falls_back_to_body(metadata: str) -> None:
     result = await _parse_document(f"---\n{metadata}\n---\n\n# Body Title\n\nBody text.\n")

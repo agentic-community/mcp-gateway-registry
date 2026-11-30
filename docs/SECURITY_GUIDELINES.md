@@ -134,6 +134,12 @@ sanitizer that isn't called) is equivalent to no check.
   warn at startup while it is enabled so it is not left on. Grep every service that
   handles the same input: one process silencing the query while a second still logs
   it leaves the text in the logs while an operator believes the flag stopped it.
+  (g) **A parser's error about registrant content** quotes that content. A PyYAML `MarkedYAMLError` prints a snippet of
+  the source around the failure, its `problem` text can name an anchor or an offending character, and a `Mark`'s `str()`
+  includes the snippet too. A SKILL.md or an uploaded spec can be private, so `logger.debug(f"...: {e}")` on such an
+  error writes it to the logs. Log the exception class and the mark's line and column (
+  `registry/services/skill_frontmatter.py` `_error_location`), and give your own rejection exceptions fixed reasons that
+  name no input.
 - **Never reflect an exception/stack trace into a response the caller sees**
   (CWE-209, CodeQL `py/stack-trace-exposure`). `HTTPException(detail=str(e))`,
   `return {"error": str(e)}` from a route, and `HTMLResponse(f"...{exc}...")` all
