@@ -32,10 +32,13 @@ logger = logging.getLogger(__name__)
 
 
 # Constants
+# Upper bound on the whole leading block, both marker lines included, and so
+# on the YAML inside it and the frontmatter_block the viewer receives.
 MAX_SKILL_FRONTMATTER_CHARS: int = 64 * 1024
 MAX_SKILL_YAML_DEPTH: int = 32
-# Documents larger than this get no viewer fields; the viewer renders
-# ``content`` whole. Matches the companion resource cap in skill_routes.
+# Documents larger than this get no viewer fields and the viewer renders
+# ``content`` whole. This bounds parsing only; the SKILL.md fetch in
+# skill_routes is not capped.
 MAX_SKILL_MD_DISPLAY_CHARS: int = 512 * 1024
 # Parsed frontmatter kept per process. Each entry holds at most
 # MAX_SKILL_FRONTMATTER_CHARS of source plus its JSON form.
@@ -69,7 +72,74 @@ class SkillMdParts(BaseModel):
 
 
 class _RejectedFrontmatter(ValueError):
-    """The frontmatter is valid YAML but holds more than plain data."""
+    """The frontmatter is valid YAML but holds more than plain data.
+
+    The message is a fixed reason and never quotes the frontmatter, so it is
+    safe to log. ``mark`` locates the offending event.
+    """
+
+    def __init__(
+        self,
+        reason: str,
+        mark: Any = None,
+    ) -> None:
+        super().__init__(reason)
+        self.mark = mark
+
+
+def _error_location(
+    error: Exception,
+) -> str:
+    """Describe where parsing failed without quoting the source.
+
+    A PyYAML mark's ``str()`` and an error's ``problem`` text both quote the
+    input (a snippet, an anchor name, an offending character), and SKILL.md
+    can be private. Only the line and column are read.
+
+    Args:
+        error: A YAML or rejection error.
+
+    Returns:
+        ``"line L, column C"``, or ``"unknown location"``.
+    """
+    mark = getattr(error, "problem_mark", None) or getattr(error, "mark", None)
+    mark = mark or getattr(error, "context_mark", None)
+    if mark is None:
+        return "unknown location"
+    return f"line {mark.line + 1}, column {mark.column + 1}"
+
+
+def _check_event(
+    event: yaml.Event,
+    anchors: set[str],
+) -> None:
+    """Refuse an event that plain data cannot hold.
+
+    Mirrors what the earlier event check plus ``yaml.load(BaseLoader)``
+    refused: aliases, explicit tags, invalid Unicode, and an anchor defined
+    twice (the composer's "found duplicate anchor").
+
+    Args:
+        event: The next parser event.
+        anchors: Anchors defined so far in this document; updated in place.
+
+    Raises:
+        _RejectedFrontmatter: The event is one of the refused kinds.
+    """
+    if isinstance(event, yaml.AliasEvent):
+        raise _RejectedFrontmatter("alias", event.start_mark)
+    if getattr(event, "tag", None) is not None:
+        raise _RejectedFrontmatter("explicit tag", event.start_mark)
+    anchor = getattr(event, "anchor", None)
+    if anchor is not None:
+        if anchor in anchors:
+            raise _RejectedFrontmatter("duplicate anchor", event.start_mark)
+        anchors.add(anchor)
+    if isinstance(event, yaml.ScalarEvent):
+        try:
+            event.value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise _RejectedFrontmatter("invalid Unicode", event.start_mark) from None
 
 
 def _attach(
@@ -106,9 +176,10 @@ def _build_plain_data(
 ) -> Any:
     """Parse YAML into strings, lists and dicts in one pass over its events.
 
-    Scalars keep their text exactly as PyYAML's ``BaseLoader`` would
+    Accepts and refuses the same input as the earlier event check followed by
+    ``yaml.load(source, Loader=yaml.BaseLoader)``. Scalars keep their text
     (``version: 1.10`` stays ``"1.10"``), and a repeated key keeps its last
-    value, as it does there.
+    value.
 
     Args:
         source: YAML text.
@@ -119,41 +190,36 @@ def _build_plain_data(
     Raises:
         yaml.YAMLError: The text is not valid YAML.
         _RejectedFrontmatter: The stream has an alias, an explicit tag, a
-            non-scalar key, more than one document, or nesting deeper than
-            ``MAX_SKILL_YAML_DEPTH``.
-        UnicodeEncodeError: A scalar holds a lone surrogate.
+            duplicate anchor, invalid Unicode, a non-scalar key, more than one
+            document, or nesting deeper than ``MAX_SKILL_YAML_DEPTH``.
     """
     stack: list[list[Any]] = []
+    anchors: set[str] = set()
     root: Any = None
     documents = 0
     for event in yaml.parse(source, Loader=yaml.BaseLoader):
-        if isinstance(event, yaml.AliasEvent):
-            raise _RejectedFrontmatter("alias")
-        if getattr(event, "tag", None) is not None:
-            raise _RejectedFrontmatter("explicit tag")
+        _check_event(event, anchors)
+        node: Any = None
         if isinstance(event, yaml.DocumentStartEvent):
             documents += 1
             if documents > 1:
-                raise _RejectedFrontmatter("more than one document")
+                raise _RejectedFrontmatter("more than one document", event.start_mark)
         elif isinstance(event, yaml.ScalarEvent):
-            event.value.encode("utf-8")
-            if stack:
-                _attach(stack, event.value)
-            else:
-                root = event.value
+            node = event.value
         elif isinstance(event, yaml.MappingStartEvent | yaml.SequenceStartEvent):
             if len(stack) >= MAX_SKILL_YAML_DEPTH:
-                raise _RejectedFrontmatter("nesting limit")
-            container: dict[str, Any] | list[Any] = (
-                {} if isinstance(event, yaml.MappingStartEvent) else []
-            )
-            if stack:
-                _attach(stack, container)
-            else:
-                root = container
-            stack.append([container, None])
+                raise _RejectedFrontmatter("nesting limit", event.start_mark)
+            node = {} if isinstance(event, yaml.MappingStartEvent) else []
         elif isinstance(event, yaml.MappingEndEvent | yaml.SequenceEndEvent):
             stack.pop()
+        if node is None:
+            continue
+        if stack:
+            _attach(stack, node)
+        else:
+            root = node
+        if not isinstance(node, str):
+            stack.append([node, None])
     return root if documents else None
 
 
@@ -176,7 +242,8 @@ def _parse_frontmatter_json(
     try:
         data = _build_plain_data(source)
     except (yaml.YAMLError, ValueError) as e:
-        logger.debug(f"SKILL.md frontmatter rejected: {type(e).__name__}: {e}")
+        # Class and position only: the message and mark quote the frontmatter.
+        logger.debug(f"SKILL.md frontmatter rejected: {type(e).__name__} at {_error_location(e)}")
         return "null"
     if data is None:
         return "{}"
@@ -331,8 +398,9 @@ def split_skill_md(
     Accepts a leading BOM, CRLF line endings, an empty block, and a closing
     marker at the end of the file. The closing line must hold only ``---``
     and horizontal whitespace up to its line break or the real end of the
-    document. A block whose YAML is longer than
-    ``MAX_SKILL_FRONTMATTER_CHARS`` is not a block.
+    document. The whole block, both marker lines included, must fit in
+    ``MAX_SKILL_FRONTMATTER_CHARS``; a longer one is not a block, so padding
+    a marker line cannot stretch the block past the limit.
 
     Args:
         content: The SKILL.md document.
@@ -340,18 +408,23 @@ def split_skill_md(
     Returns:
         The raw frontmatter YAML and the body after it.
     """
-    opening = _BLOCK_OPEN.match(content)
+    limit = MAX_SKILL_FRONTMATTER_CHARS
+    no_block = SkillMdParts(frontmatter=None, body=content)
+    opening = _BLOCK_OPEN.match(content, 0, limit)
     if not opening:
-        return SkillMdParts(frontmatter=None, body=content)
+        return no_block
     start = opening.end()
     # Search from the opening line's own line break, so an empty block closes.
     search_from = start - 1
     while True:
-        marker = content.find(_BLOCK_CLOSE, search_from)
+        marker = content.find(_BLOCK_CLOSE, search_from, limit)
+        if marker == -1:
+            return no_block
         line_start = marker + 1
-        if marker == -1 or line_start - start > MAX_SKILL_FRONTMATTER_CHARS:
-            return SkillMdParts(frontmatter=None, body=content)
-        line_break = content.find("\n", line_start)
+        line_break = content.find("\n", line_start, limit)
+        if line_break == -1 and len(content) > limit:
+            # This line runs past the limit, so no closing line fits.
+            return no_block
         line_end = len(content) if line_break == -1 else line_break
         if _is_marker_line_rest(content[line_start + len("---") : line_end]):
             body_start = line_end if line_break == -1 else line_break + 1
