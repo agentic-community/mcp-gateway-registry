@@ -4,7 +4,6 @@ import re
 import urllib.parse
 from typing import Annotated
 
-import httpx
 from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -24,6 +23,7 @@ from registry.observability.meters import (
 
 from ..audit.context import set_audit_action
 from ..core.config import settings
+from ..utils.url_guard import shared_plain_async_client
 from .csrf import generate_csrf_token, verify_csrf_token_flexible
 from .session_cookie import (
     SessionCookie,
@@ -42,6 +42,7 @@ _ROOT_PATH: str = os.environ.get("ROOT_PATH", "").rstrip("/")
 # few seconds it is down, and the user should not stare at a blank page — the
 # local session is already invalidated by that point, so we fall back to /login.
 _S2S_LOGOUT_TIMEOUT_SECONDS: float = 5.0
+_OAUTH2_PROVIDERS_TIMEOUT_SECONDS: float = 5.0
 
 # Logout by GET of a duplicated session cookie needs no authentication or CSRF
 # token (a POST fails CSRF, since the refused cookie resolves to no session), so
@@ -244,21 +245,21 @@ def _is_safe_logout_redirect(url: str) -> bool:
 async def get_oauth2_providers():
     """Fetch available OAuth2 providers from auth server"""
     try:
-        async with httpx.AsyncClient() as client:
-            logger.info(
-                f"Fetching OAuth2 providers from {settings.auth_server_url}/oauth2/providers"
+        logger.info(f"Fetching OAuth2 providers from {settings.auth_server_url}/oauth2/providers")
+        response = await shared_plain_async_client().get(
+            f"{settings.auth_server_url}/oauth2/providers",
+            timeout=_OAUTH2_PROVIDERS_TIMEOUT_SECONDS,
+        )
+        logger.info(f"OAuth2 providers response: status={response.status_code}")
+        if response.status_code == 200:
+            data = response.json()
+            providers = data.get("providers", [])
+            logger.info(f"Successfully fetched {len(providers)} OAuth2 providers: {providers}")
+            return providers
+        else:
+            logger.warning(
+                f"Auth server returned non-200 status: {response.status_code}, body: {response.text}"
             )
-            response = await client.get(f"{settings.auth_server_url}/oauth2/providers", timeout=5.0)
-            logger.info(f"OAuth2 providers response: status={response.status_code}")
-            if response.status_code == 200:
-                data = response.json()
-                providers = data.get("providers", [])
-                logger.info(f"Successfully fetched {len(providers)} OAuth2 providers: {providers}")
-                return providers
-            else:
-                logger.warning(
-                    f"Auth server returned non-200 status: {response.status_code}, body: {response.text}"
-                )
     except Exception as e:
         logger.warning(f"Failed to fetch OAuth2 providers from auth server: {e}", exc_info=True)
     return []
@@ -453,20 +454,22 @@ async def logout_handler(
 
             idp_redirect_url: str | None = None
             try:
-                # Bare client (not the SSRF-guarded client) is correct here:
+                # The plain client (not the SSRF-guarded one) is correct here:
                 # auth_server_url is a deployment-controlled internal service
                 # (loopback/RFC-1918/cluster-internal) that the SSRF guard is
                 # designed to block; it is not a user/registry-supplied URL.
-                async with httpx.AsyncClient(follow_redirects=False) as client:
-                    s2s_resp = await client.get(
-                        s2s_url,
-                        params=logout_params,
-                        headers={
-                            "X-Forwarded-Host": trusted_host,
-                            "X-Forwarded-Proto": x_forwarded_proto,
-                        },
-                        timeout=_S2S_LOGOUT_TIMEOUT_SECONDS,
-                    )
+                # The redirect is read, never followed: its Location goes to the
+                # browser after _is_safe_logout_redirect checks it.
+                s2s_resp = await shared_plain_async_client().get(
+                    s2s_url,
+                    params=logout_params,
+                    headers={
+                        "X-Forwarded-Host": trusted_host,
+                        "X-Forwarded-Proto": x_forwarded_proto,
+                    },
+                    follow_redirects=False,
+                    timeout=_S2S_LOGOUT_TIMEOUT_SECONDS,
+                )
                 if s2s_resp.status_code in (301, 302, 303, 307, 308):
                     idp_redirect_url = s2s_resp.headers.get("location")
                     # Observability only — this does NOT drop or truncate the

@@ -50,8 +50,12 @@ except ImportError:
 
 from registry.common.mcp_protocol import META_CLIENT_INFO_KEY, META_PROTOCOL_VERSION_KEY
 from registry.observability.label_bounding import LabelCardinalityLimiter, bool_label
+from registry.utils.url_guard import shared_plain_async_client
 
 logger = logging.getLogger(__name__)
+
+# Timeout for each legacy POST to the metrics service.
+_METRICS_POST_TIMEOUT_SECONDS: float = 5.0
 
 # Tool-execution OTel attributes derived from request data (JSON-RPC body /
 # clientInfo) and therefore attacker-influenced. These must be cardinality-
@@ -181,7 +185,6 @@ class AuthMetricsMiddleware(BaseHTTPMiddleware):
         self.service_name = service_name
         self.metrics_url = os.getenv("METRICS_SERVICE_URL", "http://localhost:8890")
         self.api_key = os.getenv("METRICS_API_KEY", "")
-        self.client = httpx.AsyncClient(timeout=5.0)
 
         # OTel-native emission gate (issue #1122). When the legacy flag is
         # off (the default in 1.25.0+), HTTP POSTs to metrics-service are
@@ -641,8 +644,11 @@ class AuthMetricsMiddleware(BaseHTTPMiddleware):
                 ],
             }
 
-            await self.client.post(
-                f"{self.metrics_url}/metrics", json=payload, headers={"X-API-Key": self.api_key}
+            await shared_plain_async_client().post(
+                f"{self.metrics_url}/metrics",
+                json=payload,
+                headers={"X-API-Key": self.api_key},
+                timeout=_METRICS_POST_TIMEOUT_SECONDS,
             )
             record_emission_path("legacy")
         except httpx.RequestError as e:
@@ -731,8 +737,11 @@ class AuthMetricsMiddleware(BaseHTTPMiddleware):
 
             payload = {"service": self.service_name, "version": "1.0.0", "metrics": [metric_data]}
 
-            await self.client.post(
-                f"{self.metrics_url}/metrics", json=payload, headers={"X-API-Key": self.api_key}
+            await shared_plain_async_client().post(
+                f"{self.metrics_url}/metrics",
+                json=payload,
+                headers={"X-API-Key": self.api_key},
+                timeout=_METRICS_POST_TIMEOUT_SECONDS,
             )
             record_emission_path("legacy")
         except httpx.RequestError as e:
@@ -865,8 +874,11 @@ class AuthMetricsMiddleware(BaseHTTPMiddleware):
                     "metrics": latency_metrics,
                 }
 
-                await self.client.post(
-                    f"{self.metrics_url}/metrics", json=payload, headers={"X-API-Key": self.api_key}
+                await shared_plain_async_client().post(
+                    f"{self.metrics_url}/metrics",
+                    json=payload,
+                    headers={"X-API-Key": self.api_key},
+                    timeout=_METRICS_POST_TIMEOUT_SECONDS,
                 )
                 record_emission_path("legacy")
 

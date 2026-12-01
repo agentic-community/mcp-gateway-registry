@@ -342,7 +342,8 @@ def _no_auth_server(
     *args: Any,
     **kwargs: Any,
 ) -> None:
-    """Stand in for ``httpx.AsyncClient`` in the logout route: the auth server is unreachable."""
+    """Stand in for ``shared_plain_async_client`` in the logout route: the auth server is
+    unreachable."""
     raise OSError("no auth server")
 
 
@@ -353,12 +354,13 @@ def _logout(
     """GET logout with ``cookie_header``; return the response and the session delete mock.
 
     The browser's logout link is a GET, which takes no CSRF token. Only the
-    logout route's ``httpx`` is replaced, so the app's own clients still build.
+    logout route's ``shared_plain_async_client`` is replaced, so the app's own clients
+    still build.
     """
     delete_session = AsyncMock(return_value=True)
     with (
         patch("registry.auth.session_store.delete_session", delete_session),
-        patch.object(registry_routes, "httpx", SimpleNamespace(AsyncClient=_no_auth_server)),
+        patch.object(registry_routes, "shared_plain_async_client", _no_auth_server),
     ):
         response = _registry_get(app, "/api/auth/logout", cookie_header)
     return response, delete_session
