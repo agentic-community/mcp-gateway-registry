@@ -854,7 +854,42 @@ async def _resolves_exclusively_public_async(
             hostname,
         )
         return None
-    addresses = {str(info[4][0]) for info in addr_info}
+    return _routing_answers_are_public({str(info[4][0]) for info in addr_info})
+
+
+def _resolves_exclusively_public(
+    hostname: str,
+    port: int,
+) -> bool | None:
+    """Synchronous twin of :func:`_resolves_exclusively_public_async`.
+
+    Same contract: a routing question that never raises, returning True, False,
+    or None exactly as the async version does. ``socket.getaddrinfo`` takes no
+    deadline, so a slow resolver holds the calling thread for the system
+    resolver's own timeout, as on the sync guarded path (``_resolve_public_ips``).
+    """
+    literal = coerce_ip_literal(hostname)
+    if literal is not None:
+        return not _is_blocked_ip(hostname, _Allowlist(), allow_private=False)
+    try:
+        addr_info = socket.getaddrinfo(hostname, port, proto=socket.IPPROTO_TCP)
+    except OSError:
+        logger.debug(
+            "plain egress: could not resolve %s for a proxy routing decision; dialing direct",
+            hostname,
+        )
+        return None
+    return _routing_answers_are_public({str(info[4][0]) for info in addr_info})
+
+
+def _routing_answers_are_public(
+    addresses: set[str],
+) -> bool | None:
+    """Classify resolver answers for a routing decision.
+
+    Returns True when every address is public, False when any is internal, and
+    None when there were no answers at all.
+    """
     if not addresses:
         return None
     return all(not _is_blocked_ip(ip, _Allowlist(), allow_private=False) for ip in addresses)
@@ -2200,32 +2235,31 @@ class _PinnedResolverMixin:
         return self._route_on_addresses(request, url, scheme, hostname, addresses, candidate)
 
 
-class GuardedTransport(_PinnedResolverMixin, httpx.HTTPTransport):
-    """Synchronous httpx transport that pins requests to validated IPs.
+class _SyncProxyDelegateMixin:
+    """Owns the per-proxy delegate transports for a sync transport.
 
-    When a forward proxy applies (see the module docstring), the validated request
-    is handed to a delegate transport built with the same TLS and retry settings
-    plus ``proxy=``, because httpx builds proxy support into the transport and a
-    custom transport otherwise never sees ``HTTP_PROXY``. The guard runs in THIS
-    class either way, so the proxied path cannot skip validation.
+    The sync twin of :class:`_AsyncProxyDelegateMixin`, shared by the guarded
+    transport and the plain proxy-routed transport for the same reason: two
+    copies of the delegate construction are how their TLS settings drift apart.
     """
 
-    def __init__(
+    _delegate_kwargs: dict[str, object]
+    _proxy_delegates: dict[str, httpx.HTTPTransport]
+    _delegate_lock: threading.Lock
+
+    def _init_proxy_delegates(
         self,
-        *,
-        guard_profile: _Profile = SKILL_PROFILE,
-        **kwargs: object,
+        kwargs: dict[str, object],
     ) -> None:
-        self._guard_profile = guard_profile
+        """Capture the transport kwargs a delegate must inherit."""
         # Captured so a proxy delegate inherits verify / retries / limits exactly,
         # rather than silently getting different TLS settings from the direct path.
         self._delegate_kwargs = dict(kwargs)
-        self._proxy_delegates: dict[str, httpx.HTTPTransport] = {}
+        self._proxy_delegates = {}
         # The sync transport can be shared across threads, so delegate creation is
         # double-checked under a lock (the async twin needs no lock: its dict miss
         # has no await between the read and the write).
         self._delegate_lock = threading.Lock()
-        super().__init__(**kwargs)  # type: ignore[arg-type]
 
     def _proxy_delegate(
         self,
@@ -2245,6 +2279,36 @@ class GuardedTransport(_PinnedResolverMixin, httpx.HTTPTransport):
                 self._proxy_delegates[proxy_url] = delegate
         return delegate
 
+    def _close_proxy_delegates(self) -> None:
+        """Close every delegate, best effort."""
+        for delegate in list(self._proxy_delegates.values()):
+            try:
+                delegate.close()
+            except Exception:  # noqa: BLE001 - best-effort teardown
+                logger.debug("error closing a forward-proxy delegate", exc_info=True)
+        self._proxy_delegates.clear()
+
+
+class GuardedTransport(_SyncProxyDelegateMixin, _PinnedResolverMixin, httpx.HTTPTransport):
+    """Synchronous httpx transport that pins requests to validated IPs.
+
+    When a forward proxy applies (see the module docstring), the validated request
+    is handed to a delegate transport built with the same TLS and retry settings
+    plus ``proxy=``, because httpx builds proxy support into the transport and a
+    custom transport otherwise never sees ``HTTP_PROXY``. The guard runs in THIS
+    class either way, so the proxied path cannot skip validation.
+    """
+
+    def __init__(
+        self,
+        *,
+        guard_profile: _Profile = SKILL_PROFILE,
+        **kwargs: object,
+    ) -> None:
+        self._guard_profile = guard_profile
+        self._init_proxy_delegates(kwargs)
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+
     def handle_request(
         self,
         request: httpx.Request,
@@ -2255,12 +2319,7 @@ class GuardedTransport(_PinnedResolverMixin, httpx.HTTPTransport):
         return self._proxy_delegate(routed.proxy_url).handle_request(routed.request)
 
     def close(self) -> None:
-        for delegate in list(self._proxy_delegates.values()):
-            try:
-                delegate.close()
-            except Exception:  # noqa: BLE001 - best-effort teardown
-                logger.debug("error closing a forward-proxy delegate", exc_info=True)
-        self._proxy_delegates.clear()
+        self._close_proxy_delegates()
         super().close()
 
 
@@ -2348,6 +2407,74 @@ class GuardedAsyncTransport(
         await super().aclose()
 
 
+def _plain_proxy_candidate(
+    request: httpx.Request,
+) -> tuple[str, str, int] | None:
+    """Return ``(proxy_url, hostname, port)`` when a plain-client request may be proxied.
+
+    Covers every routing check that needs no DNS: the feature flag, a hostname,
+    ``NO_PROXY``, and a proxy configured for the request's scheme. None means the
+    request is dialed direct and no resolution happens.
+    """
+    config = _forward_proxy_config()
+    if not config.enabled:
+        return None
+
+    url = request.url
+    scheme = url.scheme
+    hostname = url.host
+    if not hostname:
+        return None
+    port = url.port or (443 if scheme == "https" else 80)
+
+    if _no_proxy_matches(config.no_proxy, hostname, port):
+        return None
+    proxy_url = config.https_proxy if scheme == "https" else config.http_proxy
+    if proxy_url is None:
+        return None
+    return proxy_url, hostname, port
+
+
+def _plain_proxy_route(
+    request: httpx.Request,
+    proxy_url: str,
+    hostname: str,
+    public: bool | None,
+) -> str | None:
+    """Finish a plain-client routing decision once the target is classified.
+
+    Returns the proxy URL, or None to dial direct.
+
+    Raises:
+        UrlValidationError: If a public target uses plain http, which would hand
+            the request (and any client secret in it) to the proxy in cleartext,
+            or if the configured proxy URL is malformed.
+    """
+    if public is not True:
+        # Internal, mixed, or unresolvable: stay direct. An in-cluster IdP and
+        # the registry vends land here, which is why they never depend on
+        # NO_PROXY being correct.
+        return None
+
+    # A public target on this client carries an operator client_secret (the
+    # IdP token POST), so refuse cleartext: httpcore's plain forward path
+    # sends the absolute URI and merges headers, handing the secret to the
+    # proxy. An in-cluster http IdP never reaches here, it resolved private.
+    if request.url.scheme != "https":
+        raise UrlValidationError(
+            str(request.url),
+            "refusing an http target through a forward proxy on the plain "
+            "egress client (an IdP token request carries a client secret, "
+            "which the proxy would see in cleartext). Use https, or add this "
+            "host to NO_PROXY so it is dialed directly",
+        )
+
+    _validate_proxy_url(proxy_url)
+    logger.debug("plain egress: routing %s via the forward proxy", hostname)
+    _record_egress_route("plain", "proxied", "ok")
+    return proxy_url
+
+
 class PlainProxyRoutedAsyncTransport(_AsyncProxyDelegateMixin, httpx.AsyncHTTPTransport):
     """Un-guarded transport that routes PUBLIC targets through the forward proxy.
 
@@ -2388,47 +2515,12 @@ class PlainProxyRoutedAsyncTransport(_AsyncProxyDelegateMixin, httpx.AsyncHTTPTr
         request: httpx.Request,
     ) -> str | None:
         """Return the proxy to send this request through, or None for direct."""
-        config = _forward_proxy_config()
-        if not config.enabled:
+        candidate = _plain_proxy_candidate(request)
+        if candidate is None:
             return None
-
-        url = request.url
-        scheme = url.scheme
-        hostname = url.host
-        if not hostname:
-            return None
-        port = url.port or (443 if scheme == "https" else 80)
-
-        if _no_proxy_matches(config.no_proxy, hostname, port):
-            return None
-        proxy_url = config.https_proxy if scheme == "https" else config.http_proxy
-        if proxy_url is None:
-            return None
-
+        proxy_url, hostname, port = candidate
         public = await _resolves_exclusively_public_async(hostname, port)
-        if public is not True:
-            # Internal, mixed, or unresolvable: stay direct. An in-cluster IdP and
-            # the registry vends land here, which is why they never depend on
-            # NO_PROXY being correct.
-            return None
-
-        # A public target on this client carries an operator client_secret (the
-        # IdP token POST), so refuse cleartext: httpcore's plain forward path
-        # sends the absolute URI and merges headers, handing the secret to the
-        # proxy. An in-cluster http IdP never reaches here, it resolved private.
-        if scheme != "https":
-            raise UrlValidationError(
-                str(url),
-                "refusing an http target through a forward proxy on the plain "
-                "egress client (an IdP token request carries a client secret, "
-                "which the proxy would see in cleartext). Use https, or add this "
-                "host to NO_PROXY so it is dialed directly",
-            )
-
-        _validate_proxy_url(proxy_url)
-        logger.debug("plain egress: routing %s via the forward proxy", hostname)
-        _record_egress_route("plain", "proxied", "ok")
-        return proxy_url
+        return _plain_proxy_route(request, proxy_url, hostname, public)
 
     async def handle_async_request(
         self,
@@ -2442,6 +2534,48 @@ class PlainProxyRoutedAsyncTransport(_AsyncProxyDelegateMixin, httpx.AsyncHTTPTr
     async def aclose(self) -> None:
         await self._aclose_proxy_delegates()
         await super().aclose()
+
+
+class PlainProxyRoutedTransport(_SyncProxyDelegateMixin, httpx.HTTPTransport):
+    """Synchronous twin of :class:`PlainProxyRoutedAsyncTransport`.
+
+    Backs :func:`shared_plain_client`, for synchronous callers of
+    operator-configured targets. Same contract: with the forward-proxy flag on,
+    a target that resolves exclusively public goes through the proxy; everything
+    else is dialed direct; nothing is pinned or denied.
+    """
+
+    def __init__(
+        self,
+        **kwargs: object,
+    ) -> None:
+        self._init_proxy_delegates(kwargs)
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+
+    def _proxy_url_for(
+        self,
+        request: httpx.Request,
+    ) -> str | None:
+        """Return the proxy to send this request through, or None for direct."""
+        candidate = _plain_proxy_candidate(request)
+        if candidate is None:
+            return None
+        proxy_url, hostname, port = candidate
+        public = _resolves_exclusively_public(hostname, port)
+        return _plain_proxy_route(request, proxy_url, hostname, public)
+
+    def handle_request(
+        self,
+        request: httpx.Request,
+    ) -> httpx.Response:
+        proxy_url = self._proxy_url_for(request)
+        if proxy_url is None:
+            return super().handle_request(request)
+        return self._proxy_delegate(proxy_url).handle_request(request)
+
+    def close(self) -> None:
+        self._close_proxy_delegates()
+        super().close()
 
 
 def guarded_client(
@@ -2509,7 +2643,8 @@ def guarded_async_client(
 #     NOT enable http2 on these clients (it would coalesce far more aggressively).
 #   * No shared request state. A pooled client serves every user in the process, so
 #     anything stored ON the client would be sent on another user's request. The
-#     clients are built as _PooledAsyncClient, which enforces this rather than
+#     clients are built as _PooledAsyncClient (or _PooledClient for the sync
+#     shared_plain_client), which enforces this rather than
 #     relying on each caller to remember it:
 #       - cookies are never stored (NoStoreCookieJar), and the jar cannot be swapped
 #         back to a storing one (_NoStoreCookies), so a Set-Cookie from one response
@@ -2527,7 +2662,22 @@ def guarded_async_client(
 # shutdown). ``verify`` is part of the key so a ``verify=False`` client can never be
 # reused where verification is expected.
 _shared_guarded_clients: dict[tuple[str, bool | str], httpx.AsyncClient] = {}
-_shared_plain_client: httpx.AsyncClient | None = None
+_shared_plain_clients: dict[bool | str | ssl.SSLContext, httpx.AsyncClient] = {}
+_shared_plain_sync_clients: dict[bool | str | ssl.SSLContext, httpx.Client] = {}
+# Sync clients can be requested from several threads at once, so creation is locked.
+_shared_sync_clients_lock = threading.Lock()
+
+# Cloud instance and task metadata hosts: the only targets the instance-metadata
+# clients reach. They are link-local, so they are always dialed direct.
+_INSTANCE_METADATA_HOSTS: frozenset[str] = frozenset(
+    {
+        "169.254.169.254",  # EC2 IMDS and Azure IMDS
+        "169.254.170.2",  # ECS task metadata
+        "fd00:ec2::254",  # EC2 IMDS over IPv6
+        "metadata.google.internal",  # GCP metadata server
+    }
+)
+_INSTANCE_METADATA_TIMEOUT_SECONDS: float = 2.0
 
 # Client attributes that, if a caller set them on a pooled client, would change what
 # EVERY other caller of that client sends. Pass these per request instead.
@@ -2680,6 +2830,24 @@ class _PooledAsyncClient(_PooledClientMixin, httpx.AsyncClient):
         )
 
 
+class _PooledClient(_PooledClientMixin, httpx.Client):
+    """The synchronous twin of :class:`_PooledAsyncClient`."""
+
+    def __init__(
+        self,
+        **kwargs: object,
+    ) -> None:
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+        self._lock_pooled_state()
+
+    def __enter__(self) -> Self:
+        raise TypeError(
+            "a pooled egress client must not be used as a 'with' target: leaving "
+            "the block closes the connection pool for every other caller. Call its "
+            "methods directly, for example 'shared_plain_client().get(url, timeout=...)'."
+        )
+
+
 def shared_guarded_async_client(
     *,
     profile: _Profile = SKILL_PROFILE,
@@ -2705,7 +2873,10 @@ def shared_guarded_async_client(
     return client
 
 
-def shared_plain_async_client() -> httpx.AsyncClient:
+def shared_plain_async_client(
+    *,
+    verify: bool | str | ssl.SSLContext = True,
+) -> httpx.AsyncClient:
     """Return a process-lifetime, connection-pooled PLAIN (un-SSRF-guarded) client
     for operator-configured, already-trusted targets ONLY: the in-cluster registry
     egress-token vend and the login IdP token/userinfo endpoints (from
@@ -2721,42 +2892,166 @@ def shared_plain_async_client() -> httpx.AsyncClient:
     a target that resolves exclusively to public addresses through the configured
     proxy, and keeps everything else direct. No pinning and no SSRF denial are
     added: an in-cluster ``http://keycloak:8080`` resolves private, so it stays
-    direct and needs no ``NO_PROXY`` entry, and nor do the registry vends."""
-    global _shared_plain_client
-    if _shared_plain_client is None or _shared_plain_client.is_closed:
-        _shared_plain_client = _PooledAsyncClient(
+    direct and needs no ``NO_PROXY`` entry, and nor do the registry vends.
+
+    Args:
+        verify: TLS verification, as for httpx: True for the default trust store,
+            or an ``ssl.SSLContext`` for a private CA. One pooled client is kept
+            per value, so a ``verify=False`` client is never reused where
+            verification is expected. A context keys by identity: pass one cached
+            context per process, or every call builds a new pool.
+    """
+    client = _shared_plain_clients.get(verify)
+    if client is None or client.is_closed:
+        client = _PooledAsyncClient(
             transport=PlainProxyRoutedAsyncTransport(
+                verify=verify,
                 retries=_get_settings().egress_http_pool_connect_retries,
                 limits=_pool_limits(),
             ),
             timeout=_DEFAULT_TIMEOUT_SECONDS,
         )
-    return _shared_plain_client
+        _shared_plain_clients[verify] = client
+    return client
+
+
+def shared_plain_client(
+    *,
+    verify: bool | str | ssl.SSLContext = True,
+) -> httpx.Client:
+    """Return the synchronous twin of :func:`shared_plain_async_client`.
+
+    For synchronous code that calls an operator-configured target, such as a sync
+    IdP provider method or a constructor that fetches a token. The same rules
+    apply: operator-configured targets only, never a request- or stored-URL-derived
+    one; the same forward-proxy routing; one pooled client per ``verify`` value;
+    and the same locked request state, so credentials and the timeout are passed
+    per request. Safe to call from several threads at once.
+    """
+    with _shared_sync_clients_lock:
+        client = _shared_plain_sync_clients.get(verify)
+        if client is None or client.is_closed:
+            client = _PooledClient(
+                transport=PlainProxyRoutedTransport(
+                    verify=verify,
+                    retries=_get_settings().egress_http_pool_connect_retries,
+                    limits=_pool_limits(),
+                ),
+                timeout=_DEFAULT_TIMEOUT_SECONDS,
+            )
+            _shared_plain_sync_clients[verify] = client
+    return client
+
+
+def _require_instance_metadata_host(
+    request: httpx.Request,
+) -> None:
+    """Refuse a request from an instance-metadata client to any non-metadata host."""
+    host = (request.url.host or "").lower()
+    if host in _INSTANCE_METADATA_HOSTS:
+        return
+    raise UrlValidationError(
+        redact_url(str(request.url)),
+        "the instance-metadata client reaches only the cloud metadata services "
+        f"({', '.join(sorted(_INSTANCE_METADATA_HOSTS))}). Use "
+        "shared_plain_async_client() for an operator-configured target, or a "
+        "guarded client for a user- or registry-supplied URL",
+    )
+
+
+class _InstanceMetadataTransport(httpx.HTTPTransport):
+    """Direct transport that reaches only the cloud metadata hosts."""
+
+    def handle_request(
+        self,
+        request: httpx.Request,
+    ) -> httpx.Response:
+        _require_instance_metadata_host(request)
+        return super().handle_request(request)
+
+
+class _InstanceMetadataAsyncTransport(httpx.AsyncHTTPTransport):
+    """Async twin of :class:`_InstanceMetadataTransport`."""
+
+    async def handle_async_request(
+        self,
+        request: httpx.Request,
+    ) -> httpx.Response:
+        _require_instance_metadata_host(request)
+        return await super().handle_async_request(request)
+
+
+def instance_metadata_client(
+    *,
+    timeout: float = _INSTANCE_METADATA_TIMEOUT_SECONDS,
+) -> httpx.Client:
+    """Return a per-call client for the cloud instance and task metadata services.
+
+    Use it as a context manager. The client:
+
+    - dials direct and never reads ``HTTP_PROXY``/``HTTPS_PROXY``: the metadata
+      addresses are link-local, so a proxy would answer from its own host, and the
+      AWS endpoints return credentials over plain HTTP;
+    - refuses any host outside ``_INSTANCE_METADATA_HOSTS`` before connecting, so
+      it cannot be reused as an unguarded client for anything else;
+    - stores no cookies and does not follow redirects.
+
+    Built through the ``httpx.Client`` name so a test that patches it still
+    stubs the probe.
+
+    Args:
+        timeout: Per-request timeout in seconds. Metadata probes should fail fast
+            off-cloud, so the default is short.
+    """
+    client = httpx.Client(
+        transport=_InstanceMetadataTransport(),
+        timeout=timeout,
+        trust_env=False,
+    )
+    client.cookies.jar = NoStoreCookieJar()
+    return client
+
+
+def instance_metadata_async_client(
+    *,
+    timeout: float = _INSTANCE_METADATA_TIMEOUT_SECONDS,
+) -> httpx.AsyncClient:
+    """Return the async twin of :func:`instance_metadata_client`. Use with ``async with``."""
+    client = httpx.AsyncClient(
+        transport=_InstanceMetadataAsyncTransport(),
+        timeout=timeout,
+        trust_env=False,
+    )
+    client.cookies.jar = NoStoreCookieJar()
+    return client
 
 
 async def aclose_shared_clients() -> None:
     """Close all pooled egress clients (call from each app's lifespan shutdown).
     Accessors lazily rebuild the pool if used again afterwards."""
-    global _shared_plain_client
-    for client in list(_shared_guarded_clients.values()):
+    for client in [*_shared_guarded_clients.values(), *_shared_plain_clients.values()]:
         try:
             await client.aclose()
         except Exception:  # noqa: BLE001 - best-effort teardown
-            logger.debug("error closing a shared guarded client", exc_info=True)
+            logger.debug("error closing a shared egress client", exc_info=True)
     _shared_guarded_clients.clear()
-    if _shared_plain_client is not None:
+    _shared_plain_clients.clear()
+    with _shared_sync_clients_lock:
+        sync_clients = list(_shared_plain_sync_clients.values())
+        _shared_plain_sync_clients.clear()
+    for sync_client in sync_clients:
         try:
-            await _shared_plain_client.aclose()
+            sync_client.close()
         except Exception:  # noqa: BLE001 - best-effort teardown
-            logger.debug("error closing the shared plain client", exc_info=True)
-        _shared_plain_client = None
+            logger.debug("error closing a shared sync egress client", exc_info=True)
 
 
 def reset_shared_clients_for_tests() -> None:
     """Drop pooled-client references without closing them (tests only)."""
-    global _shared_plain_client
     _shared_guarded_clients.clear()
-    _shared_plain_client = None
+    _shared_plain_clients.clear()
+    with _shared_sync_clients_lock:
+        _shared_plain_sync_clients.clear()
 
 
 async def post_with_reconnect(

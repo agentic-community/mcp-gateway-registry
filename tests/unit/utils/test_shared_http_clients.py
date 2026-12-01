@@ -18,6 +18,7 @@ from registry.utils.url_guard import (
     post_with_reconnect,
     shared_guarded_async_client,
     shared_plain_async_client,
+    shared_plain_client,
 )
 
 
@@ -341,3 +342,110 @@ async def test_pinning_coalesces_hostnames_sharing_an_ip(monkeypatch):
 
     # Both hostnames pinned to the same IP -> same httpcore pool origin -> coalesce.
     assert pinned_hosts == ["203.0.113.7", "203.0.113.7"]
+
+
+# ---------------------------------------------------------------------------
+# verify keying, and the sync plain client (shared_plain_client).
+# ---------------------------------------------------------------------------
+
+
+async def test_plain_client_shared_per_verify():
+    a = shared_plain_async_client()
+    assert shared_plain_async_client(verify=True) is a
+    # A verify=False client is never reused where verification is expected.
+    assert shared_plain_async_client(verify=False) is not a
+
+
+async def test_plain_client_passes_verify_to_its_transport():
+    import ssl
+
+    context = ssl.create_default_context()
+    client = shared_plain_async_client(verify=context)
+    assert client._transport._delegate_kwargs["verify"] is context
+    # An SSLContext keys by identity, so the same context reuses the same pool.
+    assert shared_plain_async_client(verify=context) is client
+
+
+async def test_sync_plain_client_shared_per_verify():
+    a = shared_plain_client()
+    assert shared_plain_client() is a
+    assert shared_plain_client(verify=False) is not a
+
+
+async def test_sync_plain_client_uses_the_proxy_routed_transport_and_pool_limits():
+    client = shared_plain_client()
+    assert isinstance(client._transport, url_guard.PlainProxyRoutedTransport)
+    pool = client._transport._pool
+    assert pool._max_connections == 42
+    assert pool._max_keepalive_connections == 7
+    assert pool._keepalive_expiry == 11.0
+    assert pool._retries == 3
+
+
+@pytest.mark.parametrize(
+    "attribute,value",
+    [
+        ("headers", {"Authorization": "Bearer leaked"}),
+        ("auth", ("user", "password")),
+        ("cookies", {"sid": "leaked"}),
+        ("event_hooks", {"request": [], "response": []}),
+    ],
+)
+async def test_sync_plain_client_refuses_shared_attribute_reassignment(attribute, value):
+    with pytest.raises(AttributeError, match="pooled egress client"):
+        setattr(shared_plain_client(), attribute, value)
+
+
+async def test_sync_plain_client_default_headers_refuse_in_place_edits():
+    with pytest.raises(AttributeError, match="pooled egress client"):
+        shared_plain_client().headers["Authorization"] = "Bearer leaked"
+
+
+async def test_sync_plain_client_refuses_with():
+    client = shared_plain_client()
+    with pytest.raises(TypeError, match="'with'"):
+        with client:
+            pass
+    assert not client.is_closed
+
+
+async def test_sync_plain_client_stores_no_cookies():
+    client = shared_plain_client()
+    assert isinstance(client.cookies.jar, url_guard.NoStoreCookieJar)
+    client.cookies.set("sid", "secret", domain="example.com")
+    assert len(client.cookies) == 0
+
+
+async def test_sync_plain_client_creation_is_thread_safe():
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        clients = list(pool.map(lambda _: shared_plain_client(), range(64)))
+    assert len({id(client) for client in clients}) == 1
+
+
+async def test_sync_per_request_credentials_do_not_persist():
+    seen: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, headers={"set-cookie": "sid=from-upstream; Path=/"})
+
+    client = url_guard._PooledClient(transport=httpx.MockTransport(_handler))
+    client.get("https://idp.example/a", headers={"Authorization": "Bearer user-a"})
+    client.get("https://idp.example/b")
+    client.close()
+
+    first, second = seen
+    assert first.headers["authorization"] == "Bearer user-a"
+    assert "authorization" not in second.headers
+    assert "cookie" not in second.headers
+
+
+async def test_aclose_closes_sync_plain_clients_and_accessor_rebuilds():
+    client = shared_plain_client()
+    await url_guard.aclose_shared_clients()
+    assert client.is_closed
+    rebuilt = shared_plain_client()
+    assert rebuilt is not client
+    assert not rebuilt.is_closed

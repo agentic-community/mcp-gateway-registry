@@ -1318,6 +1318,24 @@ the drift between copies is the hole.
   request (`client.get(url, headers=..., auth=..., timeout=...)`). A caller
   that needs its own defaults builds a dedicated client; it never changes a
   pooled one.
+- **Outbound HTTP to an operator-configured target →
+  `shared_plain_async_client(verify=...)`, or `shared_plain_client(verify=...)`
+  from synchronous code, in `registry/utils/url_guard.py`.** For targets that
+  come from deployment config and may be in-cluster or private (the auth
+  server, Keycloak, the metrics service, a hosted IdP's admin API), where the
+  SSRF guard would deny the address by design. Never use them for a URL a user,
+  registrant or federation peer supplied. They route public targets through
+  the forward proxy when `EGRESS_FORWARD_PROXY_ENABLED` is on and dial
+  everything else direct. Pass a private CA as an `ssl.SSLContext` built once
+  per process, because the pool is keyed by the `verify` value. Do not
+  construct a bare `httpx.Client`/`httpx.AsyncClient` or call `requests` for
+  these targets.
+- **Cloud instance and task metadata → `instance_metadata_client()` /
+  `instance_metadata_async_client()` in `registry/utils/url_guard.py`.** They
+  dial direct and never read the proxy environment, because the metadata
+  addresses are link-local and the AWS endpoints return credentials over plain
+  HTTP. They refuse any host other than the metadata services, store no
+  cookies, and follow no redirects.
 - **Credential/header builders → self-guard on the exact destination.** Validate
   with the entity-bound profile before reading/decrypting any configured header;
   on missing or rejected destinations return protocol/session headers only.
