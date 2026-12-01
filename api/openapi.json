@@ -7325,7 +7325,7 @@
           "skills"
         ],
         "summary": "Get SKILL.md content",
-        "description": "Fetch skill content.\n\nWithout ``resource``: returns SKILL.md markdown and the resource manifest.\nWith ``resource``: returns the content of the specified companion file\n(validated against the stored manifest to prevent path traversal).\n``reference``, ``script`` and ``agent`` resources are returned as text in\n``content`` (invalid bytes are replaced, not rejected). ``asset`` resources\nthat are valid UTF-8 with no NUL bytes (templates, schemas, data files) are\nalso returned as text in ``content``, byte-exact. Other assets are returned\nas base64 in ``content_base64`` with ``encoding: \"base64\"``. The asset shape\ndepends on the file's bytes, so clients must branch on ``encoding`` rather\nthan on the path. Every resource response includes ``size_bytes``, the byte\nlength of the file as fetched upstream. Every branch returns JSON, so an\nattacker-controlled extension or body can never select an executable\nresponse content type.\n\nA SKILL.md read also updates the skill's ``health_status``: a successful\nread, or serving inline content, marks a skill that is not already healthy\nas healthy, and a 404 or 410 from the SKILL.md URL marks a skill that is\nnot already unhealthy as unhealthy. Other failures, and companion resource\nreads, leave it unchanged.",
+        "description": "Fetch skill content.\n\nWithout ``resource``: returns SKILL.md markdown and the resource manifest.\nWith ``include_frontmatter=true`` the SKILL.md response also carries two\nfields for display. ``frontmatter`` is the leading ``---`` block parsed\nwith the loader registration uses: a mapping of strings, lists and nested\nmappings, or ``null`` when the document has no block or the block is not\nvalid, plain YAML. ``frontmatter_block`` is that block exactly as\n``content`` starts with it, marker lines included, or ``null`` when there\nis no block; the markdown body is the rest of ``content``. Both fields are\nomitted for a document longer than 524,288 characters. ``content`` is\nalways the whole, unchanged document.\n\nWith ``resource``: returns the content of the specified companion file\n(validated against the stored manifest to prevent path traversal).\n``reference``, ``script`` and ``agent`` resources are returned as text in\n``content`` (invalid bytes are replaced, not rejected). ``asset`` resources\nthat are valid UTF-8 with no NUL bytes (templates, schemas, data files) are\nalso returned as text in ``content``, byte-exact. Other assets are returned\nas base64 in ``content_base64`` with ``encoding: \"base64\"``. The asset shape\ndepends on the file's bytes, so clients must branch on ``encoding`` rather\nthan on the path. Every resource response includes ``size_bytes``, the byte\nlength of the file as fetched upstream. Every branch returns JSON, so an\nattacker-controlled extension or body can never select an executable\nresponse content type.\n\nA SKILL.md read also updates the skill's ``health_status``: a successful\nread, or serving inline content, marks a skill that is not already healthy\nas healthy, and a 404 or 410 from the SKILL.md URL marks a skill that is\nnot already unhealthy as unhealthy. Other failures, and companion resource\nreads, leave it unchanged.",
         "operationId": "get_skill_content_api_skills__skill_path__content_get",
         "parameters": [
           {
@@ -7356,6 +7356,18 @@
               "title": "Resource"
             },
             "description": "Optional relative path to a companion resource file. When omitted, returns SKILL.md content."
+          },
+          {
+            "name": "include_frontmatter",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "For a SKILL.md read, also return the parsed frontmatter (frontmatter, frontmatter_block) for display. Ignored with resource.",
+              "default": false,
+              "title": "Include Frontmatter"
+            },
+            "description": "For a SKILL.md read, also return the parsed frontmatter (frontmatter, frontmatter_block) for display. Ignored with resource."
           }
         ],
         "responses": {

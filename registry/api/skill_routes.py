@@ -76,6 +76,7 @@ from ..services.lifecycle_events import (
 )
 from ..services.registration_gate_service import check_registration_gate
 from ..services.security_pending import tags_after_passing_scan
+from ..services.skill_frontmatter import parse_skill_md_for_display
 from ..services.skill_service import (
     SKILL_MD_GONE_STATUSES,
     SkillService,
@@ -662,6 +663,31 @@ def _decode_text_asset(
         return None
 
 
+async def _skill_md_display_fields(
+    content: str,
+    include_frontmatter: bool,
+) -> dict[str, Any]:
+    """Return the viewer's frontmatter fields for a SKILL.md read that asks for them.
+
+    The viewer renders these instead of parsing YAML in the browser, so the
+    viewer and registration read frontmatter the same way. Other callers do
+    not ask and pay nothing. A first parse of a large frontmatter can take
+    tens of milliseconds, so it runs off the event loop; repeats are cached.
+
+    Args:
+        content: The SKILL.md document.
+        include_frontmatter: The request's ``include_frontmatter`` flag.
+
+    Returns:
+        ``frontmatter`` and ``frontmatter_block`` (see
+        ``parse_skill_md_for_display``), or an empty dict when not requested
+        or when the document is too large for the viewer.
+    """
+    if not include_frontmatter:
+        return {}
+    return await asyncio.to_thread(parse_skill_md_for_display, content)
+
+
 @router.get("/{skill_path:path}/content", summary="Get SKILL.md content")
 async def get_skill_content(
     user_context: Annotated[dict, Depends(nginx_proxied_auth)],
@@ -671,10 +697,25 @@ async def get_skill_content(
         description="Optional relative path to a companion resource file. "
         "When omitted, returns SKILL.md content.",
     ),
+    include_frontmatter: bool = Query(
+        False,
+        description="For a SKILL.md read, also return the parsed frontmatter "
+        "(frontmatter, frontmatter_block) for display. Ignored with resource.",
+    ),
 ) -> dict:
     """Fetch skill content.
 
     Without ``resource``: returns SKILL.md markdown and the resource manifest.
+    With ``include_frontmatter=true`` the SKILL.md response also carries two
+    fields for display. ``frontmatter`` is the leading ``---`` block parsed
+    with the loader registration uses: a mapping of strings, lists and nested
+    mappings, or ``null`` when the document has no block or the block is not
+    valid, plain YAML. ``frontmatter_block`` is that block exactly as
+    ``content`` starts with it, marker lines included, or ``null`` when there
+    is no block; the markdown body is the rest of ``content``. Both fields are
+    omitted for a document longer than 524,288 characters. ``content`` is
+    always the whole, unchanged document.
+
     With ``resource``: returns the content of the specified companion file
     (validated against the stored manifest to prevent path traversal).
     ``reference``, ``script`` and ``agent`` resources are returned as text in
@@ -730,6 +771,7 @@ async def get_skill_content(
             "content": skill.skill_md_content,
             "source": "inline",
             "path": normalized_path,
+            **(await _skill_md_display_fields(skill.skill_md_content, include_frontmatter)),
         }
 
     raw_url = skill.skill_md_raw_url or skill.skill_md_url
@@ -822,9 +864,11 @@ async def get_skill_content(
         if skill.health_status != "healthy":
             _run_in_background(service.record_skill_health(normalized_path, healthy=True))
 
+        text = response.text
         result: dict[str, Any] = {
-            "content": response.text,
+            "content": text,
             "url": str(raw_url),
+            **(await _skill_md_display_fields(text, include_frontmatter)),
         }
         if skill.resource_manifest:
             result["resource_manifest"] = skill.resource_manifest.model_dump()
