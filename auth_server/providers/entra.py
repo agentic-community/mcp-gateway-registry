@@ -12,7 +12,6 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import httpx
 import jwt
-import requests
 
 from registry.exceptions import UrlValidationError
 from registry.utils.url_guard import (
@@ -794,7 +793,7 @@ class EntraIdProvider(AuthProvider):
 
         try:
             logger.debug(f"Fetching JWKS from {self.jwks_url}")
-            response = requests.get(self.jwks_url, timeout=10)
+            response = self._http_get(self.jwks_url)
             response.raise_for_status()
 
             self._jwks_cache = response.json()

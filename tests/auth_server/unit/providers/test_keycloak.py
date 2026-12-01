@@ -10,9 +10,9 @@ import time
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlparse
 
+import httpx
 import jwt
 import pytest
-import requests
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +128,7 @@ class TestKeycloakProviderInit:
 class TestKeycloakJWKS:
     """Tests for JWKS retrieval and caching."""
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_get_jwks_success(self, mock_get, mock_jwks_response):
         """Test successful JWKS retrieval."""
         from auth_server.providers.keycloak import KeycloakProvider
@@ -155,7 +155,7 @@ class TestKeycloakJWKS:
         mock_get.assert_called_once()
         assert "/protocol/openid-connect/certs" in mock_get.call_args[0][0]
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_get_jwks_caching(self, mock_get, mock_jwks_response):
         """Test that JWKS is cached and not fetched repeatedly."""
         from auth_server.providers.keycloak import KeycloakProvider
@@ -182,7 +182,7 @@ class TestKeycloakJWKS:
         assert mock_get.call_count == 1
         assert jwks1 == jwks2 == jwks3
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     @patch("auth_server.providers.keycloak.time.time")
     def test_get_jwks_cache_expiration(self, mock_time, mock_get, mock_jwks_response):
         """Test that JWKS cache expires after TTL."""
@@ -216,13 +216,13 @@ class TestKeycloakJWKS:
         # Assert
         assert mock_get.call_count == 2  # First call + after expiration
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_get_jwks_network_error(self, mock_get):
         """Test JWKS retrieval with network error."""
         from auth_server.providers.keycloak import KeycloakProvider
 
         # Arrange
-        mock_get.side_effect = requests.RequestException("Network error")
+        mock_get.side_effect = httpx.RequestError("Network error")
 
         provider = KeycloakProvider(
             keycloak_url="http://localhost:8080",
@@ -244,7 +244,7 @@ class TestKeycloakJWKS:
 class TestKeycloakTokenValidation:
     """Tests for JWT token validation."""
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_validate_token_success(self, mock_get, mock_jwks_response):
         """Test successful token validation."""
         from auth_server.providers.keycloak import KeycloakProvider
@@ -298,7 +298,7 @@ class TestKeycloakTokenValidation:
                     assert "admins" in result["groups"]
                     assert result["method"] == "keycloak"
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_validate_token_expired(self, mock_get, mock_jwks_response):
         """Test validation of expired token."""
         from auth_server.providers.keycloak import KeycloakProvider
@@ -324,7 +324,7 @@ class TestKeycloakTokenValidation:
                 with pytest.raises(ValueError, match="expired"):
                     provider.validate_token("expired-token")
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_validate_token_no_kid(self, mock_get, mock_jwks_response):
         """Test validation of token without kid header."""
         from auth_server.providers.keycloak import KeycloakProvider
@@ -348,7 +348,7 @@ class TestKeycloakTokenValidation:
             with pytest.raises(ValueError, match="missing 'kid'"):
                 provider.validate_token("token-without-kid")
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_validate_token_key_not_found(self, mock_get, mock_jwks_response):
         """Test validation when signing key is not found."""
         from auth_server.providers.keycloak import KeycloakProvider
@@ -372,7 +372,7 @@ class TestKeycloakTokenValidation:
             with pytest.raises(ValueError, match="No matching key found"):
                 provider.validate_token("token-with-unknown-kid")
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_validate_token_multiple_issuers(self, mock_get, mock_jwks_response):
         """Test validation with multiple valid issuers."""
         from auth_server.providers.keycloak import KeycloakProvider
@@ -426,7 +426,7 @@ class TestKeycloakTokenValidation:
 class TestKeycloakOAuth2:
     """Tests for OAuth2 authorization code flow."""
 
-    @patch("auth_server.providers.keycloak.requests.post")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_post")
     def test_exchange_code_for_token_success(self, mock_post):
         """Test successful code exchange."""
         from auth_server.providers.keycloak import KeycloakProvider
@@ -461,13 +461,13 @@ class TestKeycloakOAuth2:
         assert result["expires_in"] == 3600
         mock_post.assert_called_once()
 
-    @patch("auth_server.providers.keycloak.requests.post")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_post")
     def test_exchange_code_for_token_error(self, mock_post):
         """Test code exchange with error."""
         from auth_server.providers.keycloak import KeycloakProvider
 
         # Arrange
-        mock_post.side_effect = requests.RequestException("Token endpoint error")
+        mock_post.side_effect = httpx.RequestError("Token endpoint error")
 
         provider = KeycloakProvider(
             keycloak_url="http://localhost:8080",
@@ -537,7 +537,7 @@ class TestKeycloakOAuth2:
 class TestKeycloakUserInfo:
     """Tests for user information retrieval."""
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_get_user_info_success(self, mock_get):
         """Test successful user info retrieval."""
         from auth_server.providers.keycloak import KeycloakProvider
@@ -569,13 +569,13 @@ class TestKeycloakUserInfo:
         assert user_info["email"] == "testuser@example.com"
         assert "users" in user_info["groups"]
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_get_user_info_error(self, mock_get):
         """Test user info retrieval with error."""
         from auth_server.providers.keycloak import KeycloakProvider
 
         # Arrange
-        mock_get.side_effect = requests.RequestException("UserInfo error")
+        mock_get.side_effect = httpx.RequestError("UserInfo error")
 
         provider = KeycloakProvider(
             keycloak_url="http://localhost:8080",
@@ -597,7 +597,7 @@ class TestKeycloakUserInfo:
 class TestKeycloakTokenRefresh:
     """Tests for token refresh functionality."""
 
-    @patch("auth_server.providers.keycloak.requests.post")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_post")
     def test_refresh_token_success(self, mock_post):
         """Test successful token refresh."""
         from auth_server.providers.keycloak import KeycloakProvider
@@ -627,13 +627,13 @@ class TestKeycloakTokenRefresh:
         assert result["access_token"] == "new-access-token"
         assert result["token_type"] == "Bearer"
 
-    @patch("auth_server.providers.keycloak.requests.post")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_post")
     def test_refresh_token_error(self, mock_post):
         """Test token refresh with error."""
         from auth_server.providers.keycloak import KeycloakProvider
 
         # Arrange
-        mock_post.side_effect = requests.RequestException("Refresh failed")
+        mock_post.side_effect = httpx.RequestError("Refresh failed")
 
         provider = KeycloakProvider(
             keycloak_url="http://localhost:8080",
@@ -655,7 +655,7 @@ class TestKeycloakTokenRefresh:
 class TestKeycloakM2M:
     """Tests for machine-to-machine authentication."""
 
-    @patch("auth_server.providers.keycloak.requests.post")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_post")
     def test_get_m2m_token_success(self, mock_post):
         """Test successful M2M token generation."""
         from auth_server.providers.keycloak import KeycloakProvider
@@ -691,7 +691,7 @@ class TestKeycloakM2M:
         assert call_data["client_secret"] == "m2m-secret"
         assert call_data["grant_type"] == "client_credentials"
 
-    @patch("auth_server.providers.keycloak.requests.post")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_post")
     def test_get_m2m_token_custom_credentials(self, mock_post):
         """Test M2M token generation with custom credentials."""
         from auth_server.providers.keycloak import KeycloakProvider
@@ -781,7 +781,7 @@ class TestKeycloakProviderInfo:
         assert "token" in info["endpoints"]
         assert "userinfo" in info["endpoints"]
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_check_keycloak_health(self, mock_get):
         """Test Keycloak health check."""
         from auth_server.providers.keycloak import KeycloakProvider
@@ -821,7 +821,7 @@ class TestKeycloakAuthorizationServerMetadata:
             "response_types_supported": ["code"],
         }
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_metadata_passthrough_when_no_external_url(self, mock_get):
         """Internal == external URL: doc is returned unchanged."""
         from auth_server.providers.keycloak import KeycloakProvider
@@ -843,7 +843,7 @@ class TestKeycloakAuthorizationServerMetadata:
 
         assert metadata == config
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_metadata_rewrites_internal_to_external(self, mock_get):
         """When external URL differs, browser-facing endpoints are rewritten."""
         from auth_server.providers.keycloak import KeycloakProvider
@@ -872,7 +872,7 @@ class TestKeycloakAuthorizationServerMetadata:
         assert metadata["registration_endpoint"].startswith("https://auth.example.com/")
         assert metadata["response_types_supported"] == ["code"]
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_authorization_server_issuer_uses_external_url(self, mock_get):
         """The PRM `authorization_servers` entry must be the external issuer."""
         from auth_server.providers.keycloak import KeycloakProvider
@@ -972,7 +972,7 @@ class TestKeycloakMetadataRewritesEveryUrl:
             for value in node:
                 yield from TestKeycloakMetadataRewritesEveryUrl._all_strings(value)
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_no_internal_url_survives_anywhere(self, mock_get):
         """The whole-document invariant, stated once.
 
@@ -995,7 +995,7 @@ class TestKeycloakMetadataRewritesEveryUrl:
             "pushed_authorization_request_endpoint",
         ],
     )
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_previously_missed_top_level_fields(self, mock_get, field):
         """Each field the reporter found still internal on 1.29.0."""
         provider = self._provider(mock_get, self._full_openid_config(self.INTERNAL))
@@ -1004,7 +1004,7 @@ class TestKeycloakMetadataRewritesEveryUrl:
 
         assert metadata[field].startswith(self.EXTERNAL), metadata[field]
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_nested_mtls_endpoint_aliases_rewritten(self, mock_get):
         """The nested object was not walked at all, so every key inside leaked."""
         provider = self._provider(mock_get, self._full_openid_config(self.INTERNAL))
@@ -1015,7 +1015,7 @@ class TestKeycloakMetadataRewritesEveryUrl:
         for key, value in aliases.items():
             assert value.startswith(self.EXTERNAL), f"{key} -> {value}"
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_non_url_values_are_untouched(self, mock_get):
         """Lists, booleans and unrelated strings must pass through unchanged."""
         config = self._full_openid_config(self.INTERNAL)
@@ -1027,7 +1027,7 @@ class TestKeycloakMetadataRewritesEveryUrl:
         assert metadata["request_parameter_supported"] is True
         assert metadata["require_request_uri_registration"] is False
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_rewrite_anchors_on_a_url_boundary(self, mock_get):
         """A different port on the same host must not be rewritten.
 
@@ -1042,7 +1042,7 @@ class TestKeycloakMetadataRewritesEveryUrl:
 
         assert metadata["token_endpoint"] == "http://keycloak:80801/realms/test-realm/token"
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_bare_internal_origin_is_rewritten(self, mock_get):
         """An exact match with no path is a boundary too, not a near-miss."""
         config = self._full_openid_config(self.INTERNAL)
@@ -1051,7 +1051,7 @@ class TestKeycloakMetadataRewritesEveryUrl:
 
         assert provider.authorization_server_metadata()["issuer"] == self.EXTERNAL
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_cached_configuration_is_not_mutated(self, mock_get):
         """The rewrite must not poison the discovery cache it reads from.
 
@@ -1070,7 +1070,7 @@ class TestKeycloakMetadataRewritesEveryUrl:
         assert cached["mtls_endpoint_aliases"]["token_endpoint"].startswith(self.INTERNAL)
         assert first == second
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_discovery_cache_shared_across_instances(self, mock_get):
         """A new provider per request reuses the cached discovery doc (issue #2012)."""
         config = self._full_openid_config(self.INTERNAL)
@@ -1080,7 +1080,7 @@ class TestKeycloakMetadataRewritesEveryUrl:
 
         assert mock_get.call_count == 1
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_discovery_caller_edit_does_not_change_cache(self, mock_get):
         """Editing a returned discovery doc cannot leak into the next provider."""
         config = self._full_openid_config(self.INTERNAL)
@@ -1091,7 +1091,7 @@ class TestKeycloakMetadataRewritesEveryUrl:
 
         assert second["mtls_endpoint_aliases"]["token_endpoint"].startswith(self.INTERNAL)
 
-    @patch("auth_server.providers.keycloak.requests.get")
+    @patch("auth_server.providers.keycloak.KeycloakProvider._http_get")
     def test_passthrough_when_internal_equals_external(self, mock_get):
         """No external URL configured: the document is returned as-is."""
         config = self._full_openid_config(self.INTERNAL)

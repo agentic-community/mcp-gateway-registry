@@ -1,15 +1,26 @@
 """Base authentication provider interface."""
 
 import copy
+import json
 import logging
+import os
+import ssl
 import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, ClassVar
 
 import jwt
-import requests
+
+from registry.exceptions import UrlValidationError
+from registry.utils.url_guard import (
+    HTTPClient,
+    HTTPError,
+    HTTPResponse,
+    shared_plain_client,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -23,6 +34,100 @@ logger = logging.getLogger(__name__)
 # while stopping a stream of tokens with made-up `kid` values from turning every
 # request into an outbound fetch.
 JWKS_KID_MISS_REFRESH_INTERVAL_SECONDS: int = 60
+
+# Default timeout for each request a provider makes to its IdP.
+PROVIDER_HTTP_TIMEOUT_SECONDS: float = 10.0
+
+# The CA bundle variables the providers honored when they called the IdP with
+# `requests`, in the order `requests` reads them. docs/idp/pingfederate.md tells
+# operators to set REQUESTS_CA_BUNDLE for a private-CA PingFederate.
+_CA_BUNDLE_ENV_VARS: tuple[str, ...] = ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
+
+# What a provider catches around an IdP call. `requests` raised RequestException
+# for transport, status and body-decode errors alike, so one except clause caught
+# all three. This tuple catches the same three on the pooled client, plus the
+# plain client's refusal to send a public plain-http target through the proxy.
+PROVIDER_HTTP_ERRORS: tuple[type[Exception], ...] = (
+    HTTPError,
+    json.JSONDecodeError,
+    UrlValidationError,
+)
+
+
+@lru_cache(maxsize=4)
+def _ca_bundle_context(
+    path: str,
+) -> ssl.SSLContext:
+    """Build the TLS context for an operator CA bundle, once per path.
+
+    The bundle REPLACES the default trust store, as it did under `requests`, so a
+    deployment that pointed REQUESTS_CA_BUNDLE at its private CA keeps exactly
+    that trust. Cached because the pooled client is keyed by its ``verify`` value
+    and an ``ssl.SSLContext`` compares by identity. A failed load raises and is not
+    cached.
+
+    Raises:
+        ValueError: If the path is neither a file nor a directory, or cannot be
+            loaded as PEM.
+    """
+    try:
+        if os.path.isdir(path):
+            context = ssl.create_default_context(capath=path)
+        elif os.path.isfile(path):
+            context = ssl.create_default_context(cafile=path)
+        else:
+            raise ValueError(f"CA bundle '{path}' is not a file or directory")
+    except (ssl.SSLError, OSError) as e:
+        raise ValueError(f"Failed to load CA bundle '{path}': {type(e).__name__}") from e
+    logger.info("IdP requests trust the CA bundle at %s", path)
+    return context
+
+
+def _provider_tls_verify() -> bool | ssl.SSLContext:
+    """Return the ``verify`` value for IdP requests: an operator CA bundle, or True."""
+    for name in _CA_BUNDLE_ENV_VARS:
+        path = (os.environ.get(name) or "").strip()
+        if path:
+            return _ca_bundle_context(path)
+    return True
+
+
+def provider_http_client() -> HTTPClient:
+    """Return the pooled plain client the providers use to call their IdP.
+
+    The IdP endpoints are operator configuration, so they take the plain client:
+    in-cluster ones are dialed direct, and public ones go through the forward
+    proxy when EGRESS_FORWARD_PROXY_ENABLED is on.
+
+    Raises:
+        ValueError: If a configured CA bundle cannot be loaded.
+    """
+    return shared_plain_client(verify=_provider_tls_verify())
+
+
+def provider_http_get(
+    url: str,
+    **kwargs: Any,
+) -> HTTPResponse:
+    """GET ``url`` from an IdP, with the provider timeout unless one is passed.
+
+    Redirects are not followed. Errors are the ones in ``PROVIDER_HTTP_ERRORS``.
+    """
+    kwargs.setdefault("timeout", PROVIDER_HTTP_TIMEOUT_SECONDS)
+    return provider_http_client().get(url, **kwargs)
+
+
+def provider_http_post(
+    url: str,
+    **kwargs: Any,
+) -> HTTPResponse:
+    """POST to an IdP ``url``, with the provider timeout unless one is passed.
+
+    Redirects are not followed, so a token request's client secret is never
+    re-sent to a redirect target. Errors are the ones in ``PROVIDER_HTTP_ERRORS``.
+    """
+    kwargs.setdefault("timeout", PROVIDER_HTTP_TIMEOUT_SECONDS)
+    return provider_http_client().post(url, **kwargs)
 
 
 @dataclass
@@ -102,6 +207,22 @@ class AuthProvider(ABC):
     _shared_discovery: ClassVar[dict[str, dict[str, Any]]] = {}
     _shared_discovery_lock: ClassVar[threading.Lock] = threading.Lock()
 
+    def _http_get(
+        self,
+        url: str,
+        **kwargs: Any,
+    ) -> HTTPResponse:
+        """GET from this provider's IdP. See :func:`provider_http_get`."""
+        return provider_http_get(url, **kwargs)
+
+    def _http_post(
+        self,
+        url: str,
+        **kwargs: Any,
+    ) -> HTTPResponse:
+        """POST to this provider's IdP. See :func:`provider_http_post`."""
+        return provider_http_post(url, **kwargs)
+
     @classmethod
     def _clear_shared_discovery_cache(cls) -> None:
         """Drop every cached discovery document (test helper and operational reset)."""
@@ -137,10 +258,10 @@ class AuthProvider(ABC):
 
         try:
             logger.debug(f"Fetching OpenID configuration from {config_url}")
-            response = requests.get(config_url, timeout=10)
+            response = self._http_get(config_url)
             response.raise_for_status()
             config: dict[str, Any] = response.json()
-        except requests.RequestException as e:
+        except PROVIDER_HTTP_ERRORS as e:
             logger.error(f"Failed to get OpenID configuration: {e}")
             raise ValueError(f"OpenID configuration retrieval failed: {e}") from e
 

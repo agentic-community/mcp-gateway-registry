@@ -847,7 +847,7 @@ class TestSimplifiedCognitoValidator:
         assert validator.default_region == "us-west-2"
         assert validator._jwks_cache == {}
 
-    @patch("auth_server.server.requests.get")
+    @patch("auth_server.server.provider_http_get")
     def test_get_jwks_success(self, mock_get, mock_jwks_response):
         """Test successful JWKS retrieval."""
         from auth_server.server import SimplifiedCognitoValidator
@@ -870,7 +870,7 @@ class TestSimplifiedCognitoValidator:
         assert len(jwks["keys"]) == 2
         mock_get.assert_called_once()
 
-    @patch("auth_server.server.requests.get")
+    @patch("auth_server.server.provider_http_get")
     def test_get_jwks_cached(self, mock_get, mock_jwks_response):
         """Test JWKS caching."""
         from auth_server.server import SimplifiedCognitoValidator

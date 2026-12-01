@@ -34,7 +34,6 @@ from urllib.parse import urlparse
 import boto3
 import httpx
 import jwt
-import requests
 import uvicorn
 import yaml
 from botocore.exceptions import ClientError
@@ -108,7 +107,7 @@ except ImportError:
     )
 
 # Import provider factory
-from providers.base import normalize_groups_claim
+from providers.base import normalize_groups_claim, provider_http_get
 from providers.cognito import resolve_cognito_domain_prefix
 from providers.factory import get_auth_provider
 from providers.keycloak import _extract_keycloak_groups
@@ -3636,7 +3635,7 @@ class SimplifiedCognitoValidator:
                 issuer = f"https://cognito-idp.{region}.amazonaws.com/{user_pool_id}"
                 jwks_url = f"{issuer}/.well-known/jwks.json"
 
-                response = requests.get(jwks_url, timeout=10)
+                response = provider_http_get(jwks_url)
                 response.raise_for_status()
                 jwks = response.json()
 

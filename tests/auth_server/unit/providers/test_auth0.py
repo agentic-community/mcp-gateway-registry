@@ -9,9 +9,9 @@ import logging
 import time
 from unittest.mock import MagicMock, patch
 
+import httpx
 import jwt
 import pytest
-import requests
 
 logger = logging.getLogger(__name__)
 
@@ -150,7 +150,7 @@ class TestAuth0ProviderInit:
 class TestAuth0JWKS:
     """Tests for JWKS retrieval and caching."""
 
-    @patch("auth_server.providers.auth0.requests.get")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_get")
     def test_get_jwks_success(self, mock_get, mock_jwks_response):
         """Test successful JWKS retrieval."""
         from auth_server.providers.auth0 import Auth0Provider
@@ -176,7 +176,7 @@ class TestAuth0JWKS:
         mock_get.assert_called_once()
         assert "/.well-known/jwks.json" in mock_get.call_args[0][0]
 
-    @patch("auth_server.providers.auth0.requests.get")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_get")
     def test_get_jwks_caching(self, mock_get, mock_jwks_response):
         """Test that JWKS is cached and not fetched repeatedly."""
         from auth_server.providers.auth0 import Auth0Provider
@@ -202,7 +202,7 @@ class TestAuth0JWKS:
         assert mock_get.call_count == 1
         assert jwks1 == jwks2 == jwks3
 
-    @patch("auth_server.providers.auth0.requests.get")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_get")
     @patch("auth_server.providers.auth0.time.time")
     def test_get_jwks_cache_expiration(self, mock_time, mock_get, mock_jwks_response):
         """Test that JWKS cache expires after TTL."""
@@ -235,13 +235,13 @@ class TestAuth0JWKS:
         # Assert
         assert mock_get.call_count == 2  # First call + after expiration
 
-    @patch("auth_server.providers.auth0.requests.get")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_get")
     def test_get_jwks_network_error(self, mock_get):
         """Test JWKS retrieval with network error."""
         from auth_server.providers.auth0 import Auth0Provider
 
         # Arrange
-        mock_get.side_effect = requests.RequestException("Network error")
+        mock_get.side_effect = httpx.RequestError("Network error")
 
         provider = Auth0Provider(
             domain="test-tenant.auth0.com",
@@ -262,7 +262,7 @@ class TestAuth0JWKS:
 class TestAuth0TokenValidation:
     """Tests for JWT token validation."""
 
-    @patch("auth_server.providers.auth0.requests.get")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_get")
     def test_validate_token_success(self, mock_get, mock_jwks_response):
         """Test successful token validation."""
         from auth_server.providers.auth0 import Auth0Provider
@@ -312,7 +312,7 @@ class TestAuth0TokenValidation:
                     assert "developers" in result["groups"]
                     assert result["method"] == "auth0"
 
-    @patch("auth_server.providers.auth0.requests.get")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_get")
     def test_validate_token_with_permissions_fallback(self, mock_get, mock_jwks_response):
         """Test token validation falls back to permissions claim for groups."""
         from auth_server.providers.auth0 import Auth0Provider
@@ -354,7 +354,7 @@ class TestAuth0TokenValidation:
                     assert result["valid"] is True
                     assert result["groups"] == ["read:servers", "write:servers"]
 
-    @patch("auth_server.providers.auth0.requests.get")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_get")
     def test_validate_token_expired(self, mock_get, mock_jwks_response):
         """Test validation of expired token."""
         from auth_server.providers.auth0 import Auth0Provider
@@ -379,7 +379,7 @@ class TestAuth0TokenValidation:
                 with pytest.raises(ValueError, match="expired"):
                     provider.validate_token("expired-token")
 
-    @patch("auth_server.providers.auth0.requests.get")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_get")
     def test_validate_token_no_kid(self, mock_get, mock_jwks_response):
         """Test validation of token without kid header."""
         from auth_server.providers.auth0 import Auth0Provider
@@ -402,7 +402,7 @@ class TestAuth0TokenValidation:
             with pytest.raises(ValueError, match="missing 'kid'"):
                 provider.validate_token("token-without-kid")
 
-    @patch("auth_server.providers.auth0.requests.get")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_get")
     def test_validate_token_key_not_found(self, mock_get, mock_jwks_response):
         """Test validation when signing key is not found."""
         from auth_server.providers.auth0 import Auth0Provider
@@ -425,7 +425,7 @@ class TestAuth0TokenValidation:
             with pytest.raises(ValueError, match="No matching key found"):
                 provider.validate_token("token-with-unknown-kid")
 
-    @patch("auth_server.providers.auth0.requests.get")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_get")
     def test_validate_token_with_audience(self, mock_get, mock_jwks_response):
         """Test validation includes audience in valid audiences."""
         from auth_server.providers.auth0 import Auth0Provider
@@ -479,7 +479,7 @@ class TestAuth0TokenValidation:
 class TestAuth0OAuth2:
     """Tests for OAuth2 authorization code flow."""
 
-    @patch("auth_server.providers.auth0.requests.post")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_post")
     def test_exchange_code_for_token_success(self, mock_post):
         """Test successful code exchange."""
         from auth_server.providers.auth0 import Auth0Provider
@@ -513,13 +513,13 @@ class TestAuth0OAuth2:
         assert result["expires_in"] == 3600
         mock_post.assert_called_once()
 
-    @patch("auth_server.providers.auth0.requests.post")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_post")
     def test_exchange_code_for_token_error(self, mock_post):
         """Test code exchange with error."""
         from auth_server.providers.auth0 import Auth0Provider
 
         # Arrange
-        mock_post.side_effect = requests.RequestException("Token endpoint error")
+        mock_post.side_effect = httpx.RequestError("Token endpoint error")
 
         provider = Auth0Provider(
             domain="test-tenant.auth0.com",
@@ -627,7 +627,7 @@ class TestAuth0OAuth2:
 class TestAuth0UserInfo:
     """Tests for user information retrieval."""
 
-    @patch("auth_server.providers.auth0.requests.get")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_get")
     def test_get_user_info_success(self, mock_get):
         """Test successful user info retrieval."""
         from auth_server.providers.auth0 import Auth0Provider
@@ -657,13 +657,13 @@ class TestAuth0UserInfo:
         assert user_info["nickname"] == "testuser"
         assert user_info["email"] == "testuser@example.com"
 
-    @patch("auth_server.providers.auth0.requests.get")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_get")
     def test_get_user_info_error(self, mock_get):
         """Test user info retrieval with error."""
         from auth_server.providers.auth0 import Auth0Provider
 
         # Arrange
-        mock_get.side_effect = requests.RequestException("UserInfo error")
+        mock_get.side_effect = httpx.RequestError("UserInfo error")
 
         provider = Auth0Provider(
             domain="test-tenant.auth0.com",
@@ -684,7 +684,7 @@ class TestAuth0UserInfo:
 class TestAuth0TokenRefresh:
     """Tests for token refresh functionality."""
 
-    @patch("auth_server.providers.auth0.requests.post")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_post")
     def test_refresh_token_success(self, mock_post):
         """Test successful token refresh."""
         from auth_server.providers.auth0 import Auth0Provider
@@ -713,13 +713,13 @@ class TestAuth0TokenRefresh:
         assert result["access_token"] == "new-access-token"
         assert result["token_type"] == "Bearer"
 
-    @patch("auth_server.providers.auth0.requests.post")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_post")
     def test_refresh_token_error(self, mock_post):
         """Test token refresh with error."""
         from auth_server.providers.auth0 import Auth0Provider
 
         # Arrange
-        mock_post.side_effect = requests.RequestException("Refresh failed")
+        mock_post.side_effect = httpx.RequestError("Refresh failed")
 
         provider = Auth0Provider(
             domain="test-tenant.auth0.com",
@@ -740,7 +740,7 @@ class TestAuth0TokenRefresh:
 class TestAuth0M2M:
     """Tests for machine-to-machine authentication."""
 
-    @patch("auth_server.providers.auth0.requests.post")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_post")
     def test_get_m2m_token_success(self, mock_post):
         """Test successful M2M token generation."""
         from auth_server.providers.auth0 import Auth0Provider
@@ -777,7 +777,7 @@ class TestAuth0M2M:
         assert call_data["grant_type"] == "client_credentials"
         assert call_data["audience"] == "https://api.example.com"
 
-    @patch("auth_server.providers.auth0.requests.post")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_post")
     def test_get_m2m_token_custom_credentials(self, mock_post):
         """Test M2M token generation with custom credentials."""
         from auth_server.providers.auth0 import Auth0Provider
@@ -811,7 +811,7 @@ class TestAuth0M2M:
         assert call_data["client_secret"] == "custom-secret"
         assert call_data["scope"] == "custom-scope"
 
-    @patch("auth_server.providers.auth0.requests.post")
+    @patch("auth_server.providers.auth0.Auth0Provider._http_post")
     def test_get_m2m_token_no_audience(self, mock_post):
         """Test M2M token without audience configured."""
         from auth_server.providers.auth0 import Auth0Provider
