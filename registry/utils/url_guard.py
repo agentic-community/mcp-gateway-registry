@@ -1014,9 +1014,9 @@ def _assert_credential_endpoints_bypass_proxy(
 def _warn_if_proxy_env_ignored(
     config: _ForwardProxyConfig,
 ) -> None:
-    """Warn when HTTP(S)_PROXY is set but the guarded clients will not use it.
+    """Warn when HTTP(S)_PROXY is set but the pooled egress clients will not use it.
 
-    The guarded clients pass their own transport, so httpx and httpx2 never read
+    The guarded and plain pooled clients pass their own transport, so httpx and httpx2 never read
     the proxy variables themselves; only EGRESS_FORWARD_PROXY_ENABLED turns proxy
     routing on. A deployment that sets HTTPS_PROXY alone therefore sends every
     guarded request direct, which in a proxy-only network shows up as connect
@@ -1036,10 +1036,12 @@ def _warn_if_proxy_env_ignored(
     if not names:
         return
     logger.warning(
-        "SSRF guard: %s is set but %s is not true, so the SSRF-guarded egress "
-        "clients (health checks, tool discovery, MCP tool calls, OAuth token "
-        "exchange, federation) ignore it and connect direct. Set %s=true to route "
-        "public targets through the proxy.",
+        "SSRF guard: %s is set but %s is not true, so the pooled egress clients "
+        "ignore it and connect direct. That covers the SSRF-guarded paths (health "
+        "checks, tool discovery, MCP tool calls, OAuth token exchange, federation) "
+        "and the operator-configured ones (IdP sign-in, token and admin APIs, "
+        "webhooks, the registration gate, ANS, GitHub, telemetry, embeddings). Set "
+        "%s=true to route public targets through the proxy.",
         "/".join(names),
         _FORWARD_PROXY_ENABLED_ENV,
         _FORWARD_PROXY_ENABLED_ENV,
