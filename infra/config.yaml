@@ -247,6 +247,7 @@ registry:
     oboAllowedAudiences: ""
     tokenRefreshSkewSeconds: 300
     stateTtlSeconds: 600
+    patMaxTtlDays: 30
     oboCacheEnabled: false
     oboCacheMaxTtlSeconds: 300
     oboCacheExpirySkewSeconds: 30

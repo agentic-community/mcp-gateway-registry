@@ -659,6 +659,8 @@ egressAuth:
   tokenRefreshSkewSeconds: "300"
   refreshWorkerIntervalSeconds: "300"
   stateTtlSeconds: "600"
+  # Longest lifetime (days, 1-365) a user may choose for a personal access token (pat mode).
+  patMaxTtlDays: "30"
   # Egress httpx client connection pooling (shared by url_guard). Keep
   # httpPoolKeepaliveExpirySeconds below the shortest upstream/LB idle timeout.
   httpPoolMaxConnections: "100"

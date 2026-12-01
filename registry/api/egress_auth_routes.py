@@ -127,7 +127,8 @@ _EGRESS_CONFIG_FIELDS: tuple[str, ...] = (
     "egress_oauth",
 )
 
-# pat lifetime is mandatory and bounded: no "never expires", capped at 30 days.
+# pat lifetime is mandatory and bounded: no "never expires". The cap defaults to
+# 30 days and is set by EGRESS_PAT_MAX_TTL_DAYS (settings.egress_pat_max_ttl_days).
 _PAT_MAX_TTL_SECONDS: int = 30 * 24 * 3600
 # RFC 9207 issuer identifiers are short URLs; cap what an operator may store.
 MAX_EXPECTED_ISSUER_LENGTH: int = 2048
@@ -172,33 +173,42 @@ def _derive_pat_inject_header(server: dict) -> tuple[str, str]:
     return "Authorization", "Bearer "
 
 
+def _pat_max_ttl_days() -> int:
+    """Configured PAT lifetime cap in days (EGRESS_PAT_MAX_TTL_DAYS, default 30)."""
+    return int(getattr(settings, "egress_pat_max_ttl_days", _PAT_MAX_TTL_SECONDS // 86400))
+
+
 def _resolve_pat_ttl_seconds(
     ttl_value: int,
     ttl_unit: str,
+    max_ttl_days: int | None = None,
 ) -> int:
     """Validate a user-supplied PAT lifetime and return it in seconds.
 
-    Rejects a non-positive value, an unknown unit, and any window over 30 days.
-    Infinite lifetime is not representable (there is no 'never' unit).
+    Rejects a non-positive value, an unknown unit, and any window over the
+    configured cap (EGRESS_PAT_MAX_TTL_DAYS, 30 days by default). Infinite
+    lifetime is not representable (there is no 'never' unit).
 
     Args:
         ttl_value: Positive integer amount of the validity window.
         ttl_unit: One of ``minutes`` | ``hours`` | ``days``.
+        max_ttl_days: Cap in days; ``None`` reads the setting.
 
     Returns:
-        The lifetime in seconds (1 .. ``_PAT_MAX_TTL_SECONDS``).
+        The lifetime in seconds (1 .. cap).
 
     Raises:
         ValueError: If the unit is unknown, the value is non-positive, or the
-            resulting window exceeds 30 days.
+            resulting window exceeds the cap.
     """
     if ttl_unit not in _TTL_UNIT_SECONDS:
         raise ValueError("ttl_unit must be one of: minutes, hours, days")
     if ttl_value <= 0:
         raise ValueError("ttl_value must be a positive integer")
+    days = _pat_max_ttl_days() if max_ttl_days is None else max_ttl_days
     seconds = ttl_value * _TTL_UNIT_SECONDS[ttl_unit]
-    if seconds > _PAT_MAX_TTL_SECONDS:
-        raise ValueError("PAT lifetime may not exceed 30 days")
+    if seconds > days * 86400:
+        raise ValueError(f"PAT lifetime may not exceed {days} days")
     return seconds
 
 

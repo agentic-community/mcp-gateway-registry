@@ -107,6 +107,9 @@ tests:
           path: data.EGRESS_STATE_TTL_SECONDS
           value: "600"
       - equal:
+          path: data.EGRESS_PAT_MAX_TTL_DAYS
+          value: "30"
+      - equal:
           path: data.SECRETS_MANAGER_PATH_PREFIX
           value: "mcp/egress"
       - equal:

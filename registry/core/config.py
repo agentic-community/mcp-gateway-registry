@@ -2019,6 +2019,15 @@ class Settings(BaseSettings):
         default=600,
         description="Lifetime of the signed+encrypted OAuth consent state.",
     )
+    egress_pat_max_ttl_days: int = Field(
+        default=30,
+        ge=1,
+        le=365,
+        description=(
+            "Longest lifetime, in days, a user may choose when storing a personal "
+            "access token (pat egress mode). A PAT never lives forever."
+        ),
+    )
     egress_http_pool_max_connections: int = Field(
         default=100,
         ge=1,

@@ -1,7 +1,8 @@
 """Boundary tests for the pat lifetime helper _resolve_pat_ttl_seconds.
 
 The PAT lifetime is mandatory and bounded: no "never expires", capped at 30
-days. This exercises the accept/reject boundary table.
+days by default and at EGRESS_PAT_MAX_TTL_DAYS when set. This exercises the
+accept/reject boundary table.
 """
 
 import pytest
@@ -83,3 +84,38 @@ class TestResolvePatTtlSeconds:
     def test_empty_unit_rejected(self):
         with pytest.raises(ValueError, match="minutes, hours, days"):
             _resolve_pat_ttl_seconds(1, "")
+
+
+@pytest.mark.unit
+class TestConfigurablePatMaxTtl:
+    """EGRESS_PAT_MAX_TTL_DAYS moves the cap; the default stays 30 days."""
+
+    def test_explicit_cap_accepts_its_exact_value(self):
+        assert _resolve_pat_ttl_seconds(365, "days", max_ttl_days=365) == 365 * 86400
+
+    def test_explicit_cap_rejects_one_day_more(self):
+        with pytest.raises(ValueError, match="365 days"):
+            _resolve_pat_ttl_seconds(366, "days", max_ttl_days=365)
+
+    def test_cap_is_read_from_settings(self, monkeypatch):
+        from registry.api import egress_auth_routes
+
+        monkeypatch.setattr(egress_auth_routes.settings, "egress_pat_max_ttl_days", 90)
+
+        assert _resolve_pat_ttl_seconds(90, "days") == 90 * 86400
+
+    def test_settings_cap_rejects_beyond_it(self, monkeypatch):
+        from registry.api import egress_auth_routes
+
+        monkeypatch.setattr(egress_auth_routes.settings, "egress_pat_max_ttl_days", 7)
+
+        with pytest.raises(ValueError, match="7 days"):
+            _resolve_pat_ttl_seconds(8, "days")
+
+    def test_setting_is_bounded_to_one_year(self):
+        from pydantic import ValidationError
+
+        from registry.core.config import Settings
+
+        with pytest.raises(ValidationError):
+            Settings(egress_pat_max_ttl_days=366)

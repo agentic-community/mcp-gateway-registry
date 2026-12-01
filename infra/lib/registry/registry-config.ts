@@ -401,6 +401,7 @@ export interface EgressConfig {
   tokenRefreshSkewSeconds: number;
   /** Lifetime of a pending egress OAuth consent state */
   stateTtlSeconds: number;
+  patMaxTtlDays: number;
   /** Enable the OBO exchange result cache */
   oboCacheEnabled: boolean;
   /** Upper bound on how long an OBO result may be reused */
@@ -839,6 +840,7 @@ export const DEFAULT_REGISTRY_CONFIG: RegistryConfig = {
     oboAllowedAudiences: '',
     tokenRefreshSkewSeconds: 300,
     stateTtlSeconds: 600,
+    patMaxTtlDays: 30,
     oboCacheEnabled: false,
     oboCacheMaxTtlSeconds: 300,
     oboCacheExpirySkewSeconds: 30,
