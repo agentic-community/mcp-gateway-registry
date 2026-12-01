@@ -63,11 +63,8 @@ jobs:
           UV_EXCLUDE_NEWER: ${{ steps.cutoff.outputs.timestamp }}
           CUTOFF_EPOCH: ${{ steps.cutoff.outputs.timestamp }}
         run: |
-          # Run the uv and npm refreshes concurrently. They touch disjoint
-          # lockfiles, so they are independent; a failure in one must not
-          # abort the other. We capture each exit code and report both, but
-          # do NOT fail this step -- the changelog step opens a PR only if
-          # real diffs exist, so a partial refresh still produces a useful PR.
+          # Run both refreshes concurrently. If npm cannot update or validate
+          # its lockfiles, drop the npm changes and keep the independent uv updates.
           make uv-update-locks > /tmp/uv-update.log 2>&1 &
           uv_pid=$!
           make npm-update-locks > /tmp/npm-update.log 2>&1 &
@@ -85,7 +82,8 @@ jobs:
             echo "WARNING: uv-update-locks exited $uv_rc; continuing with whatever it refreshed."
           fi
           if [ "$npm_rc" -ne 0 ]; then
-            echo "WARNING: npm-update-locks exited $npm_rc; continuing with whatever it refreshed."
+            echo "::warning::npm-update-locks exited $npm_rc; discarding npm changes."
+            git restore --worktree -- ':(glob)**/package-lock.json'
           fi
 
       - name: Generate changelog
