@@ -13,12 +13,18 @@ from typing import Any
 
 import httpx
 
+from .url_guard import shared_plain_async_client
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s,p%(process)s,{%(filename)s:%(lineno)d},%(levelname)s,%(message)s",
 )
 
 logger = logging.getLogger(__name__)
+
+# Timeout for each admin API request. Passed per request: the pooled egress
+# client is shared, so it carries no per-caller timeout.
+_ADMIN_API_TIMEOUT_SECONDS: float = 10.0
 
 # Configuration from environment
 AUTH0_DOMAIN: str = os.environ.get("AUTH0_DOMAIN", "")
@@ -58,17 +64,17 @@ async def _get_management_api_token() -> str:
         "grant_type": "client_credentials",
     }
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.post(token_url, json=token_data)
-        if response.status_code != 200:
-            # Do not include response.text: a token-endpoint error body can echo
-            # the client_id or partial credential context.
-            error_msg = f"Failed to get Auth0 Management API token: HTTP {response.status_code}"
-            logger.error(error_msg)
-            raise ValueError(error_msg)
+    client = shared_plain_async_client()
+    response = await client.post(token_url, json=token_data, timeout=_ADMIN_API_TIMEOUT_SECONDS)
+    if response.status_code != 200:
+        # Do not include response.text: a token-endpoint error body can echo
+        # the client_id or partial credential context.
+        error_msg = f"Failed to get Auth0 Management API token: HTTP {response.status_code}"
+        logger.error(error_msg)
+        raise ValueError(error_msg)
 
-        token_response = response.json()
-        return token_response.get("access_token", "")
+    token_response = response.json()
+    return token_response.get("access_token", "")
 
 
 async def _get_api_headers() -> dict[str, str]:
@@ -133,41 +139,45 @@ async def list_auth0_users(
         params["search_engine"] = "v3"
 
     users: list[dict[str, Any]] = []
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        while len(users) < max_results:
-            response = await client.get(f"{base_url}/users", headers=headers, params=params)
-            _check_rate_limit(response)
-            response.raise_for_status()
+    client = shared_plain_async_client()
+    while len(users) < max_results:
+        response = await client.get(
+            f"{base_url}/users", headers=headers, params=params, timeout=_ADMIN_API_TIMEOUT_SECONDS
+        )
+        _check_rate_limit(response)
+        response.raise_for_status()
 
-            page_users = response.json()
-            if not page_users:
-                break
+        page_users = response.json()
+        if not page_users:
+            break
 
-            users.extend(page_users)
-            params["page"] += 1
+        users.extend(page_users)
+        params["page"] += 1
 
-        # Transform to common format
-        result = []
-        for user in users[:max_results]:
-            user_data: dict[str, Any] = {
-                "id": user.get("user_id"),
-                "username": user.get("username") or user.get("email", "").split("@")[0],
-                "email": user.get("email"),
-                "first_name": user.get("given_name", ""),
-                "last_name": user.get("family_name", ""),
-                "status": "active" if not user.get("blocked") else "blocked",
-                "created": user.get("created_at"),
-                "groups": [],
-            }
+    # Transform to common format
+    result = []
+    for user in users[:max_results]:
+        user_data: dict[str, Any] = {
+            "id": user.get("user_id"),
+            "username": user.get("username") or user.get("email", "").split("@")[0],
+            "email": user.get("email"),
+            "first_name": user.get("given_name", ""),
+            "last_name": user.get("family_name", ""),
+            "status": "active" if not user.get("blocked") else "blocked",
+            "created": user.get("created_at"),
+            "groups": [],
+        }
 
-            if include_groups:
-                # Get user's roles (which we map to groups)
-                roles_url = f"{base_url}/users/{user['user_id']}/roles"
-                roles_response = await client.get(roles_url, headers=headers)
-                if roles_response.status_code == 200:
-                    user_data["groups"] = [r.get("name") for r in roles_response.json()]
+        if include_groups:
+            # Get user's roles (which we map to groups)
+            roles_url = f"{base_url}/users/{user['user_id']}/roles"
+            roles_response = await client.get(
+                roles_url, headers=headers, timeout=_ADMIN_API_TIMEOUT_SECONDS
+            )
+            if roles_response.status_code == 200:
+                user_data["groups"] = [r.get("name") for r in roles_response.json()]
 
-            result.append(user_data)
+        result.append(user_data)
 
     logger.info(f"Retrieved {len(result)} users from Auth0")
     return result
@@ -209,37 +219,41 @@ async def create_auth0_human_user(
     if password:
         user_data["password"] = password
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.post(
-            f"{base_url}/users",
-            headers=headers,
-            json=user_data,
+    client = shared_plain_async_client()
+    response = await client.post(
+        f"{base_url}/users",
+        headers=headers,
+        json=user_data,
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
+    )
+    if response.status_code >= 400:
+        try:
+            error_body = response.json()
+        except Exception:
+            error_body = response.text
+        logger.error(f"Auth0 user creation failed ({response.status_code}): {error_body}")
+        raise ValueError(f"Auth0 user creation failed: {error_body}")
+    created_user = response.json()
+    user_id = created_user.get("user_id")
+
+    # Assign to roles (groups)
+    if groups:
+        # Get all roles to find IDs
+        roles_response = await client.get(
+            f"{base_url}/roles", headers=headers, timeout=_ADMIN_API_TIMEOUT_SECONDS
         )
-        if response.status_code >= 400:
-            try:
-                error_body = response.json()
-            except Exception:
-                error_body = response.text
-            logger.error(f"Auth0 user creation failed ({response.status_code}): {error_body}")
-            raise ValueError(f"Auth0 user creation failed: {error_body}")
-        created_user = response.json()
-        user_id = created_user.get("user_id")
+        roles_response.raise_for_status()
+        all_roles = {r.get("name"): r.get("id") for r in roles_response.json()}
 
-        # Assign to roles (groups)
-        if groups:
-            # Get all roles to find IDs
-            roles_response = await client.get(f"{base_url}/roles", headers=headers)
-            roles_response.raise_for_status()
-            all_roles = {r.get("name"): r.get("id") for r in roles_response.json()}
-
-            # Assign user to matching roles
-            role_ids = [all_roles[group] for group in groups if group in all_roles]
-            if role_ids:
-                await client.post(
-                    f"{base_url}/users/{user_id}/roles",
-                    headers=headers,
-                    json={"roles": role_ids},
-                )
+        # Assign user to matching roles
+        role_ids = [all_roles[group] for group in groups if group in all_roles]
+        if role_ids:
+            await client.post(
+                f"{base_url}/users/{user_id}/roles",
+                headers=headers,
+                json={"roles": role_ids},
+                timeout=_ADMIN_API_TIMEOUT_SECONDS,
+            )
 
     logger.info(f"Created Auth0 user: {username}")
     return {
@@ -265,31 +279,33 @@ async def delete_auth0_user(username_or_id: str) -> bool:
     base_url = _get_base_url()
     headers = await _get_api_headers()
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        # If it looks like an email, search for user
-        if "@" in username_or_id:
-            response = await client.get(
-                f"{base_url}/users-by-email",
-                headers=headers,
-                params={"email": username_or_id},
-            )
-            if response.status_code == 200:
-                users = response.json()
-                if users:
-                    user_id = users[0].get("user_id")
-                else:
-                    raise ValueError(f"User not found: {username_or_id}")
+    client = shared_plain_async_client()
+    # If it looks like an email, search for user
+    if "@" in username_or_id:
+        response = await client.get(
+            f"{base_url}/users-by-email",
+            headers=headers,
+            params={"email": username_or_id},
+            timeout=_ADMIN_API_TIMEOUT_SECONDS,
+        )
+        if response.status_code == 200:
+            users = response.json()
+            if users:
+                user_id = users[0].get("user_id")
             else:
                 raise ValueError(f"User not found: {username_or_id}")
         else:
-            user_id = username_or_id
+            raise ValueError(f"User not found: {username_or_id}")
+    else:
+        user_id = username_or_id
 
-        # Delete user
-        delete_response = await client.delete(
-            f"{base_url}/users/{user_id}",
-            headers=headers,
-        )
-        delete_response.raise_for_status()
+    # Delete user
+    delete_response = await client.delete(
+        f"{base_url}/users/{user_id}",
+        headers=headers,
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
+    )
+    delete_response.raise_for_status()
 
     logger.info(f"Deleted Auth0 user: {username_or_id}")
     return True
@@ -305,19 +321,21 @@ async def list_auth0_groups() -> list[dict[str, Any]]:
     headers = await _get_api_headers()
 
     roles: list[dict[str, Any]] = []
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        params: dict[str, Any] = {"per_page": 100, "page": 0}
+    client = shared_plain_async_client()
+    params: dict[str, Any] = {"per_page": 100, "page": 0}
 
-        while True:
-            response = await client.get(f"{base_url}/roles", headers=headers, params=params)
-            response.raise_for_status()
+    while True:
+        response = await client.get(
+            f"{base_url}/roles", headers=headers, params=params, timeout=_ADMIN_API_TIMEOUT_SECONDS
+        )
+        response.raise_for_status()
 
-            page_roles = response.json()
-            if not page_roles:
-                break
+        page_roles = response.json()
+        if not page_roles:
+            break
 
-            roles.extend(page_roles)
-            params["page"] += 1
+        roles.extend(page_roles)
+        params["page"] += 1
 
     result = [
         {
@@ -355,14 +373,15 @@ async def create_auth0_group(
         "description": description,
     }
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.post(
-            f"{base_url}/roles",
-            headers=headers,
-            json=role_data,
-        )
-        response.raise_for_status()
-        created_role = response.json()
+    client = shared_plain_async_client()
+    response = await client.post(
+        f"{base_url}/roles",
+        headers=headers,
+        json=role_data,
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
+    created_role = response.json()
 
     logger.info(f"Created Auth0 role (group): {group_name}")
     return {
@@ -387,33 +406,35 @@ async def delete_auth0_group(group_name_or_id: str) -> bool:
     base_url = _get_base_url()
     headers = await _get_api_headers()
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        # If not an ID format, search by name
-        if not group_name_or_id.startswith("rol_"):
-            response = await client.get(
-                f"{base_url}/roles",
-                headers=headers,
-                params={"name_filter": group_name_or_id},
-            )
-            response.raise_for_status()
-            roles = response.json()
-
-            role_id = None
-            for r in roles:
-                if r.get("name") == group_name_or_id:
-                    role_id = r.get("id")
-                    break
-
-            if not role_id:
-                raise ValueError(f"Role (group) not found: {group_name_or_id}")
-        else:
-            role_id = group_name_or_id
-
-        delete_response = await client.delete(
-            f"{base_url}/roles/{role_id}",
+    client = shared_plain_async_client()
+    # If not an ID format, search by name
+    if not group_name_or_id.startswith("rol_"):
+        response = await client.get(
+            f"{base_url}/roles",
             headers=headers,
+            params={"name_filter": group_name_or_id},
+            timeout=_ADMIN_API_TIMEOUT_SECONDS,
         )
-        delete_response.raise_for_status()
+        response.raise_for_status()
+        roles = response.json()
+
+        role_id = None
+        for r in roles:
+            if r.get("name") == group_name_or_id:
+                role_id = r.get("id")
+                break
+
+        if not role_id:
+            raise ValueError(f"Role (group) not found: {group_name_or_id}")
+    else:
+        role_id = group_name_or_id
+
+    delete_response = await client.delete(
+        f"{base_url}/roles/{role_id}",
+        headers=headers,
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
+    )
+    delete_response.raise_for_status()
 
     logger.info(f"Deleted Auth0 role (group): {group_name_or_id}")
     return True
@@ -449,17 +470,18 @@ async def create_auth0_service_account(
         "token_endpoint_auth_method": "client_secret_post",
     }
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.post(
-            f"{base_url}/clients",
-            headers=headers,
-            json=app_data,
-        )
-        response.raise_for_status()
-        created_app = response.json()
+    client = shared_plain_async_client()
+    response = await client.post(
+        f"{base_url}/clients",
+        headers=headers,
+        json=app_data,
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
+    created_app = response.json()
 
-        client_id = created_app.get("client_id")
-        client_secret = created_app.get("client_secret")
+    client_id = created_app.get("client_id")
+    client_secret = created_app.get("client_secret")
 
     logger.info(f"Created Auth0 M2M application: {client_id_name}")
     logger.warning(
@@ -492,58 +514,63 @@ async def update_auth0_user_groups(
     base_url = _get_base_url()
     headers = await _get_api_headers()
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        # Resolve user ID
-        if "@" in username_or_id:
-            response = await client.get(
-                f"{base_url}/users-by-email",
-                headers=headers,
-                params={"email": username_or_id},
-            )
-            if response.status_code == 200:
-                users = response.json()
-                if users:
-                    user_id = users[0].get("user_id")
-                else:
-                    raise ValueError(f"User not found: {username_or_id}")
+    client = shared_plain_async_client()
+    # Resolve user ID
+    if "@" in username_or_id:
+        response = await client.get(
+            f"{base_url}/users-by-email",
+            headers=headers,
+            params={"email": username_or_id},
+            timeout=_ADMIN_API_TIMEOUT_SECONDS,
+        )
+        if response.status_code == 200:
+            users = response.json()
+            if users:
+                user_id = users[0].get("user_id")
             else:
                 raise ValueError(f"User not found: {username_or_id}")
         else:
-            user_id = username_or_id
+            raise ValueError(f"User not found: {username_or_id}")
+    else:
+        user_id = username_or_id
 
-        # Get current roles
-        current_roles_resp = await client.get(
+    # Get current roles
+    current_roles_resp = await client.get(
+        f"{base_url}/users/{user_id}/roles",
+        headers=headers,
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
+    )
+    current_roles_resp.raise_for_status()
+    current_role_ids = [r.get("id") for r in current_roles_resp.json()]
+
+    # Get all available roles
+    all_roles_resp = await client.get(
+        f"{base_url}/roles",
+        headers=headers,
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
+    )
+    all_roles_resp.raise_for_status()
+    all_roles = {r.get("name"): r.get("id") for r in all_roles_resp.json()}
+
+    target_role_ids = [all_roles[group] for group in groups if group in all_roles]
+
+    # Remove current roles
+    if current_role_ids:
+        await client.delete(  # type: ignore[call-arg]  # httpx stub omits json= for DELETE-with-body (works at runtime)
             f"{base_url}/users/{user_id}/roles",
             headers=headers,
+            json={"roles": current_role_ids},
+            timeout=_ADMIN_API_TIMEOUT_SECONDS,
         )
-        current_roles_resp.raise_for_status()
-        current_role_ids = [r.get("id") for r in current_roles_resp.json()]
 
-        # Get all available roles
-        all_roles_resp = await client.get(
-            f"{base_url}/roles",
+    # Add target roles
+    if target_role_ids:
+        await client.post(
+            f"{base_url}/users/{user_id}/roles",
             headers=headers,
+            json={"roles": target_role_ids},
+            timeout=_ADMIN_API_TIMEOUT_SECONDS,
         )
-        all_roles_resp.raise_for_status()
-        all_roles = {r.get("name"): r.get("id") for r in all_roles_resp.json()}
-
-        target_role_ids = [all_roles[group] for group in groups if group in all_roles]
-
-        # Remove current roles
-        if current_role_ids:
-            await client.delete(  # type: ignore[call-arg]  # httpx stub omits json= for DELETE-with-body (works at runtime)
-                f"{base_url}/users/{user_id}/roles",
-                headers=headers,
-                json={"roles": current_role_ids},
-            )
-
-        # Add target roles
-        if target_role_ids:
-            await client.post(
-                f"{base_url}/users/{user_id}/roles",
-                headers=headers,
-                json={"roles": target_role_ids},
-            )
 
     logger.info(f"Updated roles (groups) for Auth0 user {username_or_id}: {groups}")
     return {"username": username_or_id, "groups": groups}
@@ -568,33 +595,37 @@ async def update_auth0_group(
     base_url = _get_base_url()
     headers = await _get_api_headers()
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        # Resolve role ID if needed
-        if not group_name_or_id.startswith("rol_"):
-            response = await client.get(
-                f"{base_url}/roles",
-                headers=headers,
-                params={"name_filter": group_name_or_id},
-            )
-            response.raise_for_status()
-            matched = [r for r in response.json() if r.get("name") == group_name_or_id]
-            if not matched:
-                raise ValueError(f"Role (group) not found: {group_name_or_id}")
-            role_id = matched[0].get("id")
-            role_name = group_name_or_id
-        else:
-            role_id = group_name_or_id
-            # Get current role name
-            role_resp = await client.get(f"{base_url}/roles/{role_id}", headers=headers)
-            role_resp.raise_for_status()
-            role_name = role_resp.json().get("name")
-
-        update_resp = await client.patch(
-            f"{base_url}/roles/{role_id}",
+    client = shared_plain_async_client()
+    # Resolve role ID if needed
+    if not group_name_or_id.startswith("rol_"):
+        response = await client.get(
+            f"{base_url}/roles",
             headers=headers,
-            json={"description": description},
+            params={"name_filter": group_name_or_id},
+            timeout=_ADMIN_API_TIMEOUT_SECONDS,
         )
-        update_resp.raise_for_status()
+        response.raise_for_status()
+        matched = [r for r in response.json() if r.get("name") == group_name_or_id]
+        if not matched:
+            raise ValueError(f"Role (group) not found: {group_name_or_id}")
+        role_id = matched[0].get("id")
+        role_name = group_name_or_id
+    else:
+        role_id = group_name_or_id
+        # Get current role name
+        role_resp = await client.get(
+            f"{base_url}/roles/{role_id}", headers=headers, timeout=_ADMIN_API_TIMEOUT_SECONDS
+        )
+        role_resp.raise_for_status()
+        role_name = role_resp.json().get("name")
+
+    update_resp = await client.patch(
+        f"{base_url}/roles/{role_id}",
+        headers=headers,
+        json={"description": description},
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
+    )
+    update_resp.raise_for_status()
 
     logger.info(f"Updated Auth0 role (group): {group_name_or_id}")
     return {"name": role_name, "description": description}

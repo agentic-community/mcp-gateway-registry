@@ -10,10 +10,11 @@ import logging
 import os
 from datetime import datetime
 
-import requests
+import httpx
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from registry.schemas.okta_m2m_client import OktaM2MClient
+from registry.utils.url_guard import shared_plain_async_client
 
 logging.basicConfig(
     level=logging.INFO,
@@ -21,6 +22,9 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger(__name__)
+
+# Timeout for each IdP admin API request.
+_IDP_API_TIMEOUT_SECONDS: float = 30.0
 
 
 # Environment variable holding the operator-supplied Okta M2M client-id -> groups
@@ -134,14 +138,16 @@ class OktaM2MSync:
 
         try:
             logger.info(f"Fetching applications from Okta: {url}")
-            response = requests.get(url, headers=headers, timeout=30)
+            response = await shared_plain_async_client().get(
+                url, headers=headers, timeout=_IDP_API_TIMEOUT_SECONDS
+            )
             response.raise_for_status()
 
             apps = response.json()
             logger.info(f"Retrieved {len(apps)} applications from Okta")
             return apps
 
-        except requests.RequestException as e:
+        except (httpx.HTTPError, json.JSONDecodeError) as e:
             logger.error(f"Failed to fetch Okta applications: {e}")
             raise ValueError(f"Okta API request failed: {e}")
 

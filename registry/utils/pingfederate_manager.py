@@ -23,9 +23,12 @@ import os
 import re
 import secrets
 import ssl
+from functools import lru_cache
 from typing import Any
 
 import httpx
+
+from .url_guard import shared_plain_async_client
 
 # Configure logging with basicConfig
 logging.basicConfig(
@@ -144,6 +147,20 @@ def _get_pf_admin_pass() -> str:
     return value
 
 
+@lru_cache(maxsize=4)
+def _pf_ca_context(
+    ca_path: str,
+) -> ssl.SSLContext:
+    """Build the TLS context for a PingFederate admin CA bundle, once per path.
+
+    Cached because the pooled egress client is keyed by its ``verify`` value and
+    an ``ssl.SSLContext`` compares by identity: a fresh context per call would
+    build a new connection pool for every admin request. A failed load raises
+    and is not cached. Rotating the bundle at the same path needs a restart.
+    """
+    return ssl.create_default_context(cafile=ca_path)
+
+
 def _get_pf_verify() -> bool | ssl.SSLContext:
     """Resolve the TLS ``verify`` setting for the PingFederate admin client.
 
@@ -192,7 +209,7 @@ def _get_pf_verify() -> bool | ssl.SSLContext:
                 "PingFederate admin certificate."
             )
         try:
-            return ssl.create_default_context(cafile=ca_path)
+            return _pf_ca_context(ca_path)
         except (ssl.SSLError, OSError) as exc:
             raise ValueError(
                 f"Failed to load {_PF_ADMIN_CA_BUNDLE_ENV} '{ca_path}': "
@@ -230,7 +247,9 @@ async def _client_exists(
     so the caller does not blindly attempt to create or update.
     """
     url = f"{_PF_ADMIN_URL}{_PF_ADMIN_API_BASE}/oauth/clients/{client_id}"
-    response = await client.get(url, auth=_pf_auth(), headers=_pf_headers())
+    response = await client.get(
+        url, auth=_pf_auth(), headers=_pf_headers(), timeout=_PF_HTTP_TIMEOUT
+    )
 
     if response.status_code == 200:
         return True
@@ -262,11 +281,15 @@ async def _create_or_update_client(
 
     if exists:
         url = f"{_PF_ADMIN_URL}{_PF_ADMIN_API_BASE}/oauth/clients/{client_id}"
-        response = await client.put(url, auth=_pf_auth(), headers=_pf_headers(), json=payload)
+        response = await client.put(
+            url, auth=_pf_auth(), headers=_pf_headers(), json=payload, timeout=_PF_HTTP_TIMEOUT
+        )
         action = "update"
     else:
         url = f"{_PF_ADMIN_URL}{_PF_ADMIN_API_BASE}/oauth/clients"
-        response = await client.post(url, auth=_pf_auth(), headers=_pf_headers(), json=payload)
+        response = await client.post(
+            url, auth=_pf_auth(), headers=_pf_headers(), json=payload, timeout=_PF_HTTP_TIMEOUT
+        )
         action = "create"
 
     if not (200 <= response.status_code < 300):
@@ -338,8 +361,8 @@ async def create_pingfederate_service_account_client(
     )
 
     try:
-        async with httpx.AsyncClient(verify=_get_pf_verify(), timeout=_PF_HTTP_TIMEOUT) as client:
-            await _create_or_update_client(client, client_id, payload)
+        client = shared_plain_async_client(verify=_get_pf_verify())
+        await _create_or_update_client(client, client_id, payload)
     except (PingFederateAdminError, ValueError):
         # ValueError signals a configuration error (e.g. missing PF_ADMIN_PASS)
         # and must surface unchanged so the caller gets an actionable message

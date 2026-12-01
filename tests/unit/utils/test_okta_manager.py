@@ -46,7 +46,9 @@ class TestOktaUserManagement:
         mock_client = _make_async_client()
         mock_client.get = AsyncMock(return_value=resp)
 
-        with patch("registry.utils.okta_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.okta_manager.shared_plain_async_client", return_value=mock_client
+        ):
             await list_okta_users()
 
             call_args = mock_client.get.call_args
@@ -99,7 +101,9 @@ class TestOktaUserManagement:
             side_effect=[resp1, resp2, groups_resp, groups_resp, groups_resp, groups_resp]
         )
 
-        with patch("registry.utils.okta_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.okta_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await list_okta_users(include_groups=True)
             assert len(result) == 4
 
@@ -119,7 +123,9 @@ class TestOktaUserManagement:
         )
         mock_client.put = AsyncMock()
 
-        with patch("registry.utils.okta_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.okta_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await create_okta_human_user("new@t.com", "new@t.com", "New", "User", ["devs"])
 
             assert result["username"] == "new@t.com"
@@ -138,7 +144,9 @@ class TestOktaUserManagement:
         mock_client.post = AsyncMock()
         mock_client.delete = AsyncMock(return_value=_make_response(None))
 
-        with patch("registry.utils.okta_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.okta_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await delete_okta_user("user@test.com")
             assert result is True
             mock_client.post.assert_called_once()  # deactivate
@@ -188,7 +196,9 @@ class TestOktaGroupManagement:
         mock_client = _make_async_client()
         mock_client.get = AsyncMock(return_value=_make_response(api_groups))
 
-        with patch("registry.utils.okta_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.okta_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await list_okta_groups()
 
             assert len(result) == 2
@@ -209,7 +219,9 @@ class TestOktaGroupManagement:
             return_value=_make_response({"id": "g-new", "profile": {"name": "new-group"}})
         )
 
-        with patch("registry.utils.okta_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.okta_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await create_okta_group("new-group", "A new group")
             assert result["name"] == "new-group"
             assert result["id"] == "g-new"
@@ -227,7 +239,9 @@ class TestOktaGroupManagement:
         )
         mock_client.delete = AsyncMock(return_value=_make_response(None))
 
-        with patch("registry.utils.okta_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.okta_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await delete_okta_group("target")
             assert result is True
             delete_url = mock_client.delete.call_args[0][0]
@@ -243,7 +257,9 @@ class TestOktaGroupManagement:
         mock_client = _make_async_client()
         mock_client.get = AsyncMock(return_value=_make_response([]))
 
-        with patch("registry.utils.okta_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.okta_manager.shared_plain_async_client", return_value=mock_client
+        ):
             with pytest.raises(ValueError, match="Group not found"):
                 await delete_okta_group("nonexistent")
 
@@ -274,7 +290,9 @@ class TestOktaServiceAccount:
         mock_client.get = AsyncMock(return_value=_make_response(group_search))
         mock_client.put = AsyncMock()
 
-        with patch("registry.utils.okta_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.okta_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await create_okta_service_account("my-agent", ["agents"])
 
             assert result["client_id"] == "gen-cid"
@@ -319,7 +337,9 @@ class TestOktaUpdateOperations:
         mock_client.delete = AsyncMock()
         mock_client.put = AsyncMock()
 
-        with patch("registry.utils.okta_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.okta_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await update_okta_user_groups("user@test.com", ["keep-group", "new-group"])
 
             assert result["groups"] == ["keep-group", "new-group"]
@@ -340,7 +360,9 @@ class TestOktaUpdateOperations:
         mock_client.get = AsyncMock(return_value=search_resp)
         mock_client.put = AsyncMock(return_value=put_resp)
 
-        with patch("registry.utils.okta_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.okta_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await update_okta_group("my-group", "Updated description")
 
             assert result["name"] == "my-group"
@@ -358,6 +380,8 @@ class TestOktaUpdateOperations:
         mock_client = _make_async_client()
         mock_client.get = AsyncMock(return_value=_make_response([]))
 
-        with patch("registry.utils.okta_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.okta_manager.shared_plain_async_client", return_value=mock_client
+        ):
             with pytest.raises(ValueError, match="Group not found"):
                 await update_okta_group("nonexistent", "desc")

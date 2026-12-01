@@ -40,6 +40,7 @@ from registry.services.user_group_management_service import (
     get_user_group_management_service,
 )
 from registry.utils.pingfederate_manager import _get_pf_admin_pass, _get_pf_verify
+from registry.utils.url_guard import shared_plain_async_client
 
 logger = logging.getLogger(__name__)
 
@@ -216,41 +217,44 @@ async def _pingfederate_upsert_user(
     url = f"{_PF_ADMIN_URL}{_PF_USERS_PATH}"
 
     try:
-        async with httpx.AsyncClient(verify=verify, timeout=_PF_HTTP_TIMEOUT_SECONDS) as client:
-            get_resp = await client.get(url, auth=auth, headers=headers)
-            if get_resp.status_code >= 300:
-                logger.error(
-                    "PingFederate GET %s returned status=%s",
-                    _PF_USERS_PATH,
-                    get_resp.status_code,
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="PingFederate admin API error: GET failed",
-                )
-
-            pcv_doc = get_resp.json()
-            users_table = _find_users_table(pcv_doc)
-            outcome = _upsert_user_row(users_table, username, password)
-
-            put_resp = await client.put(
-                url,
-                auth=auth,
-                headers=headers,
-                json=pcv_doc,
+        client = shared_plain_async_client(verify=verify)
+        get_resp = await client.get(
+            url, auth=auth, headers=headers, timeout=_PF_HTTP_TIMEOUT_SECONDS
+        )
+        if get_resp.status_code >= 300:
+            logger.error(
+                "PingFederate GET %s returned status=%s",
+                _PF_USERS_PATH,
+                get_resp.status_code,
             )
-            if put_resp.status_code >= 300:
-                logger.error(
-                    "PingFederate PUT %s returned status=%s",
-                    _PF_USERS_PATH,
-                    put_resp.status_code,
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="PingFederate admin API error: PUT failed",
-                )
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="PingFederate admin API error: GET failed",
+            )
 
-            return outcome
+        pcv_doc = get_resp.json()
+        users_table = _find_users_table(pcv_doc)
+        outcome = _upsert_user_row(users_table, username, password)
+
+        put_resp = await client.put(
+            url,
+            auth=auth,
+            headers=headers,
+            json=pcv_doc,
+            timeout=_PF_HTTP_TIMEOUT_SECONDS,
+        )
+        if put_resp.status_code >= 300:
+            logger.error(
+                "PingFederate PUT %s returned status=%s",
+                _PF_USERS_PATH,
+                put_resp.status_code,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="PingFederate admin API error: PUT failed",
+            )
+
+        return outcome
 
     except HTTPException:
         raise

@@ -13,6 +13,8 @@ from urllib.parse import quote
 
 import httpx
 
+from .url_guard import shared_plain_async_client
+
 logger = logging.getLogger(__name__)
 
 
@@ -20,6 +22,10 @@ KEYCLOAK_ADMIN_URL: str = os.environ.get("KEYCLOAK_URL", "http://keycloak:8080")
 KEYCLOAK_REALM: str = os.environ.get("KEYCLOAK_REALM", "mcp-gateway")
 KEYCLOAK_ADMIN: str = os.environ.get("KEYCLOAK_ADMIN", "admin")
 KEYCLOAK_ADMIN_PASSWORD: str | None = os.environ.get("KEYCLOAK_ADMIN_PASSWORD")
+
+# Timeout for each admin API request. Passed per request: the pooled egress
+# client is shared, so it carries no per-caller timeout.
+_ADMIN_API_TIMEOUT_SECONDS: float = 10.0
 
 
 class KeycloakAdminError(RuntimeError):
@@ -51,18 +57,20 @@ async def _get_keycloak_admin_token() -> str:
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
 
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.post(token_url, data=data, headers=headers)
-            response.raise_for_status()
+        client = shared_plain_async_client()
+        response = await client.post(
+            token_url, data=data, headers=headers, timeout=_ADMIN_API_TIMEOUT_SECONDS
+        )
+        response.raise_for_status()
 
-            token_data = response.json()
-            access_token = token_data.get("access_token")
+        token_data = response.json()
+        access_token = token_data.get("access_token")
 
-            if not access_token:
-                raise Exception("No access token in Keycloak response")
+        if not access_token:
+            raise Exception("No access token in Keycloak response")
 
-            logger.info("Successfully obtained Keycloak admin token")
-            return access_token
+        logger.info("Successfully obtained Keycloak admin token")
+        return access_token
 
     except httpx.HTTPStatusError as e:
         logger.error(f"Failed to authenticate with Keycloak: HTTP {e.response.status_code}")
@@ -100,6 +108,7 @@ async def _group_pages(
             url,
             headers=_auth_headers(token, None),
             params={"first": offset, "max": 100, "briefRepresentation": "false"},
+            timeout=_ADMIN_API_TIMEOUT_SECONDS,
         )
         response.raise_for_status()
         page = response.json()
@@ -177,6 +186,7 @@ async def _find_client_uuid(
         clients_url,
         headers=_auth_headers(token, None),
         params={"clientId": client_id},
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
     )
     response.raise_for_status()
     clients = response.json()
@@ -222,25 +232,25 @@ async def create_keycloak_group(group_name: str, description: str = "") -> dict[
         groups_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/groups"
         headers = {"Authorization": f"Bearer {admin_token}", "Content-Type": "application/json"}
 
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.post(groups_url, json=group_data, headers=headers)
+        client = shared_plain_async_client()
+        response = await client.post(
+            groups_url, json=group_data, headers=headers, timeout=_ADMIN_API_TIMEOUT_SECONDS
+        )
 
-            if response.status_code == 201:
-                logger.info(f"Successfully created Keycloak group: {group_name}")
+        if response.status_code == 201:
+            logger.info(f"Successfully created Keycloak group: {group_name}")
 
-                # Get the created group's details
-                group_info = await get_keycloak_group(group_name)
-                return group_info
+            # Get the created group's details
+            group_info = await get_keycloak_group(group_name)
+            return group_info
 
-            elif response.status_code == 409:
-                logger.warning(f"Group already exists in Keycloak: {group_name}")
-                raise Exception(f"Group '{group_name}' already exists in Keycloak")
+        elif response.status_code == 409:
+            logger.warning(f"Group already exists in Keycloak: {group_name}")
+            raise Exception(f"Group '{group_name}' already exists in Keycloak")
 
-            else:
-                logger.error(
-                    f"Failed to create group: HTTP {response.status_code} - {response.text}"
-                )
-                raise Exception(f"Failed to create group in Keycloak: HTTP {response.status_code}")
+        else:
+            logger.error(f"Failed to create group: HTTP {response.status_code} - {response.text}")
+            raise Exception(f"Failed to create group in Keycloak: HTTP {response.status_code}")
 
     except Exception as e:
         logger.error(f"Error creating Keycloak group '{group_name}': {e}")
@@ -277,24 +287,22 @@ async def delete_keycloak_group(group_name: str) -> bool:
         delete_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/groups/{group_id}"
         headers = {"Authorization": f"Bearer {admin_token}"}
 
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.delete(delete_url, headers=headers)
+        client = shared_plain_async_client()
+        response = await client.delete(
+            delete_url, headers=headers, timeout=_ADMIN_API_TIMEOUT_SECONDS
+        )
 
-            if response.status_code == 204:
-                logger.info(f"Successfully deleted Keycloak group: {group_name}")
-                return True
+        if response.status_code == 204:
+            logger.info(f"Successfully deleted Keycloak group: {group_name}")
+            return True
 
-            elif response.status_code == 404:
-                logger.warning(f"Group not found in Keycloak: {group_name}")
-                raise Exception(f"Group '{group_name}' not found in Keycloak")
+        elif response.status_code == 404:
+            logger.warning(f"Group not found in Keycloak: {group_name}")
+            raise Exception(f"Group '{group_name}' not found in Keycloak")
 
-            else:
-                logger.error(
-                    f"Failed to delete group: HTTP {response.status_code} - {response.text}"
-                )
-                raise Exception(
-                    f"Failed to delete group from Keycloak: HTTP {response.status_code}"
-                )
+        else:
+            logger.error(f"Failed to delete group: HTTP {response.status_code} - {response.text}")
+            raise Exception(f"Failed to delete group from Keycloak: HTTP {response.status_code}")
 
     except Exception as e:
         logger.error(f"Error deleting Keycloak group '{group_name}': {e}")
@@ -324,20 +332,20 @@ async def get_keycloak_group(group_name: str) -> dict[str, Any]:
         groups_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/groups"
         headers = {"Authorization": f"Bearer {admin_token}"}
 
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.get(groups_url, headers=headers)
-            response.raise_for_status()
+        client = shared_plain_async_client()
+        response = await client.get(groups_url, headers=headers, timeout=_ADMIN_API_TIMEOUT_SECONDS)
+        response.raise_for_status()
 
-            groups = response.json()
+        groups = response.json()
 
-            # Find group by name
-            for group in groups:
-                if group.get("name") == group_name:
-                    logger.info(f"Found group: {group_name} with ID: {group.get('id')}")
-                    return group
+        # Find group by name
+        for group in groups:
+            if group.get("name") == group_name:
+                logger.info(f"Found group: {group_name} with ID: {group.get('id')}")
+                return group
 
-            # Group not found
-            raise Exception(f"Group '{group_name}' not found in Keycloak")
+        # Group not found
+        raise Exception(f"Group '{group_name}' not found in Keycloak")
 
     except httpx.HTTPStatusError as e:
         logger.error(f"HTTP error getting group: {e.response.status_code}")
@@ -367,14 +375,14 @@ async def list_keycloak_groups() -> list[dict[str, Any]]:
         groups_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/groups"
         headers = {"Authorization": f"Bearer {admin_token}"}
 
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.get(groups_url, headers=headers)
-            response.raise_for_status()
+        client = shared_plain_async_client()
+        response = await client.get(groups_url, headers=headers, timeout=_ADMIN_API_TIMEOUT_SECONDS)
+        response.raise_for_status()
 
-            groups = response.json()
-            logger.info(f"Retrieved {len(groups)} groups from Keycloak")
+        groups = response.json()
+        logger.info(f"Retrieved {len(groups)} groups from Keycloak")
 
-            return groups
+        return groups
 
     except httpx.HTTPStatusError as e:
         logger.error(f"HTTP error listing groups: {e.response.status_code}")
@@ -423,47 +431,47 @@ async def update_keycloak_group(group_name: str, description: str) -> dict[str, 
         # Get admin token
         admin_token = await _get_keycloak_admin_token()
 
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            # Find the group by name to get its ID
-            name_map = await _get_group_name_map(client, admin_token)
-            group_id = name_map.get(group_name)
+        client = shared_plain_async_client()
+        # Find the group by name to get its ID
+        name_map = await _get_group_name_map(client, admin_token)
+        group_id = name_map.get(group_name)
 
-            if not group_id:
-                raise Exception(f"Group '{group_name}' not found in Keycloak")
+        if not group_id:
+            raise Exception(f"Group '{group_name}' not found in Keycloak")
 
-            # Prepare updated group data
-            group_data = {
-                "name": group_name,
-                "attributes": {"description": [description] if description else []},
+        # Prepare updated group data
+        group_data = {
+            "name": group_name,
+            "attributes": {"description": [description] if description else []},
+        }
+
+        # Update group via Admin API
+        update_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/groups/{group_id}"
+        headers = _auth_headers(admin_token)
+
+        response = await client.put(
+            update_url, json=group_data, headers=headers, timeout=_ADMIN_API_TIMEOUT_SECONDS
+        )
+
+        if response.status_code == 204:
+            logger.info(f"Successfully updated Keycloak group: {group_name}")
+
+            # Get the updated group's details
+            group_info = await get_keycloak_group(group_name)
+            return {
+                "id": group_info.get("id"),
+                "name": group_info.get("name"),
+                "path": group_info.get("path"),
+                "attributes": group_info.get("attributes", {}),
             }
 
-            # Update group via Admin API
-            update_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/groups/{group_id}"
-            headers = _auth_headers(admin_token)
+        elif response.status_code == 404:
+            logger.warning(f"Group not found in Keycloak: {group_name}")
+            raise Exception(f"Group '{group_name}' not found in Keycloak")
 
-            response = await client.put(update_url, json=group_data, headers=headers)
-
-            if response.status_code == 204:
-                logger.info(f"Successfully updated Keycloak group: {group_name}")
-
-                # Get the updated group's details
-                group_info = await get_keycloak_group(group_name)
-                return {
-                    "id": group_info.get("id"),
-                    "name": group_info.get("name"),
-                    "path": group_info.get("path"),
-                    "attributes": group_info.get("attributes", {}),
-                }
-
-            elif response.status_code == 404:
-                logger.warning(f"Group not found in Keycloak: {group_name}")
-                raise Exception(f"Group '{group_name}' not found in Keycloak")
-
-            else:
-                logger.error(
-                    f"Failed to update group: HTTP {response.status_code} - {response.text}"
-                )
-                raise Exception(f"Failed to update group in Keycloak: HTTP {response.status_code}")
+        else:
+            logger.error(f"Failed to update group: HTTP {response.status_code} - {response.text}")
+            raise Exception(f"Failed to update group in Keycloak: HTTP {response.status_code}")
 
     except Exception as e:
         logger.error(f"Error updating Keycloak group '{group_name}': {e}")
@@ -497,7 +505,9 @@ async def _assign_user_to_groups_by_name(
         assign_url = (
             f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/users/{user_id}/groups/{group_id}"
         )
-        response = await client.put(assign_url, headers=_auth_headers(token, None))
+        response = await client.put(
+            assign_url, headers=_auth_headers(token, None), timeout=_ADMIN_API_TIMEOUT_SECONDS
+        )
         if response.status_code not in (204, 409):
             logger.error(
                 "Failed assigning user %s to group %s: %s", user_id, group_name, response.text
@@ -527,7 +537,9 @@ async def _remove_user_from_groups_by_name(
         remove_url = (
             f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/users/{user_id}/groups/{group_id}"
         )
-        response = await client.delete(remove_url, headers=_auth_headers(token, None))
+        response = await client.delete(
+            remove_url, headers=_auth_headers(token, None), timeout=_ADMIN_API_TIMEOUT_SECONDS
+        )
         if response.status_code not in (204, 404):
             logger.error(
                 "Failed removing user %s from group %s: %s", user_id, group_name, response.text
@@ -568,6 +580,7 @@ async def _get_user_by_username(
         users_url,
         headers=_auth_headers(token, None),
         params={"username": username},
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
     )
     response.raise_for_status()
     matches = response.json()
@@ -584,7 +597,9 @@ async def _get_user_by_id(
 ) -> dict[str, Any]:
     """Fetch a user document by ID."""
     user_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/users/{user_id}"
-    response = await client.get(user_url, headers=_auth_headers(token, None))
+    response = await client.get(
+        user_url, headers=_auth_headers(token, None), timeout=_ADMIN_API_TIMEOUT_SECONDS
+    )
     response.raise_for_status()
     return response.json()
 
@@ -615,7 +630,9 @@ async def _ensure_client(
     }
 
     clients_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/clients"
-    response = await client.post(clients_url, headers=_auth_headers(token), json=payload)
+    response = await client.post(
+        clients_url, headers=_auth_headers(token), json=payload, timeout=_ADMIN_API_TIMEOUT_SECONDS
+    )
     if response.status_code not in (201, 204):
         logger.error("Failed to create client %s: %s", client_id, response.text)
         raise KeycloakAdminError(
@@ -693,7 +710,9 @@ async def _ensure_groups_mapper(
     await _get_group_name_map(client, token)
     await _check_inherited_group_path_mappers(client, token, client_uuid)
     mapper_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/clients/{client_uuid}/protocol-mappers/models"
-    response = await client.get(mapper_url, headers=_auth_headers(token, None))
+    response = await client.get(
+        mapper_url, headers=_auth_headers(token, None), timeout=_ADMIN_API_TIMEOUT_SECONDS
+    )
     response.raise_for_status()
 
     mappers = response.json()
@@ -757,7 +776,10 @@ async def _ensure_groups_mapper(
     }
 
     create_response = await client.post(
-        mapper_url, headers=_auth_headers(token), json=mapper_payload
+        mapper_url,
+        headers=_auth_headers(token),
+        json=mapper_payload,
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
     )
     if create_response.status_code != 201:
         logger.error(
@@ -777,7 +799,9 @@ async def _get_service_account_user_id(
 ) -> str:
     """Return the user ID of the service account backing a client."""
     sa_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/clients/{client_uuid}/service-account-user"
-    response = await client.get(sa_url, headers=_auth_headers(token, None))
+    response = await client.get(
+        sa_url, headers=_auth_headers(token, None), timeout=_ADMIN_API_TIMEOUT_SECONDS
+    )
     response.raise_for_status()
     data = response.json()
     user_id = data.get("id")
@@ -795,7 +819,9 @@ async def _get_client_secret_value(
     secret_url = (
         f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/clients/{client_uuid}/client-secret"
     )
-    response = await client.get(secret_url, headers=_auth_headers(token, None))
+    response = await client.get(
+        secret_url, headers=_auth_headers(token, None), timeout=_ADMIN_API_TIMEOUT_SECONDS
+    )
     response.raise_for_status()
     data = response.json()
     secret_value = data.get("value")
@@ -820,7 +846,9 @@ async def _set_initial_password(
         "value": password,
         "temporary": temporary,
     }
-    response = await client.put(password_url, headers=_auth_headers(token), json=payload)
+    response = await client.put(
+        password_url, headers=_auth_headers(token), json=payload, timeout=_ADMIN_API_TIMEOUT_SECONDS
+    )
     if response.status_code != 204:
         logger.error("Failed to set initial password for user %s: %s", user_id, response.text)
         raise KeycloakAdminError(f"Failed to set password (HTTP {response.status_code})")
@@ -840,16 +868,14 @@ async def create_service_account_client(
     normalized_groups = _normalize_group_list(group_names)
     admin_token = await _get_keycloak_admin_token()
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        client_uuid = await _ensure_client(client, admin_token, client_id, description)
-        await _ensure_groups_mapper(client, admin_token, client_uuid)
-        service_account_user_id = await _get_service_account_user_id(
-            client, admin_token, client_uuid
-        )
-        await _assign_user_to_groups_by_name(
-            client, admin_token, service_account_user_id, normalized_groups
-        )
-        client_secret = await _get_client_secret_value(client, admin_token, client_uuid)
+    client = shared_plain_async_client()
+    client_uuid = await _ensure_client(client, admin_token, client_id, description)
+    await _ensure_groups_mapper(client, admin_token, client_uuid)
+    service_account_user_id = await _get_service_account_user_id(client, admin_token, client_uuid)
+    await _assign_user_to_groups_by_name(
+        client, admin_token, service_account_user_id, normalized_groups
+    )
+    client_secret = await _get_client_secret_value(client, admin_token, client_uuid)
 
     logger.info(
         "Configured service account client '%s' with groups: %s", client_id, normalized_groups
@@ -877,43 +903,46 @@ async def create_human_user_account(
     normalized_groups = _normalize_group_list(groups)
     admin_token = await _get_keycloak_admin_token()
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        existing = await _get_user_by_username(client, admin_token, username)
-        if existing:
-            raise KeycloakAdminError(f"User '{username}' already exists")
+    client = shared_plain_async_client()
+    existing = await _get_user_by_username(client, admin_token, username)
+    if existing:
+        raise KeycloakAdminError(f"User '{username}' already exists")
 
-        user_payload = {
-            "username": username,
-            "email": email,
-            "firstName": first_name,
-            "lastName": last_name,
-            "enabled": True,
-            "emailVerified": False,
-        }
+    user_payload = {
+        "username": username,
+        "email": email,
+        "firstName": first_name,
+        "lastName": last_name,
+        "enabled": True,
+        "emailVerified": False,
+    }
 
-        users_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/users"
-        response = await client.post(
-            users_url, headers=_auth_headers(admin_token), json=user_payload
+    users_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/users"
+    response = await client.post(
+        users_url,
+        headers=_auth_headers(admin_token),
+        json=user_payload,
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
+    )
+    if response.status_code not in (201, 204):
+        logger.error("Failed to create user %s: %s", username, response.text)
+        raise KeycloakAdminError(
+            f"Failed to create user '{username}' (HTTP {response.status_code})"
         )
-        if response.status_code not in (201, 204):
-            logger.error("Failed to create user %s: %s", username, response.text)
-            raise KeycloakAdminError(
-                f"Failed to create user '{username}' (HTTP {response.status_code})"
-            )
 
-        created_id = _extract_resource_id(response.headers.get("Location"))
-        if not created_id:
-            new_user = await _get_user_by_username(client, admin_token, username)
-            if not new_user:
-                raise KeycloakAdminError(f"Unable to resolve new user ID for '{username}'")
-            created_id = new_user.get("id")
+    created_id = _extract_resource_id(response.headers.get("Location"))
+    if not created_id:
+        new_user = await _get_user_by_username(client, admin_token, username)
+        if not new_user:
+            raise KeycloakAdminError(f"Unable to resolve new user ID for '{username}'")
+        created_id = new_user.get("id")
 
-        if password:
-            await _set_initial_password(client, admin_token, created_id, password)
+    if password:
+        await _set_initial_password(client, admin_token, created_id, password)
 
-        await _assign_user_to_groups_by_name(client, admin_token, created_id, normalized_groups)
-        user_doc = await _get_user_by_id(client, admin_token, created_id)
-        user_doc["groups"] = normalized_groups
+    await _assign_user_to_groups_by_name(client, admin_token, created_id, normalized_groups)
+    user_doc = await _get_user_by_id(client, admin_token, created_id)
+    user_doc["groups"] = normalized_groups
 
     logger.info("Created Keycloak user '%s' with groups: %s", username, normalized_groups)
     return user_doc
@@ -929,38 +958,42 @@ async def delete_keycloak_user(username: str) -> bool:
     """
     admin_token = await _get_keycloak_admin_token()
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        # Try to find as a regular user first
-        user = await _get_user_by_username(client, admin_token, username)
-        if user:
-            # It's a human user - delete via users endpoint
-            user_id = user.get("id")
-            delete_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/users/{user_id}"
-            response = await client.delete(delete_url, headers=_auth_headers(admin_token, None))
-            if response.status_code != 204:
-                logger.error("Failed to delete user %s: %s", username, response.text)
-                raise KeycloakAdminError(
-                    f"Failed to delete user '{username}' (HTTP {response.status_code})"
-                )
-            logger.info("Deleted Keycloak user '%s'", username)
-            return True
+    client = shared_plain_async_client()
+    # Try to find as a regular user first
+    user = await _get_user_by_username(client, admin_token, username)
+    if user:
+        # It's a human user - delete via users endpoint
+        user_id = user.get("id")
+        delete_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/users/{user_id}"
+        response = await client.delete(
+            delete_url, headers=_auth_headers(admin_token, None), timeout=_ADMIN_API_TIMEOUT_SECONDS
+        )
+        if response.status_code != 204:
+            logger.error("Failed to delete user %s: %s", username, response.text)
+            raise KeycloakAdminError(
+                f"Failed to delete user '{username}' (HTTP {response.status_code})"
+            )
+        logger.info("Deleted Keycloak user '%s'", username)
+        return True
 
-        # Not found as user - try to find as a client (M2M service account)
-        client_uuid = await _find_client_uuid(client, admin_token, username)
-        if client_uuid:
-            # It's an M2M service account - delete via clients endpoint
-            delete_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/clients/{client_uuid}"
-            response = await client.delete(delete_url, headers=_auth_headers(admin_token, None))
-            if response.status_code != 204:
-                logger.error("Failed to delete M2M client %s: %s", username, response.text)
-                raise KeycloakAdminError(
-                    f"Failed to delete M2M client '{username}' (HTTP {response.status_code})"
-                )
-            logger.info("Deleted Keycloak M2M service account (client) '%s'", username)
-            return True
+    # Not found as user - try to find as a client (M2M service account)
+    client_uuid = await _find_client_uuid(client, admin_token, username)
+    if client_uuid:
+        # It's an M2M service account - delete via clients endpoint
+        delete_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/clients/{client_uuid}"
+        response = await client.delete(
+            delete_url, headers=_auth_headers(admin_token, None), timeout=_ADMIN_API_TIMEOUT_SECONDS
+        )
+        if response.status_code != 204:
+            logger.error("Failed to delete M2M client %s: %s", username, response.text)
+            raise KeycloakAdminError(
+                f"Failed to delete M2M client '{username}' (HTTP {response.status_code})"
+            )
+        logger.info("Deleted Keycloak M2M service account (client) '%s'", username)
+        return True
 
-        # Not found as either user or client
-        raise KeycloakAdminError(f"User or M2M account '{username}' not found")
+    # Not found as either user or client
+    raise KeycloakAdminError(f"User or M2M account '{username}' not found")
 
 
 async def list_keycloak_users(
@@ -980,79 +1013,88 @@ async def list_keycloak_users(
     """
     admin_token = await _get_keycloak_admin_token()
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        # Fetch human users
-        params: dict[str, Any] = {"max": max_results}
-        if search:
-            params["search"] = search
-        users_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/users"
-        response = await client.get(
-            users_url, headers=_auth_headers(admin_token, None), params=params
-        )
-        response.raise_for_status()
-        users = response.json()
+    client = shared_plain_async_client()
+    # Fetch human users
+    params: dict[str, Any] = {"max": max_results}
+    if search:
+        params["search"] = search
+    users_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/users"
+    response = await client.get(
+        users_url,
+        headers=_auth_headers(admin_token, None),
+        params=params,
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
+    users = response.json()
 
-        # Fetch M2M service account clients
-        clients_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/clients"
-        response = await client.get(clients_url, headers=_auth_headers(admin_token, None))
-        response.raise_for_status()
-        all_clients = response.json()
+    # Fetch M2M service account clients
+    clients_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/clients"
+    response = await client.get(
+        clients_url, headers=_auth_headers(admin_token, None), timeout=_ADMIN_API_TIMEOUT_SECONDS
+    )
+    response.raise_for_status()
+    all_clients = response.json()
 
-        # Filter to only service account clients and convert to user-like format
-        service_accounts = []
-        for keycloak_client in all_clients:
-            if not keycloak_client.get("serviceAccountsEnabled"):
-                continue
+    # Filter to only service account clients and convert to user-like format
+    service_accounts = []
+    for keycloak_client in all_clients:
+        if not keycloak_client.get("serviceAccountsEnabled"):
+            continue
 
-            client_id = keycloak_client.get("clientId", "")
-            # Apply search filter if specified
-            if search and search.lower() not in client_id.lower():
-                continue
+        client_id = keycloak_client.get("clientId", "")
+        # Apply search filter if specified
+        if search and search.lower() not in client_id.lower():
+            continue
 
-            # Get the service account user to retrieve groups
-            service_account_user_id = None
-            groups = []
-            if include_groups:
-                try:
-                    sa_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/clients/{keycloak_client['id']}/service-account-user"
-                    sa_response = await client.get(sa_url, headers=_auth_headers(admin_token, None))
-                    if sa_response.status_code == 200:
-                        sa_user = sa_response.json()
-                        service_account_user_id = sa_user.get("id")
-                        if service_account_user_id:
-                            groups = await _get_user_groups(
-                                client, admin_token, service_account_user_id
-                            )
-                except Exception as e:
-                    logger.warning("Failed to get groups for M2M account %s: %s", client_id, e)
-
-            # Format M2M account as a user entry
-            service_account_entry = {
-                "id": keycloak_client.get("id", ""),
-                "username": client_id,
-                "enabled": keycloak_client.get("enabled", True),
-                "serviceAccountsEnabled": True,  # Mark as M2M account
-                "firstName": "M2M",
-                "lastName": "Service Account",
-                "email": f"{client_id}@service-account.local",
-                "groups": groups,
-            }
-            service_accounts.append(service_account_entry)
-
-        # Add groups to human users if requested
+        # Get the service account user to retrieve groups
+        service_account_user_id = None
+        groups = []
         if include_groups:
-            for user in users:
-                user_id = user.get("id")
-                if not user_id:
-                    user["groups"] = []
-                    continue
-                user["groups"] = await _get_user_groups(client, admin_token, user_id)
+            try:
+                sa_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/clients/{keycloak_client['id']}/service-account-user"
+                sa_response = await client.get(
+                    sa_url,
+                    headers=_auth_headers(admin_token, None),
+                    timeout=_ADMIN_API_TIMEOUT_SECONDS,
+                )
+                if sa_response.status_code == 200:
+                    sa_user = sa_response.json()
+                    service_account_user_id = sa_user.get("id")
+                    if service_account_user_id:
+                        groups = await _get_user_groups(
+                            client, admin_token, service_account_user_id
+                        )
+            except Exception as e:
+                logger.warning("Failed to get groups for M2M account %s: %s", client_id, e)
 
-        # Combine human users and M2M service accounts
-        all_users = users + service_accounts
+        # Format M2M account as a user entry
+        service_account_entry = {
+            "id": keycloak_client.get("id", ""),
+            "username": client_id,
+            "enabled": keycloak_client.get("enabled", True),
+            "serviceAccountsEnabled": True,  # Mark as M2M account
+            "firstName": "M2M",
+            "lastName": "Service Account",
+            "email": f"{client_id}@service-account.local",
+            "groups": groups,
+        }
+        service_accounts.append(service_account_entry)
 
-        # Apply max_results limit to combined list
-        return all_users[:max_results]
+    # Add groups to human users if requested
+    if include_groups:
+        for user in users:
+            user_id = user.get("id")
+            if not user_id:
+                user["groups"] = []
+                continue
+            user["groups"] = await _get_user_groups(client, admin_token, user_id)
+
+    # Combine human users and M2M service accounts
+    all_users = users + service_accounts
+
+    # Apply max_results limit to combined list
+    return all_users[:max_results]
 
 
 async def update_keycloak_user_groups(
@@ -1077,57 +1119,57 @@ async def update_keycloak_user_groups(
     """
     admin_token = await _get_keycloak_admin_token()
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        # Try to find as a human user first
-        user = await _get_user_by_username(client, admin_token, username)
-        user_id = None
-        is_service_account = False
+    client = shared_plain_async_client()
+    # Try to find as a human user first
+    user = await _get_user_by_username(client, admin_token, username)
+    user_id = None
+    is_service_account = False
 
-        if user:
-            user_id = user.get("id")
-        else:
-            # Try to find as a service account client
-            client_uuid = await _find_client_uuid(client, admin_token, username)
-            if client_uuid:
-                # Get the service account user ID
-                sa_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/clients/{client_uuid}/service-account-user"
-                sa_response = await client.get(sa_url, headers=_auth_headers(admin_token, None))
-                if sa_response.status_code == 200:
-                    sa_user = sa_response.json()
-                    user_id = sa_user.get("id")
-                    is_service_account = True
-
-        if not user_id:
-            raise KeycloakAdminError(f"User or service account '{username}' not found")
-
-        # Get current groups
-        current_groups = set(await _get_user_groups(client, admin_token, user_id))
-        desired_groups = set(groups)
-
-        # Calculate diff
-        groups_to_add = desired_groups - current_groups
-        groups_to_remove = current_groups - desired_groups
-
-        # Apply changes
-        if groups_to_add:
-            await _assign_user_to_groups_by_name(client, admin_token, user_id, list(groups_to_add))
-
-        if groups_to_remove:
-            await _remove_user_from_groups_by_name(
-                client, admin_token, user_id, list(groups_to_remove)
+    if user:
+        user_id = user.get("id")
+    else:
+        # Try to find as a service account client
+        client_uuid = await _find_client_uuid(client, admin_token, username)
+        if client_uuid:
+            # Get the service account user ID
+            sa_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}/clients/{client_uuid}/service-account-user"
+            sa_response = await client.get(
+                sa_url, headers=_auth_headers(admin_token, None), timeout=_ADMIN_API_TIMEOUT_SECONDS
             )
+            if sa_response.status_code == 200:
+                sa_user = sa_response.json()
+                user_id = sa_user.get("id")
+                is_service_account = True
 
-        logger.info(
-            "Updated groups for %s '%s': added=%s, removed=%s",
-            "service account" if is_service_account else "user",
-            username,
-            list(groups_to_add),
-            list(groups_to_remove),
-        )
+    if not user_id:
+        raise KeycloakAdminError(f"User or service account '{username}' not found")
 
-        return {
-            "username": username,
-            "groups": list(desired_groups),
-            "added": list(groups_to_add),
-            "removed": list(groups_to_remove),
-        }
+    # Get current groups
+    current_groups = set(await _get_user_groups(client, admin_token, user_id))
+    desired_groups = set(groups)
+
+    # Calculate diff
+    groups_to_add = desired_groups - current_groups
+    groups_to_remove = current_groups - desired_groups
+
+    # Apply changes
+    if groups_to_add:
+        await _assign_user_to_groups_by_name(client, admin_token, user_id, list(groups_to_add))
+
+    if groups_to_remove:
+        await _remove_user_from_groups_by_name(client, admin_token, user_id, list(groups_to_remove))
+
+    logger.info(
+        "Updated groups for %s '%s': added=%s, removed=%s",
+        "service account" if is_service_account else "user",
+        username,
+        list(groups_to_add),
+        list(groups_to_remove),
+    )
+
+    return {
+        "username": username,
+        "groups": list(desired_groups),
+        "added": list(groups_to_add),
+        "removed": list(groups_to_remove),
+    }
