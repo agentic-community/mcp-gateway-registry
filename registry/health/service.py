@@ -442,6 +442,23 @@ class HighPerformanceWebSocketManager:
         }
 
 
+_UNKNOWN_SESSION_MARKER = "session not found"
+
+
+def _is_unknown_session_response(response: httpx.Response) -> bool:
+    """Return True for a 404 that only rejects the request's Mcp-Session-Id.
+
+    The unauthenticated ping sends a random session id. A Streamable HTTP server that
+    validates the session before the credentials answers it with 404 "Session not
+    found" (per the MCP spec), which proves the server is up. Any other 404 (wrong
+    path, missing server) is still a failure.
+    """
+    if response.status_code != 404:
+        return False
+    body = response.text if isinstance(getattr(response, "text", None), str) else ""
+    return _UNKNOWN_SESSION_MARKER in body[:512].lower()
+
+
 class HealthMonitoringService:
     """Optimized health monitoring service for high-scale WebSocket operations."""
 
@@ -1334,8 +1351,13 @@ class HealthMonitoringService:
                 follow_redirects=True,
             )
 
-            # Check if we get any valid response (even auth errors indicate server is up)
-            if response.status_code in [200, 400, 401, 403]:
+            # Check if we get any valid response (even auth errors indicate server is up).
+            # A 404 that rejects the random session id is also a live MCP server: the
+            # Streamable HTTP spec answers an unknown Mcp-Session-Id with 404, and some
+            # servers check the session before they ask for credentials.
+            if response.status_code in [200, 400, 401, 403] or _is_unknown_session_response(
+                response
+            ):
                 logger.info(
                     f"Ping without auth succeeded for {redact_url(endpoint)} - server is reachable but auth may have expired"
                 )
