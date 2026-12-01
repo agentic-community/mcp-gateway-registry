@@ -1087,3 +1087,9 @@ async def test_budget_split_applies_on_the_live_client_path(monkeypatch, attempt
 
     assert [a["timeout"]["connect"] for a in seen] == [15.0, 15.0]
     assert seen[-1]["timeout"]["read"] == 30.0
+
+
+def test_the_pooled_client_sends_the_gateway_user_agent():
+    user_agent = http_pool.shared_async_client().headers["user-agent"]
+    assert user_agent.startswith("mcp-gateway-registry/")
+    assert user_agent.endswith(" (mcpgw)")

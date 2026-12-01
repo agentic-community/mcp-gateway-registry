@@ -112,6 +112,13 @@ logger = logging.getLogger(__name__)
 # only bounds a future caller that forgets to.
 _DEFAULT_TIMEOUT_SECONDS: float = 15.0
 
+# User-Agent on every mcpgw egress request, in the same form the registry and
+# auth-server send (registry/utils/url_guard.py egress_user_agent). mcpgw cannot
+# import that module, so the string is built here from the image's BUILD_VERSION.
+_USER_AGENT: str = (
+    f"mcp-gateway-registry/{(os.environ.get('BUILD_VERSION') or '').strip() or 'unknown'} (mcpgw)"
+)
+
 # Bounds mirror registry/core/config.py's Settings fields so an operator value that
 # the registry accepts behaves identically here (and a typo cannot produce an
 # unbounded pool or a negative expiry).
@@ -597,6 +604,7 @@ def shared_async_client() -> httpx.AsyncClient:
                 limits=_pool_limits(),
             ),
             timeout=_DEFAULT_TIMEOUT_SECONDS,
+            headers={"User-Agent": _USER_AGENT},
         )
         client.cookies.jar = _NoStoreCookieJar()
         _shared_client = client

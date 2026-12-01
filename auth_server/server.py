@@ -3380,9 +3380,14 @@ async def lifespan(app: FastAPI):
     # surfacing as a certificate error on the first proxied runtime hop. The
     # auth-server needs this as much as the registry: the egress-credential-
     # injected tool call and the OBO token exchange both run here.
-    from registry.utils.url_guard import validate_forward_proxy_config
+    from registry.utils.url_guard import (
+        set_egress_user_agent_component,
+        validate_forward_proxy_config,
+    )
 
     validate_forward_proxy_config()
+    # Outbound requests identify themselves as this service (see url_guard).
+    set_egress_user_agent_component("auth-server")
 
     # Build multi-key static token map (Issue #779).
     # Runs after scopes are loaded so map_groups_to_scopes can resolve groups.

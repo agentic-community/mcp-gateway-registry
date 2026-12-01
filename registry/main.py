@@ -553,9 +553,14 @@ async def lifespan(app: FastAPI):
     # surfacing as a certificate error on the first proxied request, hours later.
     # Also emits the one INFO line that makes "is the proxy flag actually on in
     # this pod" answerable from the logs alone.
-    from registry.utils.url_guard import validate_forward_proxy_config
+    from registry.utils.url_guard import (
+        set_egress_user_agent_component,
+        validate_forward_proxy_config,
+    )
 
     validate_forward_proxy_config()
+    # Outbound requests identify themselves as this service (see url_guard).
+    set_egress_user_agent_component("registry")
 
     # Initialize Prometheus metrics
     _initialize_deployment_metrics()

@@ -292,7 +292,13 @@ def _guarded_http_client(
     Returns:
         An unopened ``httpx2.AsyncClient``; use it as an async context manager.
     """
+    from ..utils.url_guard import egress_user_agent
     from ..utils.url_guard_httpx2 import GuardedHttpx2AsyncTransport
+
+    # The SDK's own headers win, so a User-Agent it sets is kept.
+    merged_headers = httpx2.Headers({"User-Agent": egress_user_agent()})
+    if headers:
+        merged_headers.update(headers)
 
     if timeout is None:
         timeout = httpx2.Timeout(
@@ -300,7 +306,7 @@ def _guarded_http_client(
             read=SDK_DEFAULT_SSE_READ_TIMEOUT_SECONDS,
         )
     return httpx2.AsyncClient(
-        headers=headers,
+        headers=merged_headers,
         timeout=timeout,
         auth=auth,
         transport=GuardedHttpx2AsyncTransport(guard_profile=profile, verify=_tls_context()),

@@ -2580,6 +2580,68 @@ class PlainProxyRoutedTransport(_SyncProxyDelegateMixin, httpx.HTTPTransport):
         super().close()
 
 
+# ---------------------------------------------------------------------------
+# User-Agent for every egress client this module builds.
+# ---------------------------------------------------------------------------
+# A request the gateway makes on its own behalf identifies itself as
+# "mcp-gateway-registry/<version> (<component>)", so an upstream, a proxy or an
+# IdP log can tell it apart from a request the gateway relays for a client. A
+# User-Agent the caller passes (per client or per request) wins, which is how the
+# MCP proxy hop keeps relaying the end client's own User-Agent.
+_USER_AGENT_PRODUCT: str = "mcp-gateway-registry"
+_USER_AGENT_COMPONENT_PATTERN: re.Pattern[str] = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+_user_agent_component: str | None = None
+
+
+def set_egress_user_agent_component(
+    name: str,
+) -> None:
+    """Name this process in the egress User-Agent, for example "auth-server".
+
+    Call once at startup, before the first outbound request. A pooled client
+    built before the call keeps the User-Agent it was built with.
+
+    Raises:
+        ValueError: If ``name`` is not a short lower-case token.
+    """
+    global _user_agent_component
+    if not _USER_AGENT_COMPONENT_PATTERN.match(name):
+        raise ValueError(
+            f"invalid egress User-Agent component {name!r}: use 1 to 32 lower-case "
+            "letters, digits or hyphens"
+        )
+    _user_agent_component = name
+    logger.info("Egress User-Agent: %s", egress_user_agent())
+
+
+def _egress_version() -> str:
+    """Return the gateway version for the User-Agent."""
+    try:
+        from ..version import __version__
+    except ImportError:
+        # The openapi-mcp image copies url_guard without registry/version.py.
+        return (os.environ.get("BUILD_VERSION") or "").strip() or "unknown"
+    return __version__
+
+
+def egress_user_agent() -> str:
+    """Return the User-Agent the egress clients send unless a caller sets one."""
+    product = f"{_USER_AGENT_PRODUCT}/{_egress_version()}"
+    if _user_agent_component is None:
+        return product
+    return f"{product} ({_user_agent_component})"
+
+
+def _with_egress_user_agent(
+    headers: object = None,
+) -> httpx.Headers:
+    """Return ``headers`` with the egress User-Agent added unless it sets its own."""
+    merged = httpx.Headers({"User-Agent": egress_user_agent()})
+    if headers:
+        merged.update(headers)  # type: ignore[arg-type]
+    return merged
+
+
 def guarded_client(
     *,
     profile: _Profile = SKILL_PROFILE,
@@ -2594,9 +2656,11 @@ def guarded_client(
     for any fetch built from user/registry-controlled URLs.
     """
     resolved_timeout = timeout if timeout is not None else _DEFAULT_TIMEOUT_SECONDS
+    headers = _with_egress_user_agent(kwargs.pop("headers", None))
     return httpx.Client(
         transport=GuardedTransport(guard_profile=profile, verify=verify),
         timeout=resolved_timeout,
+        headers=headers,
         **kwargs,  # type: ignore[arg-type]
     )
 
@@ -2616,9 +2680,11 @@ def guarded_async_client(
     URLs.
     """
     resolved_timeout = timeout if timeout is not None else _DEFAULT_TIMEOUT_SECONDS
+    headers = _with_egress_user_agent(kwargs.pop("headers", None))
     return httpx.AsyncClient(
         transport=GuardedAsyncTransport(guard_profile=profile, verify=verify),
         timeout=resolved_timeout,
+        headers=headers,
         **kwargs,  # type: ignore[arg-type]
     )
 
@@ -2887,6 +2953,7 @@ def shared_guarded_async_client(
                 limits=_pool_limits(),
             ),
             timeout=_DEFAULT_TIMEOUT_SECONDS,
+            headers=_with_egress_user_agent(),
         )
         _shared_guarded_clients[key] = client
     return client
@@ -2929,6 +2996,7 @@ def shared_plain_async_client(
                 limits=_pool_limits(),
             ),
             timeout=_DEFAULT_TIMEOUT_SECONDS,
+            headers=_with_egress_user_agent(),
         )
         _shared_plain_clients[verify] = client
     return client
@@ -2957,6 +3025,7 @@ def shared_plain_client(
                     limits=_pool_limits(),
                 ),
                 timeout=_DEFAULT_TIMEOUT_SECONDS,
+                headers=_with_egress_user_agent(),
             )
             _shared_plain_sync_clients[verify] = client
     return client
@@ -3026,6 +3095,7 @@ def instance_metadata_client(
         transport=_InstanceMetadataTransport(),
         timeout=timeout,
         trust_env=False,
+        headers=_with_egress_user_agent(),
     )
     client.cookies.jar = NoStoreCookieJar()
     return client
@@ -3040,6 +3110,7 @@ def instance_metadata_async_client(
         transport=_InstanceMetadataAsyncTransport(),
         timeout=timeout,
         trust_env=False,
+        headers=_with_egress_user_agent(),
     )
     client.cookies.jar = NoStoreCookieJar()
     return client

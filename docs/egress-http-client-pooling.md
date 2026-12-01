@@ -57,6 +57,21 @@ The two `mcpgw_*` label values are emitted by the **mcpgw process** and are scra
 
 On `mcpgw`, `mcpgw_registry` + `mcpgw_m2m_token` cover every hop mcpgw makes *itself* (all are idempotent, all are wrapped), which is more than the registry/auth-server side gets. They do **not** cover fastmcp's own OAuth hops when `OIDC_ENABLED=true`: `OAuthProxy` builds clients inline for `/token` (login, client refresh, proactive refresh) and `/revoke` with no injection point in fastmcp 3.4.9 or 4.1.6, so those four call sites are unpooled, unguarded and uncounted. They fire per login/refresh rather than per tool call. The `/certs` JWKS fetch *is* covered: `JWTVerifier` accepts a public `http_client=` and is wired to the pooled client.
 
+## Identifying the gateway's requests: `User-Agent`
+
+Every egress client sends `User-Agent: mcp-gateway-registry/<version> (<component>)`, so an upstream server, an IdP or a forward proxy can tell the gateway's own requests apart in its logs. The component names the process that sent the request:
+
+| Component | Process |
+|---|---|
+| `registry` | the registry |
+| `auth-server` | the auth-server |
+| `mcpgw` | the `mcpgw` MCP server |
+| `openapi-mcp` | the OpenAPI MCP bridge |
+
+The version is the registry version, from `BUILD_VERSION` in a container image or `git describe` in a checkout. The `mcpgw` and `openapi-mcp` images read it from `BUILD_VERSION`, because they do not ship the registry's version module.
+
+A `User-Agent` the caller sets wins. The MCP proxy hop relays the end client's own `User-Agent` to the MCP server, so a backend still sees, for example, Claude Code rather than the gateway. Only a relayed request that carries no `User-Agent` goes out with the gateway's. The cloud metadata probes send the gateway's `User-Agent` too. The forward-proxy `CONNECT` request itself carries none, because httpx does not copy request headers onto it.
+
 ## mcpgw scope
 
 - mcpgw gets **one** process-lifetime, connection-pooled client covering every egress hop it makes: the 7 Registry API calls (`/api/servers`, `/api/agents`, `/api/skills`, skill content, `/api/search/semantic` ×2, `/api/servers/health`) and the Keycloak M2M `client_credentials` token POST.
