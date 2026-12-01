@@ -13,10 +13,13 @@ import time
 from datetime import datetime
 from urllib.parse import urlparse
 
-import httpx
 import jwt
 
 from ..core.config import settings
+from ..utils.url_guard import (
+    RequestError,
+    shared_plain_async_client,
+)
 
 # Configure logging
 logging.basicConfig(
@@ -175,15 +178,15 @@ class GitHubAuthProvider:
                 base_url = settings.github_api_base_url.rstrip("/")
                 url = f"{base_url}/app/installations/{installation_id}/access_tokens"
 
-                async with httpx.AsyncClient() as client:
-                    response = await client.post(
-                        url,
-                        headers={
-                            "Authorization": f"Bearer {app_jwt}",
-                            "Accept": "application/vnd.github+json",
-                        },
-                        timeout=10,
-                    )
+                client = shared_plain_async_client()
+                response = await client.post(
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {app_jwt}",
+                        "Accept": "application/vnd.github+json",
+                    },
+                    timeout=10,
+                )
 
                 if response.status_code != 201:
                     # Do not log the response body: a token-exchange error body
@@ -218,7 +221,7 @@ class GitHubAuthProvider:
                 logger.debug("GitHub App installation token refreshed successfully")
                 return self._cached_token
 
-            except (httpx.RequestError, KeyError, ValueError) as e:
+            except (RequestError, KeyError, ValueError) as e:
                 logger.error("GitHub App token exchange error: %s", e)
                 self._failure_retry_after = time.time() + 60
                 return None

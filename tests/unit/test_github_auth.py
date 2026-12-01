@@ -217,7 +217,7 @@ class TestTokenExchange:
         mock_response.status_code = 201
         mock_response.json.return_value = {"token": "ghs_installation_token_abc"}
 
-        with patch("registry.services.github_auth.httpx.AsyncClient") as mock_client_cls:
+        with patch("registry.services.github_auth.shared_plain_async_client") as mock_client_cls:
             mock_client = AsyncMock()
             mock_client.post.return_value = mock_response
             mock_client.__aenter__ = AsyncMock(return_value=mock_client)
@@ -242,7 +242,7 @@ class TestTokenExchange:
         mock_response.status_code = 201
         mock_response.json.return_value = {"token": "ghs_cached_token"}
 
-        with patch("registry.services.github_auth.httpx.AsyncClient") as mock_client_cls:
+        with patch("registry.services.github_auth.shared_plain_async_client") as mock_client_cls:
             mock_client = AsyncMock()
             mock_client.post.return_value = mock_response
             mock_client.__aenter__ = AsyncMock(return_value=mock_client)
@@ -273,7 +273,7 @@ class TestTokenExchange:
         mock_response.status_code = 401
         mock_response.text = "Bad credentials"
 
-        with patch("registry.services.github_auth.httpx.AsyncClient") as mock_client_cls:
+        with patch("registry.services.github_auth.shared_plain_async_client") as mock_client_cls:
             mock_client = AsyncMock()
             mock_client.post.return_value = mock_response
             mock_client.__aenter__ = AsyncMock(return_value=mock_client)
@@ -294,7 +294,7 @@ class TestTokenExchange:
 
         provider = GitHubAuthProvider()
 
-        with patch("registry.services.github_auth.httpx.AsyncClient") as mock_client_cls:
+        with patch("registry.services.github_auth.shared_plain_async_client") as mock_client_cls:
             mock_client = AsyncMock()
             mock_client.post.side_effect = httpx.ConnectError("Connection refused")
             mock_client.__aenter__ = AsyncMock(return_value=mock_client)
@@ -320,7 +320,7 @@ class TestTokenExchange:
         mock_response.status_code = 201
         mock_response.json.return_value = {"token": "ghs_enterprise_token"}
 
-        with patch("registry.services.github_auth.httpx.AsyncClient") as mock_client_cls:
+        with patch("registry.services.github_auth.shared_plain_async_client") as mock_client_cls:
             mock_client = AsyncMock()
             mock_client.post.return_value = mock_response
             mock_client.__aenter__ = AsyncMock(return_value=mock_client)

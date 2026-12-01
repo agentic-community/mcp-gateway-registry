@@ -101,7 +101,7 @@ class TestRunCheckOnce:
         with (
             patch("registry.core.update_check.settings") as mock_settings,
             patch("registry.core.update_check.__version__", "1.24.3"),
-            patch("registry.core.update_check.httpx.AsyncClient", return_value=mock_client),
+            patch("registry.core.update_check.shared_plain_async_client", return_value=mock_client),
         ):
             mock_settings.update_check_enabled = True
             await _run_check_once()
@@ -128,7 +128,7 @@ class TestRunCheckOnce:
         with (
             patch("registry.core.update_check.settings") as mock_settings,
             patch("registry.core.update_check.__version__", "1.24.4"),
-            patch("registry.core.update_check.httpx.AsyncClient", return_value=mock_client),
+            patch("registry.core.update_check.shared_plain_async_client", return_value=mock_client),
         ):
             mock_settings.update_check_enabled = True
             await _run_check_once()
@@ -152,7 +152,7 @@ class TestRunCheckOnce:
         with (
             patch("registry.core.update_check.settings") as mock_settings,
             patch("registry.core.update_check.__version__", "2.0.0"),
-            patch("registry.core.update_check.httpx.AsyncClient", return_value=mock_client),
+            patch("registry.core.update_check.shared_plain_async_client", return_value=mock_client),
         ):
             mock_settings.update_check_enabled = True
             await _run_check_once()
@@ -170,7 +170,7 @@ class TestRunCheckOnce:
         with (
             patch("registry.core.update_check.settings") as mock_settings,
             patch("registry.core.update_check.__version__", "1.24.3"),
-            patch("registry.core.update_check.httpx.AsyncClient", return_value=mock_client),
+            patch("registry.core.update_check.shared_plain_async_client", return_value=mock_client),
         ):
             mock_settings.update_check_enabled = True
             # Must not raise.
@@ -193,7 +193,7 @@ class TestRunCheckOnce:
         with (
             patch("registry.core.update_check.settings") as mock_settings,
             patch("registry.core.update_check.__version__", "1.24.3"),
-            patch("registry.core.update_check.httpx.AsyncClient", return_value=mock_client),
+            patch("registry.core.update_check.shared_plain_async_client", return_value=mock_client),
         ):
             mock_settings.update_check_enabled = True
             await _run_check_once()
@@ -214,7 +214,7 @@ class TestRunCheckOnce:
         with (
             patch("registry.core.update_check.settings") as mock_settings,
             patch("registry.core.update_check.__version__", "1.24.3"),
-            patch("registry.core.update_check.httpx.AsyncClient", return_value=mock_client),
+            patch("registry.core.update_check.shared_plain_async_client", return_value=mock_client),
         ):
             mock_settings.update_check_enabled = True
             await _run_check_once()

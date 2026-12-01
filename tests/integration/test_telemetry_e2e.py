@@ -502,7 +502,7 @@ class TestDebugMode:
                 new=AsyncMock(return_value="debug-instance"),
             ),
         ):
-            with patch("httpx.AsyncClient") as mock_http:
+            with patch("registry.core.telemetry.shared_plain_async_client") as mock_http:
                 from registry.core.telemetry import _send_telemetry
 
                 with caplog.at_level(logging.INFO, logger="registry.core.telemetry"):

@@ -11,14 +11,17 @@ import asyncio
 import logging
 import time
 
-import httpx
-
 from registry.core.config import settings
 from registry.schemas.registration_gate_models import (
     RegistrationGateAuthType,
     RegistrationGateRequest,
     RegistrationGateResponse,
     RegistrationGateResult,
+)
+from registry.utils.url_guard import (
+    RequestError,
+    TimeoutException,
+    shared_plain_async_client,
 )
 
 logging.basicConfig(
@@ -136,11 +139,12 @@ async def _acquire_oauth2_token() -> str | None:
         form_data["scope"] = scope
 
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.post(
-                token_url,
-                data=form_data,
-            )
+        client = shared_plain_async_client()
+        response = await client.post(
+            token_url,
+            data=form_data,
+            timeout=timeout,
+        )
 
         if response.status_code != 200:
             # Do not log the response body: a token-endpoint error can echo the
@@ -163,11 +167,11 @@ async def _acquire_oauth2_token() -> str | None:
         logger.info("OAuth2 token acquired successfully for gate authentication")
         return access_token
 
-    except httpx.TimeoutException:
+    except TimeoutException:
         logger.error(f"OAuth2 token acquisition timed out after {timeout}s")
         return None
 
-    except httpx.RequestError as e:
+    except RequestError as e:
         logger.error(f"OAuth2 token acquisition connection error: {e}")
         return None
 
@@ -331,12 +335,13 @@ async def _call_gate_endpoint(
     for attempt in range(1, total_attempts + 1):
         start_time = time.time()
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                response = await client.post(
-                    url,
-                    content=payload_json,
-                    headers=headers,
-                )
+            client = shared_plain_async_client()
+            response = await client.post(
+                url,
+                content=payload_json,
+                headers=headers,
+                timeout=timeout,
+            )
 
             elapsed = time.time() - start_time
             logger.info(
@@ -375,14 +380,14 @@ async def _call_gate_endpoint(
                 f"{response.status_code} on attempt {attempt}/{total_attempts}"
             )
 
-        except httpx.TimeoutException:
+        except TimeoutException:
             elapsed = time.time() - start_time
             last_error = f"Gate endpoint timed out after {elapsed:.2f}s"
             logger.warning(
                 f"Registration gate timeout on attempt {attempt}/{total_attempts}: {last_error}"
             )
 
-        except httpx.RequestError as e:
+        except RequestError as e:
             last_error = f"Connection error: {e}"
             logger.warning(
                 f"Registration gate connection error on attempt "
@@ -478,8 +483,8 @@ async def verify_gate_connectivity() -> None:
         )
 
     try:
-        async with httpx.AsyncClient(timeout=5) as client:
-            response = await client.head(url)
+        client = shared_plain_async_client()
+        response = await client.head(url, timeout=5)
         logger.info(
             f"Registration gate connectivity check: status={response.status_code} (reachable)"
         )

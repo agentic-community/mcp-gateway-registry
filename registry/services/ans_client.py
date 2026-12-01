@@ -8,14 +8,17 @@ from datetime import (
     timedelta,
 )
 
-import httpx
-
 from registry.core.config import settings
 from registry.schemas.ans_models import (
     ANSCertificateInfo,
     ANSEndpointInfo,
     ANSFunctionInfo,
     ANSMetadata,
+)
+from registry.utils.url_guard import (
+    HTTPStatusError,
+    TimeoutException,
+    shared_plain_async_client,
 )
 
 logging.basicConfig(
@@ -215,24 +218,25 @@ async def _resolve_ans_id(
         ans_host = None
 
     try:
-        async with httpx.AsyncClient(timeout=settings.ans_api_timeout_seconds) as client:
-            params: dict[str, str | int] = {"limit": 10}
-            if ans_host:
-                params["agentHost"] = ans_host
+        client = shared_plain_async_client()
+        params: dict[str, str | int] = {"limit": 10}
+        if ans_host:
+            params["agentHost"] = ans_host
 
-            response = await client.get(
-                search_url,
-                headers=headers,
-                params=params,
-            )
-            response.raise_for_status()
-            data = response.json()
+        response = await client.get(
+            search_url,
+            headers=headers,
+            params=params,
+            timeout=settings.ans_api_timeout_seconds,
+        )
+        response.raise_for_status()
+        data = response.json()
 
-            for agent in data.get("agents", []):
-                if agent.get("ansName") == ans_agent_id:
-                    agent_uuid = agent.get("agentId")
-                    logger.info(f"Resolved ANS name '{ans_agent_id}' to UUID '{agent_uuid}'")
-                    return agent_uuid
+        for agent in data.get("agents", []):
+            if agent.get("ansName") == ans_agent_id:
+                agent_uuid = agent.get("agentId")
+                logger.info(f"Resolved ANS name '{ans_agent_id}' to UUID '{agent_uuid}'")
+                return agent_uuid
 
     except Exception as e:
         logger.error(f"Failed to resolve ANS name '{ans_agent_id}': {e}")
@@ -255,8 +259,8 @@ async def verify_ans_agent(
         ANSMetadata if found, None if not found
 
     Raises:
-        httpx.HTTPStatusError: For non-404 HTTP errors after retries
-        httpx.TimeoutException: If ANS API times out after retries
+        HTTPStatusError: For non-404 HTTP errors after retries
+        TimeoutException: If ANS API times out after retries
         RuntimeError: If circuit breaker is open
     """
     if not _check_circuit_breaker():
@@ -276,22 +280,24 @@ async def verify_ans_agent(
     last_exception = None
     for attempt in range(MAX_RETRIES):
         try:
-            async with httpx.AsyncClient(timeout=settings.ans_api_timeout_seconds) as client:
-                response = await client.get(url, headers=headers)
+            client = shared_plain_async_client()
+            response = await client.get(
+                url, headers=headers, timeout=settings.ans_api_timeout_seconds
+            )
 
-                if response.status_code == 404:
-                    logger.info(f"ANS Agent ID not found: {ans_agent_id}")
-                    _record_success()
-                    return None
+            if response.status_code == 404:
+                logger.info(f"ANS Agent ID not found: {ans_agent_id}")
+                _record_success()
+                return None
 
-                response.raise_for_status()
-                ans_data = response.json()
+            response.raise_for_status()
+            ans_data = response.json()
 
             logger.info(f"ANS verification successful for: {ans_agent_id}")
             _record_success()
             return _extract_metadata(ans_agent_id, ans_data)
 
-        except (httpx.TimeoutException, httpx.HTTPStatusError) as e:
+        except (TimeoutException, HTTPStatusError) as e:
             last_exception = e
             if attempt < MAX_RETRIES - 1:
                 delay = RETRY_BASE_DELAY_SECONDS * (2**attempt)

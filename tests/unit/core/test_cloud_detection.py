@@ -220,7 +220,7 @@ class TestImdsProbe:
         with (
             _patch_dmi_empty(),
             patch(
-                "registry.core.telemetry.httpx.Client",
+                "httpx.Client",
                 return_value=mock_client,
             ),
             patch(
@@ -249,7 +249,7 @@ class TestImdsProbe:
         with (
             _patch_dmi_empty(),
             patch(
-                "registry.core.telemetry.httpx.Client",
+                "httpx.Client",
                 return_value=mock_client,
             ),
             patch(
@@ -270,7 +270,7 @@ class TestImdsProbe:
         mock_client.__exit__ = MagicMock(return_value=False)
 
         with patch(
-            "registry.core.telemetry.httpx.Client",
+            "httpx.Client",
             return_value=mock_client,
         ) as mock_client_cls:
             _probe_imds()

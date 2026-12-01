@@ -8,7 +8,6 @@ from typing import (
     Any,
 )
 
-import httpx
 from fastapi import (
     APIRouter,
     Depends,
@@ -31,6 +30,7 @@ from registry.services.ans_service import (
     unlink_ans_from_agent,
     unlink_ans_from_server,
 )
+from registry.utils.url_guard import shared_plain_async_client
 
 logging.basicConfig(
     level=logging.INFO,
@@ -497,16 +497,17 @@ async def get_ans_health(
             "Authorization": f"sso-key {settings.ans_api_key}:{settings.ans_api_secret}",
             "Accept": "application/json",
         }
-        async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.get(
-                f"{settings.ans_api_endpoint}/v1/agents?limit=1",
-                headers=headers,
-            )
-            return {
-                "status": "healthy" if resp.status_code == 200 else "degraded",
-                "api_reachable": resp.status_code == 200,
-                "api_status_code": resp.status_code,
-            }
+        client = shared_plain_async_client()
+        resp = await client.get(
+            f"{settings.ans_api_endpoint}/v1/agents?limit=1",
+            headers=headers,
+            timeout=10,
+        )
+        return {
+            "status": "healthy" if resp.status_code == 200 else "degraded",
+            "api_reachable": resp.status_code == 200,
+            "api_status_code": resp.status_code,
+        }
     except Exception as e:
         return {
             "status": "unhealthy",

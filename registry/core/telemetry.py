@@ -24,10 +24,13 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
-
 from registry.core.config import settings
-from registry.utils.url_guard import instance_metadata_client
+from registry.utils.url_guard import (
+    HTTPClient,
+    TimeoutException,
+    instance_metadata_client,
+    shared_plain_async_client,
+)
 from registry.version import __version__
 
 logger = logging.getLogger(__name__)
@@ -208,7 +211,7 @@ def _should_probe_imds() -> bool:
 
 
 def _probe_aws_imds(
-    client: httpx.Client,
+    client: HTTPClient,
 ) -> bool:
     """AWS IMDSv2 token PUT; True iff the token endpoint responded 200.
 
@@ -224,7 +227,7 @@ def _probe_aws_imds(
 
 
 def _probe_gcp_metadata(
-    client: httpx.Client,
+    client: HTTPClient,
 ) -> bool:
     """GCP metadata server probe; True iff reachable with the required header."""
     resp = client.get(
@@ -235,7 +238,7 @@ def _probe_gcp_metadata(
 
 
 def _probe_azure_imds(
-    client: httpx.Client,
+    client: HTTPClient,
 ) -> bool:
     """Azure IMDS probe; True iff reachable with the required header."""
     resp = client.get(
@@ -959,40 +962,39 @@ async def _send_telemetry(payload: dict) -> None:
 
     for attempt in range(max_retries + 1):
         try:
-            async with httpx.AsyncClient(timeout=TELEMETRY_TIMEOUT_SECONDS) as client:
-                response = await client.post(
-                    settings.telemetry_endpoint,
-                    content=body,
-                    headers={
-                        "Content-Type": "application/json",
-                        "X-Telemetry-Signature": signature,
-                    },
+            client = shared_plain_async_client()
+            response = await client.post(
+                settings.telemetry_endpoint,
+                content=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Telemetry-Signature": signature,
+                },
+                timeout=TELEMETRY_TIMEOUT_SECONDS,
+            )
+
+            if response.status_code in (200, 204):
+                logger.info(f"[telemetry] {payload['event']} event sent successfully")
+
+                # Track success in Datadog
+                from registry.core.metrics import telemetry_sends_total
+
+                telemetry_sends_total.labels(event=payload["event"], status="success").inc()
+
+                return  # Success, exit
+
+            else:
+                logger.warning(
+                    f"[telemetry] Unexpected response {response.status_code} from collector"
                 )
 
-                if response.status_code in (200, 204):
-                    logger.info(f"[telemetry] {payload['event']} event sent successfully")
+                # Track failure in Datadog
+                from registry.core.metrics import telemetry_sends_total
 
-                    # Track success in Datadog
-                    from registry.core.metrics import telemetry_sends_total
+                status_category = f"{response.status_code // 100}xx"
+                telemetry_sends_total.labels(event=payload["event"], status=status_category).inc()
 
-                    telemetry_sends_total.labels(event=payload["event"], status="success").inc()
-
-                    return  # Success, exit
-
-                else:
-                    logger.warning(
-                        f"[telemetry] Unexpected response {response.status_code} from collector"
-                    )
-
-                    # Track failure in Datadog
-                    from registry.core.metrics import telemetry_sends_total
-
-                    status_category = f"{response.status_code // 100}xx"
-                    telemetry_sends_total.labels(
-                        event=payload["event"], status=status_category
-                    ).inc()
-
-        except httpx.TimeoutException:
+        except TimeoutException:
             logger.info(f"[telemetry] Request timed out (attempt {attempt + 1}/{max_retries + 1})")
 
             # Track timeout in Datadog

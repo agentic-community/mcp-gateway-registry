@@ -37,7 +37,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 SETTINGS_PATH = "registry.services.registration_gate_service.settings"
-HTTPX_CLIENT_PATH = "registry.services.registration_gate_service.httpx.AsyncClient"
+HTTPX_CLIENT_PATH = "registry.services.registration_gate_service.shared_plain_async_client"
 ASYNCIO_SLEEP_PATH = "registry.services.registration_gate_service.asyncio.sleep"
 
 
