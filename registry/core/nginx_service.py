@@ -43,6 +43,7 @@ from registry.utils.tool_schema import (
 )
 from registry.utils.tool_schema import stored_input_schema
 from registry.utils.url_guard import (
+    instance_metadata_async_client,
     is_builtin_airegistry_tools_target,
     validate_proxy_pass_url,
     validate_server_path,
@@ -1441,12 +1442,12 @@ class NginxConfigService:
 
         # Priority 2: Try EC2 metadata service for private IP
         try:
-            # trust_env=False is load-bearing, matching registry/core/telemetry.py:
-            # it tells httpx to ignore HTTP_PROXY / HTTPS_PROXY / NO_PROXY so a
-            # 169.254.169.254 probe is never handed to a corporate forward proxy.
-            # Without it, this lookup fails in any egress-restricted deployment
-            # that exports HTTP_PROXY (issue #1832).
-            async with httpx.AsyncClient(trust_env=False) as client:
+            # The instance-metadata client dials direct and never reads
+            # HTTP_PROXY / HTTPS_PROXY / NO_PROXY, so a 169.254.169.254 probe is
+            # never handed to a corporate forward proxy. Without that, this lookup
+            # fails in any egress-restricted deployment that exports HTTP_PROXY
+            # (issue #1832).
+            async with instance_metadata_async_client() as client:
                 # Get session token for IMDSv2
                 token_response = await client.put(
                     "http://169.254.169.254/latest/api/token",
@@ -1480,7 +1481,10 @@ class NginxConfigService:
         )
         if ecs_uri:
             try:
-                async with httpx.AsyncClient() as client:
+                # ECS task metadata is link-local too, so it takes the same direct
+                # client. A URI that is not the ECS metadata address is refused and
+                # detection falls through to the next source.
+                async with instance_metadata_async_client() as client:
                     metadata_response = await client.get(f"{ecs_uri}", timeout=2.0)
                     if metadata_response.status_code == 200:
                         import json

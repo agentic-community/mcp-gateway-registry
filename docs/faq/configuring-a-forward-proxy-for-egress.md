@@ -27,7 +27,7 @@ The feature is off unless you set `EGRESS_FORWARD_PROXY_ENABLED=true`. With it u
 
 Exporting `HTTP_PROXY` or `HTTPS_PROXY` on its own changes nothing either, and does not trip the startup check. The flag is the only switch. That is deliberate: enabling the proxy route relaxes DNS-rebinding protection for public destinations, so it has to be an explicit decision rather than a side effect of a variable being present in the environment.
 
-Two unrelated fixes do apply regardless of the flag, both of them repairs to in-cluster hops that should never have been proxy-aware. The `/_egress_internal/generic-upstream-headers` vend now uses the pooled plain client like its sibling, which means connection reuse and one transparent retry on a keep-alive reset rather than a fresh connection per call. The IMDSv2 gateway-name probe now sets `trust_env=False`, matching the telemetry probe; with no proxy configured that makes no difference, and with one configured it stops a link-local request being handed to the proxy.
+Two unrelated fixes do apply regardless of the flag, both of them repairs to in-cluster hops that should never have been proxy-aware. The `/_egress_internal/generic-upstream-headers` vend now uses the pooled plain client like its sibling, which means connection reuse and one transparent retry on a keep-alive reset rather than a fresh connection per call. The IMDSv2 gateway-name probe and the ECS task-metadata probe now use the direct instance-metadata client, as the telemetry probe does. That client never reads the proxy variables and reaches only the cloud metadata addresses. With no proxy configured that makes no difference, and with one configured it stops a link-local request being handed to the proxy.
 
 ## What you need to set
 

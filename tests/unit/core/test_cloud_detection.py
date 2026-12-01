@@ -46,6 +46,7 @@ from registry.core.telemetry import (
     _resolve_cloud,
     _should_probe_imds,
 )
+from registry.utils import url_guard
 
 _TELEMETRY_LOGGER = "registry.core.telemetry"
 
@@ -261,7 +262,7 @@ class TestImdsProbe:
         assert method == _DETECTION_METHOD_UNKNOWN
 
     def test_imds_trust_env_false(self, _clean_env):
-        """httpx.Client must be built with trust_env=False to bypass proxies."""
+        """The probe client must ignore proxy env vars and reach only metadata hosts."""
         mock_client = MagicMock()
         mock_client.put.side_effect = httpx.ConnectError("no route")
         mock_client.get.side_effect = httpx.ConnectError("no route")
@@ -277,6 +278,7 @@ class TestImdsProbe:
         _, kwargs = mock_client_cls.call_args
         assert kwargs.get("trust_env") is False
         assert kwargs.get("timeout") == _IMDS_PROBE_TIMEOUT_SECONDS
+        assert isinstance(kwargs.get("transport"), url_guard._InstanceMetadataTransport)
 
 
 class TestOptOut:

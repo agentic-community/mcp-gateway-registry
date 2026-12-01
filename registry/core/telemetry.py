@@ -27,6 +27,7 @@ from typing import Any
 import httpx
 
 from registry.core.config import settings
+from registry.utils.url_guard import instance_metadata_client
 from registry.version import __version__
 
 logger = logging.getLogger(__name__)
@@ -252,15 +253,12 @@ def _probe_imds() -> str | None:
     with the exception type only (no response body, no headers), and the
     cascade continues to the next provider.
 
-    trust_env=False is load-bearing here: it tells httpx to ignore HTTP_PROXY /
-    HTTPS_PROXY / NO_PROXY env vars so we never route a 169.254.169.254 probe
-    through a corporate proxy.
+    The instance-metadata client is load-bearing here: it dials direct and
+    ignores HTTP_PROXY / HTTPS_PROXY / NO_PROXY, so we never route a
+    169.254.169.254 probe through a corporate proxy.
     """
     try:
-        client_cm = httpx.Client(
-            timeout=_IMDS_PROBE_TIMEOUT_SECONDS,
-            trust_env=False,
-        )
+        client_cm = instance_metadata_client(timeout=_IMDS_PROBE_TIMEOUT_SECONDS)
     except Exception as e:  # noqa: BLE001
         logger.debug(f"[telemetry] imds client init failed: {type(e).__name__}")
         return None
