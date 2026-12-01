@@ -1728,6 +1728,36 @@ async def test_health_service_try_ping_without_auth_auth_errors(health_service):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_try_ping_without_auth_treats_unknown_session_404_as_reachable(health_service):
+    """A 404 "Session not found" rejects only the random session id: the server is up."""
+    mock_client = AsyncMock(spec=httpx.AsyncClient)
+    mock_response = MagicMock()
+    mock_response.status_code = 404
+    mock_response.text = '{"error":"Session not found"}'
+    mock_client.post.return_value = mock_response
+
+    result = await health_service._try_ping_without_auth(mock_client, "http://localhost:8000/mcp")
+
+    assert result is True
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_try_ping_without_auth_keeps_plain_404_as_failure(health_service):
+    """A 404 for any other reason (wrong path, missing server) is still a failure."""
+    mock_client = AsyncMock(spec=httpx.AsyncClient)
+    mock_response = MagicMock()
+    mock_response.status_code = 404
+    mock_response.text = "<html>404 Not Found</html>"
+    mock_client.post.return_value = mock_response
+
+    result = await health_service._try_ping_without_auth(mock_client, "http://localhost:8000/mcp")
+
+    assert result is False
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_health_service_try_ping_without_auth_server_error(health_service):
     """Test ping without auth when server returns error."""
     mock_client = AsyncMock(spec=httpx.AsyncClient)
