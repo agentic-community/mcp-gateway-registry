@@ -343,7 +343,7 @@ const ConnectedAccountsPage: React.FC = () => {
               </button>
             </div>
             <p className="text-xs text-fg-muted">
-              The token is stored write-only and never shown again. Maximum lifetime is 30 days.
+              The token is stored write-only and never shown again. Its lifetime is capped by the administrator (30 days by default).
             </p>
             {patExpiresAt && (
               <p className="text-xs text-success-600 dark:text-success-400">

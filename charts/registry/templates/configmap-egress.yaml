@@ -47,6 +47,7 @@ data:
   EGRESS_TOKEN_REFRESH_SKEW_SECONDS: {{ .Values.egressAuth.tokenRefreshSkewSeconds | default "300" | quote }}
   EGRESS_REFRESH_WORKER_INTERVAL_SECONDS: {{ .Values.egressAuth.refreshWorkerIntervalSeconds | default "300" | quote }}
   EGRESS_STATE_TTL_SECONDS: {{ .Values.egressAuth.stateTtlSeconds | default "600" | quote }}
+  EGRESS_PAT_MAX_TTL_DAYS: {{ .Values.egressAuth.patMaxTtlDays | default "30" | quote }}
   # Egress httpx client connection pooling (shared by url_guard). Keep the
   # keepalive expiry below the shortest upstream/LB idle timeout.
   EGRESS_HTTP_POOL_MAX_CONNECTIONS: {{ include "registry.valueOrDefault" (list .Values.egressAuth.httpPoolMaxConnections "100") | quote }}

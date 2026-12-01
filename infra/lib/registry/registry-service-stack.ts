@@ -347,6 +347,7 @@ export class RegistryServiceStack extends cdk.Stack {
       EGRESS_OAUTH_CALLBACK_BASE_URL: config.egress.oauthCallbackBaseUrl,
       EGRESS_TOKEN_REFRESH_SKEW_SECONDS: String(config.egress.tokenRefreshSkewSeconds),
       EGRESS_STATE_TTL_SECONDS: String(config.egress.stateTtlSeconds),
+      EGRESS_PAT_MAX_TTL_DAYS: String(config.egress.patMaxTtlDays),
       // Registration-time allowlist of the target audiences an obo_exchange
       // server may declare (registry/core/schemas.py). It decides which
       // audiences the gateway will ever exchange into. It is not the replay
