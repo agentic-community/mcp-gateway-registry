@@ -26,9 +26,12 @@ import ssl
 from functools import lru_cache
 from typing import Any
 
-import httpx
-
-from .url_guard import shared_plain_async_client
+from .url_guard import (
+    AsyncHTTPClient,
+    HTTPStatusError,
+    RequestError,
+    shared_plain_async_client,
+)
 
 # Configure logging with basicConfig
 logging.basicConfig(
@@ -237,7 +240,7 @@ def _pf_headers() -> dict[str, str]:
 
 
 async def _client_exists(
-    client: httpx.AsyncClient,
+    client: AsyncHTTPClient,
     client_id: str,
 ) -> bool:
     """
@@ -267,7 +270,7 @@ async def _client_exists(
 
 
 async def _create_or_update_client(
-    client: httpx.AsyncClient,
+    client: AsyncHTTPClient,
     client_id: str,
     payload: dict[str, Any],
 ) -> None:
@@ -368,7 +371,7 @@ async def create_pingfederate_service_account_client(
         # and must surface unchanged so the caller gets an actionable message
         # rather than an opaque PingFederateAdminError.
         raise
-    except httpx.HTTPStatusError as exc:
+    except HTTPStatusError as exc:
         logger.error(
             "PingFederate admin API HTTP error for client '%s': %s",
             client_id,
@@ -377,7 +380,7 @@ async def create_pingfederate_service_account_client(
         raise PingFederateAdminError(
             f"PingFederate admin API HTTP error ({type(exc).__name__})"
         ) from exc
-    except httpx.RequestError as exc:
+    except RequestError as exc:
         logger.error(
             "PingFederate admin API request error for client '%s': %s",
             client_id,

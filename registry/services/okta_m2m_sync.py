@@ -10,11 +10,13 @@ import logging
 import os
 from datetime import datetime
 
-import httpx
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from registry.schemas.okta_m2m_client import OktaM2MClient
-from registry.utils.url_guard import shared_plain_async_client
+from registry.utils.url_guard import (
+    HTTPError,
+    shared_plain_async_client,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -147,7 +149,7 @@ class OktaM2MSync:
             logger.info(f"Retrieved {len(apps)} applications from Okta")
             return apps
 
-        except (httpx.HTTPError, json.JSONDecodeError) as e:
+        except (HTTPError, json.JSONDecodeError) as e:
             logger.error(f"Failed to fetch Okta applications: {e}")
             raise ValueError(f"Okta API request failed: {e}")
 

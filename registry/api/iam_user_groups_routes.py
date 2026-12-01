@@ -16,7 +16,6 @@ import logging
 import os
 from typing import Annotated
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from registry.api._admin_grant_audit import audit_admin_grant
@@ -40,7 +39,10 @@ from registry.services.user_group_management_service import (
     get_user_group_management_service,
 )
 from registry.utils.pingfederate_manager import _get_pf_admin_pass, _get_pf_verify
-from registry.utils.url_guard import shared_plain_async_client
+from registry.utils.url_guard import (
+    HTTPError,
+    shared_plain_async_client,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -258,7 +260,7 @@ async def _pingfederate_upsert_user(
 
     except HTTPException:
         raise
-    except httpx.HTTPError as e:
+    except HTTPError as e:
         logger.error(
             "PingFederate admin API connection error type=%s",
             type(e).__name__,

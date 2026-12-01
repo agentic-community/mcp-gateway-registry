@@ -11,9 +11,11 @@ from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import quote
 
-import httpx
-
-from .url_guard import shared_plain_async_client
+from .url_guard import (
+    AsyncHTTPClient,
+    HTTPStatusError,
+    shared_plain_async_client,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +74,7 @@ async def _get_keycloak_admin_token() -> str:
         logger.info("Successfully obtained Keycloak admin token")
         return access_token
 
-    except httpx.HTTPStatusError as e:
+    except HTTPStatusError as e:
         logger.error(f"Failed to authenticate with Keycloak: HTTP {e.response.status_code}")
         raise Exception(f"Keycloak authentication failed: HTTP {e.response.status_code}") from e
     except Exception as e:
@@ -163,7 +165,7 @@ async def _collect_group_paths(
 
 
 async def _get_group_name_map(
-    client: httpx.AsyncClient,
+    client: AsyncHTTPClient,
     token: str,
 ) -> dict[str, str]:
     """Map normalized full paths to IDs, refusing ambiguous group names."""
@@ -176,7 +178,7 @@ async def _get_group_name_map(
 
 
 async def _find_client_uuid(
-    client: httpx.AsyncClient,
+    client: AsyncHTTPClient,
     token: str,
     client_id: str,
 ) -> str | None:
@@ -347,7 +349,7 @@ async def get_keycloak_group(group_name: str) -> dict[str, Any]:
         # Group not found
         raise Exception(f"Group '{group_name}' not found in Keycloak")
 
-    except httpx.HTTPStatusError as e:
+    except HTTPStatusError as e:
         logger.error(f"HTTP error getting group: {e.response.status_code}")
         raise Exception(f"Failed to get group from Keycloak: HTTP {e.response.status_code}") from e
     except Exception as e:
@@ -384,7 +386,7 @@ async def list_keycloak_groups() -> list[dict[str, Any]]:
 
         return groups
 
-    except httpx.HTTPStatusError as e:
+    except HTTPStatusError as e:
         logger.error(f"HTTP error listing groups: {e.response.status_code}")
         raise Exception(
             f"Failed to list groups from Keycloak: HTTP {e.response.status_code}"
@@ -487,7 +489,7 @@ def _normalize_group_list(groups: list[str]) -> list[str]:
 
 
 async def _assign_user_to_groups_by_name(
-    client: httpx.AsyncClient,
+    client: AsyncHTTPClient,
     token: str,
     user_id: str,
     groups: list[str],
@@ -518,7 +520,7 @@ async def _assign_user_to_groups_by_name(
 
 
 async def _remove_user_from_groups_by_name(
-    client: httpx.AsyncClient,
+    client: AsyncHTTPClient,
     token: str,
     user_id: str,
     groups: list[str],
@@ -550,7 +552,7 @@ async def _remove_user_from_groups_by_name(
 
 
 async def _get_user_groups(
-    client: httpx.AsyncClient,
+    client: AsyncHTTPClient,
     token: str,
     user_id: str,
 ) -> list[str]:
@@ -570,7 +572,7 @@ async def _get_user_groups(
 
 
 async def _get_user_by_username(
-    client: httpx.AsyncClient,
+    client: AsyncHTTPClient,
     token: str,
     username: str,
 ) -> dict[str, Any] | None:
@@ -591,7 +593,7 @@ async def _get_user_by_username(
 
 
 async def _get_user_by_id(
-    client: httpx.AsyncClient,
+    client: AsyncHTTPClient,
     token: str,
     user_id: str,
 ) -> dict[str, Any]:
@@ -605,7 +607,7 @@ async def _get_user_by_id(
 
 
 async def _ensure_client(
-    client: httpx.AsyncClient,
+    client: AsyncHTTPClient,
     token: str,
     client_id: str,
     description: str | None,
@@ -702,7 +704,7 @@ async def _check_inherited_group_path_mappers(
 
 
 async def _ensure_groups_mapper(
-    client: httpx.AsyncClient,
+    client: AsyncHTTPClient,
     token: str,
     client_uuid: str,
 ) -> None:
@@ -793,7 +795,7 @@ async def _ensure_groups_mapper(
 
 
 async def _get_service_account_user_id(
-    client: httpx.AsyncClient,
+    client: AsyncHTTPClient,
     token: str,
     client_uuid: str,
 ) -> str:
@@ -811,7 +813,7 @@ async def _get_service_account_user_id(
 
 
 async def _get_client_secret_value(
-    client: httpx.AsyncClient,
+    client: AsyncHTTPClient,
     token: str,
     client_uuid: str,
 ) -> str:
@@ -831,7 +833,7 @@ async def _get_client_secret_value(
 
 
 async def _set_initial_password(
-    client: httpx.AsyncClient,
+    client: AsyncHTTPClient,
     token: str,
     user_id: str,
     password: str,

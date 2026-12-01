@@ -11,9 +11,10 @@ import logging
 import os
 from typing import Any
 
-import httpx
-
-from .url_guard import shared_plain_async_client
+from .url_guard import (
+    HTTPResponse,
+    shared_plain_async_client,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -93,7 +94,7 @@ def _get_base_url() -> str:
     return f"https://{domain}/api/v2"
 
 
-def _check_rate_limit(response: httpx.Response) -> None:
+def _check_rate_limit(response: HTTPResponse) -> None:
     """Check for Auth0 rate limiting and raise appropriate error.
 
     Args:

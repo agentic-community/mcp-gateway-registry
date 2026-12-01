@@ -449,3 +449,45 @@ async def test_aclose_closes_sync_plain_clients_and_accessor_rebuilds():
     rebuilt = shared_plain_client()
     assert rebuilt is not client
     assert not rebuilt.is_closed
+
+
+# ---------------------------------------------------------------------------
+# httpx names re-exported for callers, so they need no httpx import.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name,expected",
+    [
+        ("HTTPError", httpx.HTTPError),
+        ("HTTPStatusError", httpx.HTTPStatusError),
+        ("RequestError", httpx.RequestError),
+        ("TimeoutException", httpx.TimeoutException),
+        ("ConnectError", httpx.ConnectError),
+        ("HTTPResponse", httpx.Response),
+    ],
+)
+async def test_reexported_names_are_the_httpx_classes(name, expected):
+    assert getattr(url_guard, name) is expected
+
+
+async def test_reexported_error_catches_what_the_pooled_client_raises():
+    def _handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    client = url_guard._PooledAsyncClient(transport=httpx.MockTransport(_handler))
+    with pytest.raises(url_guard.RequestError):
+        await client.get("https://idp.example/")
+    await client.aclose()
+
+
+@pytest.mark.parametrize(
+    "alias,target",
+    [("AsyncHTTPClient", httpx.AsyncClient), ("HTTPClient", httpx.Client)],
+)
+async def test_client_aliases_are_annotation_only(alias, target):
+    value = getattr(url_guard, alias)
+    assert value.__value__ is target
+    # Not callable, so the alias cannot be used to build a bare, unguarded client.
+    with pytest.raises(TypeError):
+        value()

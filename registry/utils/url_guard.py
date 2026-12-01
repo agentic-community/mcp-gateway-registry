@@ -160,7 +160,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Self, TypeAlias, TypeAliasType
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import certifi
@@ -2678,6 +2678,22 @@ _INSTANCE_METADATA_HOSTS: frozenset[str] = frozenset(
     }
 )
 _INSTANCE_METADATA_TIMEOUT_SECONDS: float = 2.0
+
+# httpx names for callers of the egress factories. A module that makes requests
+# catches these errors and annotates with these types through url_guard, so it
+# needs no httpx import of its own. HTTPResponse is httpx.Response under a name
+# that cannot shadow FastAPI's Response. The client aliases are for annotations
+# only: a TypeAliasType is not callable, so they cannot build a bare client.
+# Declared as TypeAlias so type checkers treat them as types even where httpx
+# resolves to Any (the pre-commit mypy environment does not install httpx).
+HTTPError: TypeAlias = httpx.HTTPError
+HTTPStatusError: TypeAlias = httpx.HTTPStatusError
+RequestError: TypeAlias = httpx.RequestError
+TimeoutException: TypeAlias = httpx.TimeoutException
+ConnectError: TypeAlias = httpx.ConnectError
+HTTPResponse: TypeAlias = httpx.Response
+AsyncHTTPClient = TypeAliasType("AsyncHTTPClient", httpx.AsyncClient)
+HTTPClient = TypeAliasType("HTTPClient", httpx.Client)
 
 # Client attributes that, if a caller set them on a pooled client, would change what
 # EVERY other caller of that client sends. Pass these per request instead.

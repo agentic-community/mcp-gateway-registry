@@ -12,8 +12,6 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import ParseResult, urlparse
 
-import httpx
-
 from registry.auth.openapi_mcp_sync import ADMISSION_HEADER
 from registry.auth.proxied_token import _api_auth_request_enabled
 from registry.auth.resource_binding import INVALID_VERSION_SENTINEL
@@ -43,6 +41,8 @@ from registry.utils.tool_schema import (
 )
 from registry.utils.tool_schema import stored_input_schema
 from registry.utils.url_guard import (
+    ConnectError,
+    TimeoutException,
     instance_metadata_async_client,
     is_builtin_airegistry_tools_target,
     validate_proxy_pass_url,
@@ -1470,7 +1470,7 @@ class NginxConfigService:
                         logger.info(f"Auto-detected EC2 private IP: {private_ip}")
                         return private_ip
 
-        except (httpx.TimeoutException, httpx.ConnectError):
+        except (TimeoutException, ConnectError):
             logger.debug("EC2 metadata service not available - not running on EC2")
         except Exception as e:
             logger.debug(f"EC2 metadata detection failed: {e}")

@@ -14,9 +14,11 @@ import secrets
 import string
 from typing import Any
 
-import httpx
-
-from .url_guard import shared_plain_async_client
+from .url_guard import (
+    AsyncHTTPClient,
+    HTTPStatusError,
+    shared_plain_async_client,
+)
 
 # Configure logging with basicConfig
 logging.basicConfig(
@@ -135,7 +137,7 @@ async def _get_entra_admin_token() -> str:
         logger.info("Successfully obtained Entra ID Graph API admin token")
         return access_token
 
-    except httpx.HTTPStatusError as e:
+    except HTTPStatusError as e:
         logger.error(f"Failed to authenticate with Entra ID: HTTP {e.response.status_code}")
         raise EntraAdminError(
             f"Entra ID authentication failed: HTTP {e.response.status_code}"
@@ -171,7 +173,7 @@ async def _get_default_domain(token: str) -> str:
 
 
 async def _find_group_id_by_name(
-    client: httpx.AsyncClient, token: str, group_name: str, timeout: float
+    client: AsyncHTTPClient, token: str, group_name: str, timeout: float
 ) -> str | None:
     """Find a group's object ID by display name."""
     response = await client.get(
@@ -191,7 +193,7 @@ async def _find_group_id_by_name(
 
 
 async def _find_user_id(
-    client: httpx.AsyncClient, token: str, username_or_email: str, timeout: float
+    client: AsyncHTTPClient, token: str, username_or_email: str, timeout: float
 ) -> str | None:
     """Find a user's object ID by userPrincipalName or email.
 
@@ -239,7 +241,7 @@ async def _find_user_id(
 
 
 async def _get_user_groups(
-    client: httpx.AsyncClient, token: str, user_id: str, timeout: float
+    client: AsyncHTTPClient, token: str, user_id: str, timeout: float
 ) -> list[str]:
     """Fetch group names for a user in Entra ID."""
     try:
@@ -267,7 +269,7 @@ async def _get_user_groups(
 
 
 async def _add_user_to_group_by_name(
-    client: httpx.AsyncClient, token: str, user_id: str, group_name: str, timeout: float
+    client: AsyncHTTPClient, token: str, user_id: str, group_name: str, timeout: float
 ) -> None:
     """Add a user to a group by group display name."""
     group_id = await _find_group_id_by_name(client, token, group_name, timeout=timeout)
@@ -291,7 +293,7 @@ async def _add_user_to_group_by_name(
 
 
 async def _remove_user_from_group_by_name(
-    client: httpx.AsyncClient, token: str, user_id: str, group_name: str, timeout: float
+    client: AsyncHTTPClient, token: str, user_id: str, group_name: str, timeout: float
 ) -> None:
     """Remove a user from a group by group display name."""
     group_id = await _find_group_id_by_name(client, token, group_name, timeout=timeout)
@@ -313,7 +315,7 @@ async def _remove_user_from_group_by_name(
 
 
 async def _add_service_principal_to_group(
-    client: httpx.AsyncClient, token: str, sp_id: str, group_name: str, timeout: float
+    client: AsyncHTTPClient, token: str, sp_id: str, group_name: str, timeout: float
 ) -> None:
     """Add a service principal to a group by group display name.
 
