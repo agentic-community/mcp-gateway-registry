@@ -159,7 +159,8 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Self
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import certifi
@@ -2506,18 +2507,42 @@ def guarded_async_client(
 #     connection, since a reusing request performs no handshake. A request to C can
 #     therefore succeed over B's connection where C's own cert would have failed. Do
 #     NOT enable http2 on these clients (it would coalesce far more aggressively).
-#   * No shared default identity state -- no default auth headers (callers pass the
-#     credential per request). Cookie persistence is disabled via a no-store cookie
-#     jar (see _disable_cookie_persistence / NoStoreCookieJar): a Set-Cookie is never
-#     stored, so it can never be replayed onto a later OR concurrent request sharing
-#     the client. Credentials never ride cookies on these paths, so this is
-#     defense-in-depth.
+#   * No shared request state. A pooled client serves every user in the process, so
+#     anything stored ON the client would be sent on another user's request. The
+#     clients are built as _PooledAsyncClient, which enforces this rather than
+#     relying on each caller to remember it:
+#       - cookies are never stored (NoStoreCookieJar), and the jar cannot be swapped
+#         back to a storing one (_NoStoreCookies), so a Set-Cookie from one response
+#         can never be replayed onto a later OR concurrent request;
+#       - the default headers cannot be edited in place (_FrozenHeaders), so nobody
+#         can add an Authorization header for everyone;
+#       - auth, headers, cookies, params, base_url, event_hooks, timeout and
+#         follow_redirects cannot be reassigned (_POOLED_CLIENT_LOCKED_ATTRIBUTES);
+#       - ``async with`` raises, because leaving the block would close the pool for
+#         every other caller.
+#     Credentials therefore ride per request only (``headers=``/``auth=`` on the
+#     call), and httpx copies the client defaults into a fresh Headers per request.
 # Timeouts are passed PER REQUEST at the call site; the client default is only a
 # fallback. Owned by each app's FastAPI lifespan (``aclose_shared_clients`` on
 # shutdown). ``verify`` is part of the key so a ``verify=False`` client can never be
 # reused where verification is expected.
 _shared_guarded_clients: dict[tuple[str, bool | str], httpx.AsyncClient] = {}
 _shared_plain_client: httpx.AsyncClient | None = None
+
+# Client attributes that, if a caller set them on a pooled client, would change what
+# EVERY other caller of that client sends. Pass these per request instead.
+_POOLED_CLIENT_LOCKED_ATTRIBUTES: frozenset[str] = frozenset(
+    {
+        "auth",
+        "base_url",
+        "cookies",
+        "event_hooks",
+        "follow_redirects",
+        "headers",
+        "params",
+        "timeout",
+    }
+)
 
 
 def _pool_limits() -> httpx.Limits:
@@ -2526,6 +2551,18 @@ def _pool_limits() -> httpx.Limits:
         max_connections=s.egress_http_pool_max_connections,
         max_keepalive_connections=s.egress_http_pool_max_keepalive,
         keepalive_expiry=s.egress_http_pool_keepalive_expiry_seconds,
+    )
+
+
+def _pooled_state_error(
+    what: str,
+) -> AttributeError:
+    """Build the error raised when a caller tries to change a pooled client's state."""
+    return AttributeError(
+        f"refusing to change '{what}' on a pooled egress client: the client is "
+        "shared by every request and user in this process, so the change would "
+        "be sent on their requests too. Pass it per request (for example "
+        "client.get(url, headers=..., auth=...)), or build a dedicated client."
     )
 
 
@@ -2544,10 +2581,103 @@ class NoStoreCookieJar(http.cookiejar.CookieJar):
         return  # never persist
 
 
-def _disable_cookie_persistence(client: httpx.AsyncClient) -> httpx.AsyncClient:
-    """Swap in a no-store cookie jar so the shared client never persists cookies."""
-    client.cookies.jar = NoStoreCookieJar()
-    return client
+class _NoStoreCookies(httpx.Cookies):
+    """A pooled client's cookie store: always empty, and its jar cannot be replaced."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.jar = NoStoreCookieJar()
+        self._jar_locked = True
+
+    def __setattr__(
+        self,
+        name: str,
+        value: object,
+    ) -> None:
+        if name == "jar" and getattr(self, "_jar_locked", False):
+            raise _pooled_state_error("cookies.jar")
+        super().__setattr__(name, value)
+
+
+class _FrozenHeaders(httpx.Headers):
+    """A pooled client's default headers, which refuse in-place edits.
+
+    httpx builds each request's headers as a fresh copy of these
+    (``BaseClient._merge_headers``), so per-request headers still work. Only an
+    edit to the shared defaults is refused, because it would reach every caller.
+    ``copy()`` returns an ordinary, editable ``httpx.Headers``.
+    """
+
+    def __setitem__(
+        self,
+        key: str,
+        value: str,
+    ) -> None:
+        raise _pooled_state_error("headers")
+
+    def __delitem__(
+        self,
+        key: str,
+    ) -> None:
+        raise _pooled_state_error("headers")
+
+    def update(  # type: ignore[override]
+        self,
+        headers: object = None,
+    ) -> None:
+        raise _pooled_state_error("headers")
+
+
+class _PooledClientMixin:
+    """Locks the request state of a process-lifetime pooled client.
+
+    Applied after httpx's own ``__init__`` has set every attribute, so the
+    constructor arguments still work; from then on the attributes in
+    ``_POOLED_CLIENT_LOCKED_ATTRIBUTES`` cannot be reassigned, the default headers
+    and event hooks cannot be edited in place, and cookies are never stored.
+    """
+
+    _pooled_state_locked: bool = False
+    _cookies: httpx.Cookies
+    _headers: httpx.Headers
+    _event_hooks: dict[str, list[Callable[..., object]]]
+
+    def _lock_pooled_state(self) -> None:
+        """Freeze the shared state. Called once, at the end of ``__init__``."""
+        self._cookies = _NoStoreCookies()
+        self._headers = _FrozenHeaders(self._headers)
+        self._event_hooks = MappingProxyType(  # type: ignore[assignment]
+            {name: tuple(hooks) for name, hooks in self._event_hooks.items()}
+        )
+        self._pooled_state_locked = True
+
+    def __setattr__(
+        self,
+        name: str,
+        value: object,
+    ) -> None:
+        if self._pooled_state_locked and name in _POOLED_CLIENT_LOCKED_ATTRIBUTES:
+            raise _pooled_state_error(name)
+        super().__setattr__(name, value)
+
+
+class _PooledAsyncClient(_PooledClientMixin, httpx.AsyncClient):
+    """An ``httpx.AsyncClient`` shared for the process lifetime. See the notes above."""
+
+    def __init__(
+        self,
+        **kwargs: object,
+    ) -> None:
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+        self._lock_pooled_state()
+
+    async def __aenter__(self) -> Self:
+        raise TypeError(
+            "a pooled egress client must not be used as an 'async with' target: "
+            "leaving the block closes the connection pool for every other caller. "
+            "Call its methods directly, for example "
+            "'await shared_plain_async_client().get(url, timeout=...)'."
+        )
 
 
 def shared_guarded_async_client(
@@ -2562,16 +2692,14 @@ def shared_guarded_async_client(
     key = (profile.name, verify)
     client = _shared_guarded_clients.get(key)
     if client is None or client.is_closed:
-        client = _disable_cookie_persistence(
-            httpx.AsyncClient(
-                transport=GuardedAsyncTransport(
-                    guard_profile=profile,
-                    verify=verify,
-                    retries=_get_settings().egress_http_pool_connect_retries,
-                    limits=_pool_limits(),
-                ),
-                timeout=_DEFAULT_TIMEOUT_SECONDS,
-            )
+        client = _PooledAsyncClient(
+            transport=GuardedAsyncTransport(
+                guard_profile=profile,
+                verify=verify,
+                retries=_get_settings().egress_http_pool_connect_retries,
+                limits=_pool_limits(),
+            ),
+            timeout=_DEFAULT_TIMEOUT_SECONDS,
         )
         _shared_guarded_clients[key] = client
     return client
@@ -2596,14 +2724,12 @@ def shared_plain_async_client() -> httpx.AsyncClient:
     direct and needs no ``NO_PROXY`` entry, and nor do the registry vends."""
     global _shared_plain_client
     if _shared_plain_client is None or _shared_plain_client.is_closed:
-        _shared_plain_client = _disable_cookie_persistence(
-            httpx.AsyncClient(
-                transport=PlainProxyRoutedAsyncTransport(
-                    retries=_get_settings().egress_http_pool_connect_retries,
-                    limits=_pool_limits(),
-                ),
-                timeout=_DEFAULT_TIMEOUT_SECONDS,
-            )
+        _shared_plain_client = _PooledAsyncClient(
+            transport=PlainProxyRoutedAsyncTransport(
+                retries=_get_settings().egress_http_pool_connect_retries,
+                limits=_pool_limits(),
+            ),
+            timeout=_DEFAULT_TIMEOUT_SECONDS,
         )
     return _shared_plain_client
 

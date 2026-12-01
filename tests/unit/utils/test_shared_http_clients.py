@@ -131,6 +131,123 @@ async def test_rebuilds_after_close():
     assert not b.is_closed
 
 
+# ---------------------------------------------------------------------------
+# Pooled clients carry no shared request state.
+# ---------------------------------------------------------------------------
+
+
+def _pooled_clients() -> list[httpx.AsyncClient]:
+    return [
+        shared_plain_async_client(),
+        shared_guarded_async_client(profile=PROXY_PROFILE),
+    ]
+
+
+@pytest.mark.parametrize(
+    "attribute,value",
+    [
+        ("headers", {"Authorization": "Bearer leaked"}),
+        ("auth", ("user", "password")),
+        ("cookies", {"sid": "leaked"}),
+        ("params", {"api_key": "leaked"}),
+        ("base_url", "https://other.example"),
+        ("event_hooks", {"request": [], "response": []}),
+        ("timeout", 99.0),
+        ("follow_redirects", True),
+    ],
+)
+async def test_pooled_client_refuses_shared_attribute_reassignment(attribute, value):
+    for client in _pooled_clients():
+        with pytest.raises(AttributeError, match="pooled egress client"):
+            setattr(client, attribute, value)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        pytest.param(lambda h: h.__setitem__("Authorization", "Bearer leaked"), id="setitem"),
+        pytest.param(lambda h: h.update({"Authorization": "Bearer leaked"}), id="update"),
+        pytest.param(lambda h: h.setdefault("X-Api-Key", "leaked"), id="setdefault"),
+        pytest.param(lambda h: h.__delitem__("accept"), id="delitem"),
+        pytest.param(lambda h: h.pop("accept"), id="pop"),
+    ],
+)
+async def test_pooled_client_default_headers_refuse_in_place_edits(mutate):
+    for client in _pooled_clients():
+        with pytest.raises(AttributeError, match="pooled egress client"):
+            mutate(client.headers)
+        assert "authorization" not in client.headers
+
+
+async def test_pooled_client_cookie_jar_cannot_be_swapped_for_a_storing_one():
+    import http.cookiejar
+
+    for client in _pooled_clients():
+        with pytest.raises(AttributeError, match="pooled egress client"):
+            client.cookies.jar = http.cookiejar.CookieJar()
+        assert isinstance(client.cookies.jar, url_guard.NoStoreCookieJar)
+
+
+async def test_pooled_client_event_hooks_cannot_be_appended():
+    for client in _pooled_clients():
+        with pytest.raises(AttributeError):
+            client.event_hooks["request"].append(lambda request: None)
+
+
+async def test_pooled_client_refuses_async_with():
+    # Leaving an ``async with`` block would close the pool for every other caller.
+    client = shared_plain_async_client()
+    with pytest.raises(TypeError, match="async with"):
+        async with client:
+            pass
+    assert not client.is_closed
+
+
+async def test_pooled_client_headers_copy_is_editable():
+    copied = shared_plain_async_client().headers.copy()
+    copied["X-Request-Id"] = "abc"
+    assert copied["X-Request-Id"] == "abc"
+
+
+async def test_per_request_credentials_do_not_persist_on_a_pooled_client():
+    seen: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, headers={"set-cookie": "sid=from-upstream; Path=/"})
+
+    client = url_guard._PooledAsyncClient(transport=httpx.MockTransport(_handler))
+    await client.get("https://idp.example/a", headers={"Authorization": "Bearer user-a"})
+    await client.get("https://idp.example/b")
+    await client.aclose()
+
+    first, second = seen
+    assert first.headers["authorization"] == "Bearer user-a"
+    assert "authorization" not in second.headers
+    assert "cookie" not in second.headers
+
+
+async def test_pooled_client_construction_arguments_still_apply():
+    calls: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200)
+
+    async def _hook(request: httpx.Request) -> None:
+        calls.append(str(request.url))
+
+    client = url_guard._PooledAsyncClient(
+        transport=httpx.MockTransport(_handler),
+        headers={"X-Component": "registry"},
+        event_hooks={"request": [_hook]},
+    )
+    response = await client.get("https://idp.example/a")
+    await client.aclose()
+
+    assert response.request.headers["x-component"] == "registry"
+    assert calls == ["https://idp.example/a"]
+
+
 async def test_aclose_closes_all_and_accessor_rebuilds():
     guarded = shared_guarded_async_client(profile=PROXY_PROFILE)
     plain = shared_plain_async_client()

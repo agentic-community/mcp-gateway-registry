@@ -1306,6 +1306,18 @@ the drift between copies is the hole.
   delegates all URL/IP/DNS classification to `url_guard`; actual ARD fetches use
   `guarded_client`. Do not add independent DNS/IP classifiers or ad-hoc
   `_is_safe_url` variants.)
+- **Pooled egress clients carry no request state →
+  `shared_guarded_async_client()` / `shared_plain_async_client()` in
+  `registry/utils/url_guard.py`.** One pooled client serves every request and
+  user in the process, so a header, `auth`, cookie, event hook or base URL
+  stored on it would be sent on another user's request. The pooled class
+  (`_PooledAsyncClient`) refuses those assignments, refuses in-place edits to
+  its default headers, never stores a cookie and cannot have its cookie jar
+  replaced, and raises on `async with`, because leaving the block would close
+  the pool for every other caller. Pass credentials and the timeout per
+  request (`client.get(url, headers=..., auth=..., timeout=...)`). A caller
+  that needs its own defaults builds a dedicated client; it never changes a
+  pooled one.
 - **Credential/header builders → self-guard on the exact destination.** Validate
   with the entity-bound profile before reading/decrypting any configured header;
   on missing or rejected destinations return protocol/session headers only.
