@@ -9,11 +9,13 @@ Covers:
     file exclusion.
 """
 
+import json
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from registry.exceptions import SkillUrlValidationError
 from registry.schemas.skill_models import SkillResourceManifest
 from registry.services.skill_service import (
     _classify_resource,
@@ -243,15 +245,16 @@ class TestDiscoverSkillResources:
             response = MagicMock()
             response.status_code = 200
             response.json = MagicMock()
-            # Empty dict so the GitLab pagination loop never starts: a bare
-            # MagicMock would make .get("x-next-page", "") return a truthy
-            # sentinel, and because json() returns one shared list the loop's
-            # payload.extend(payload) would double the list every iteration and
-            # OOM the worker.
+
+            async def chunks():
+                yield json.dumps(response.json()).encode()
+
+            response.aiter_bytes = chunks
             response.headers = {}
 
             client_instance = MagicMock()
-            client_instance.get = AsyncMock(return_value=response)
+            client_instance.stream.return_value.__aenter__ = AsyncMock(return_value=response)
+            client_instance.stream.return_value.__aexit__ = AsyncMock(return_value=False)
             client_instance.__aenter__ = AsyncMock(return_value=client_instance)
             client_instance.__aexit__ = AsyncMock(return_value=False)
             client_cls.return_value = client_instance
@@ -358,33 +361,26 @@ class TestDiscoverSkillResources:
         )
         assert result is None
 
-    async def test_truncated_response_logs_warning(
+    async def test_truncated_response_is_rejected(
         self,
         mock_github_auth,
         mock_async_client,
-        caplog,
     ):
         mock_async_client.json.return_value = _trees_payload(
             [{"type": "blob", "path": "x/r.py", "size": 1}],
             truncated=True,
         )
-        with caplog.at_level(logging.WARNING):
-            manifest = await _discover_skill_resources(
-                "https://github.com/foo/bar/blob/main/x/SKILL.md",
-            )
-        assert manifest is not None
-        assert any("truncated" in m for m in caplog.messages)
+        with pytest.raises(SkillUrlValidationError):
+            await _discover_skill_resources("https://github.com/foo/bar/blob/main/x/SKILL.md")
 
-    async def test_http_error_returns_none(
+    async def test_http_error_rejects_inventory(
         self,
         mock_github_auth,
         mock_async_client,
     ):
         mock_async_client.status_code = 502
-        result = await _discover_skill_resources(
-            "https://github.com/foo/bar/blob/main/x/SKILL.md",
-        )
-        assert result is None
+        with pytest.raises(SkillUrlValidationError):
+            await _discover_skill_resources("https://github.com/foo/bar/blob/main/x/SKILL.md")
 
     async def test_top_level_array_response_still_works(
         self,
@@ -403,40 +399,15 @@ class TestDiscoverSkillResources:
         assert manifest is not None
         assert {r.path for r in manifest.scripts} == {"r.py"}
 
-    async def test_gitlab_pagination_is_bounded_by_page_cap(
-        self,
-        mock_github_auth,
-    ):
-        # A GitLab server that always echoes x-next-page must not loop forever:
-        # discovery stops after MAX_GITLAB_TREE_PAGES fetches.
-        from registry.services.skill_service import MAX_GITLAB_TREE_PAGES
-
-        response = MagicMock()
-        response.status_code = 200
-        # Fresh list per call: real httpx parses a new list each response, so
-        # the loop's payload.extend(page_payload) appends distinct objects. A
-        # shared return_value list would make payload.extend(payload) double the
-        # list every iteration (exponential blow-up) and OOM before the cap.
-        response.json = MagicMock(
-            side_effect=lambda: [{"type": "blob", "path": "x/r.py", "size": 100}]
-        )
-        response.headers = {"x-next-page": "9"}  # never empty -> would loop forever without the cap
-
-        client_instance = MagicMock()
-        client_instance.get = AsyncMock(return_value=response)
-        client_instance.__aenter__ = AsyncMock(return_value=client_instance)
-        client_instance.__aexit__ = AsyncMock(return_value=False)
-
-        with patch(
-            "registry.services.skill_service.guarded_async_client",
-            return_value=client_instance,
-        ):
+    async def test_gitlab_pagination_cycle_is_rejected(self, mock_github_auth, mock_async_client):
+        mock_async_client.json.return_value = [
+            {"type": "blob", "path": "skills/demo/r.py", "size": 1}
+        ]
+        mock_async_client.headers = {"x-next-page": "9"}
+        with pytest.raises(SkillUrlValidationError):
             await _discover_skill_resources(
-                "https://gitlab.example.com/g/r/-/raw/main/skills/demo/SKILL.md",
+                "https://gitlab.example.com/g/r/-/raw/main/skills/demo/SKILL.md"
             )
-
-        # 1 initial fetch + MAX_GITLAB_TREE_PAGES paginated fetches, no more.
-        assert client_instance.get.await_count == MAX_GITLAB_TREE_PAGES + 1
 
     async def test_github_auth_headers_merged_into_request(
         self,
