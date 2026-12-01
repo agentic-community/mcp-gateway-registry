@@ -2051,6 +2051,10 @@ module "ecs_service_registry" {
           name  = "EGRESS_STATE_TTL_SECONDS"
           value = tostring(var.egress_state_ttl_seconds)
         },
+        {
+          name  = "EGRESS_PAT_MAX_TTL_DAYS"
+          value = tostring(var.egress_pat_max_ttl_days)
+        },
         # Egress httpx client connection pooling (shared by url_guard). Keep the
         # keepalive expiry below the shortest upstream/LB idle timeout.
         {

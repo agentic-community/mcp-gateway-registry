@@ -459,6 +459,7 @@ CONFIG_GROUPS: dict[str, dict[str, Any]] = {
             ("egress_token_refresh_skew_seconds", "Token Refresh Skew (s)", False),
             ("egress_refresh_worker_interval_seconds", "Refresh Worker Interval (s)", False),
             ("egress_state_ttl_seconds", "OAuth State TTL (s)", False),
+            ("egress_pat_max_ttl_days", "PAT Max Lifetime (days)", False),
             ("egress_registry_internal_url", "Registry Internal Vend URL", False),
             ("egress_obo_allowed_audiences", "OBO Allowed Audiences", False),
             ("egress_obo_cache_enabled", "OBO Cache Enabled", False),

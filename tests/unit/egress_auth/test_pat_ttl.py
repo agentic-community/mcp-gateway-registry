@@ -119,3 +119,11 @@ class TestConfigurablePatMaxTtl:
 
         with pytest.raises(ValidationError):
             Settings(egress_pat_max_ttl_days=366)
+
+    def test_setting_rejects_non_positive_days(self):
+        from pydantic import ValidationError
+
+        from registry.core.config import Settings
+
+        with pytest.raises(ValidationError):
+            Settings(egress_pat_max_ttl_days=0)

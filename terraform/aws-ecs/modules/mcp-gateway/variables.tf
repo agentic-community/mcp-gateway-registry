@@ -2138,6 +2138,17 @@ variable "egress_state_ttl_seconds" {
   default     = 600
 }
 
+variable "egress_pat_max_ttl_days" {
+  description = "Longest lifetime, in days (1-365), a user may choose when storing a personal access token (pat egress mode)."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.egress_pat_max_ttl_days >= 1 && var.egress_pat_max_ttl_days <= 365 && floor(var.egress_pat_max_ttl_days) == var.egress_pat_max_ttl_days
+    error_message = "egress_pat_max_ttl_days must be an integer between 1 and 365."
+  }
+}
+
 variable "egress_http_pool_max_connections" {
   description = "Max total connections per egress httpx client pool (shared by url_guard)."
   type        = number
