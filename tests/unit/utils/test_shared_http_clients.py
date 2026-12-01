@@ -464,6 +464,7 @@ async def test_aclose_closes_sync_plain_clients_and_accessor_rebuilds():
         ("RequestError", httpx.RequestError),
         ("TimeoutException", httpx.TimeoutException),
         ("ConnectError", httpx.ConnectError),
+        ("TransportError", httpx.TransportError),
         ("HTTPResponse", httpx.Response),
     ],
 )

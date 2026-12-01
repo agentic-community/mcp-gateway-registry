@@ -13,7 +13,11 @@ from datetime import UTC, datetime, timedelta
 from threading import Lock
 from urllib.parse import urlparse
 
-import httpx
+from registry.utils.url_guard import (
+    HTTPStatusError,
+    RequestError,
+    shared_plain_client,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +105,9 @@ class EmbeddingsTokenProvider:
         self._access_token: str | None = None
         self._token_expiry: datetime | None = None
         self._lock = Lock()
-        self._http_client = httpx.Client(timeout=timeout_seconds)
+        # Requests go through the process-wide plain pooled client, so this
+        # object owns no connection pool of its own.
+        self._timeout_seconds = timeout_seconds
         logger.info(
             "EmbeddingsTokenProvider initialized (endpoint=%s, client_id=%s)",
             token_endpoint,
@@ -126,7 +132,9 @@ class EmbeddingsTokenProvider:
             "Content-Type": "application/x-www-form-urlencoded",
             "Accept": "application/json",
         }
-        response = self._http_client.post(self._token_endpoint, data=data, headers=headers)
+        response = shared_plain_client().post(
+            self._token_endpoint, data=data, headers=headers, timeout=self._timeout_seconds
+        )
         response.raise_for_status()
         token_data = response.json()
         access_token = token_data.get("access_token")
@@ -154,13 +162,13 @@ class EmbeddingsTokenProvider:
                 token = self._refresh_token()
                 embeddings_idp_token_refresh_total.labels(result="success").inc()
                 return token
-            except httpx.HTTPStatusError as exc:
+            except HTTPStatusError as exc:
                 embeddings_idp_token_refresh_total.labels(result="failure").inc()
                 raise RuntimeError(
                     f"IdP token request failed with status {exc.response.status_code}. "
                     "Check EMBEDDINGS_IDP_CLIENT_ID / _CLIENT_SECRET / _SCOPE."
                 ) from exc
-            except httpx.RequestError as exc:
+            except RequestError as exc:
                 embeddings_idp_token_refresh_total.labels(result="failure").inc()
                 raise RuntimeError(f"Network error contacting IdP token endpoint: {exc}") from exc
             except (ValueError, KeyError) as exc:
@@ -171,14 +179,8 @@ class EmbeddingsTokenProvider:
                 raise RuntimeError(f"Malformed IdP token response: {exc}") from exc
 
     def close(self) -> None:
-        """Close the underlying HTTP client."""
-        self._http_client.close()
+        """Kept for callers that release the provider.
 
-    def __del__(self) -> None:
-        """Best-effort close of the HTTP client (mirrors FederationAuthManager)."""
-        client = getattr(self, "_http_client", None)
-        if client is not None:
-            try:
-                client.close()
-            except Exception:  # nosec B110 - best-effort cleanup in __del__; never raise during GC/shutdown
-                pass
+        Requests go through the process-wide pooled client, which the app
+        lifespan closes, so this object holds nothing to close.
+        """

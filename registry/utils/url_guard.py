@@ -2691,6 +2691,7 @@ HTTPStatusError: TypeAlias = httpx.HTTPStatusError
 RequestError: TypeAlias = httpx.RequestError
 TimeoutException: TypeAlias = httpx.TimeoutException
 ConnectError: TypeAlias = httpx.ConnectError
+TransportError: TypeAlias = httpx.TransportError
 HTTPResponse: TypeAlias = httpx.Response
 AsyncHTTPClient = TypeAliasType("AsyncHTTPClient", httpx.AsyncClient)
 HTTPClient = TypeAliasType("HTTPClient", httpx.Client)

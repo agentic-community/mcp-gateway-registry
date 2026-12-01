@@ -1331,9 +1331,9 @@ the drift between copies is the hole.
   construct a bare `httpx.Client`/`httpx.AsyncClient` or call `requests` for
   these targets. Catch errors and annotate with the names `url_guard`
   re-exports (`HTTPError`, `HTTPStatusError`, `RequestError`,
-  `TimeoutException`, `ConnectError`, `HTTPResponse`, and the annotation-only
-  `AsyncHTTPClient`/`HTTPClient`), so the calling module needs no httpx import
-  of its own.
+  `TimeoutException`, `ConnectError`, `TransportError`, `HTTPResponse`, and
+  the annotation-only `AsyncHTTPClient`/`HTTPClient`), so the calling module
+  needs no httpx import of its own.
 - **Cloud instance and task metadata → `instance_metadata_client()` /
   `instance_metadata_async_client()` in `registry/utils/url_guard.py`.** They
   dial direct and never read the proxy environment, because the metadata

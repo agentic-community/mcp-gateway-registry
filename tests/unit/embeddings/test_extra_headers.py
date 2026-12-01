@@ -67,13 +67,13 @@ def _sent_headers(
 class TestEnvelopePath:
     """Headers on the default OpenAI-envelope path."""
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_sends_extra_headers(self, mock_post):
         mock_post.return_value = _envelope_response()
         _client(TENANT_HEADERS).encode(["hi"])
         assert _sent_headers(mock_post)["X-Tenant-Id"] == "research"
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_keeps_managed_headers(self, mock_post):
         mock_post.return_value = _envelope_response()
         _client(TENANT_HEADERS).encode(["hi"])
@@ -82,13 +82,13 @@ class TestEnvelopePath:
         assert headers["Accept"] == "application/json"
         assert headers["Authorization"] == "Bearer dynamic-token"
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_unset_sends_only_managed_headers(self, mock_post):
         mock_post.return_value = _envelope_response()
         _client(None).encode(["hi"])
         assert set(_sent_headers(mock_post)) == {"Content-Type", "Accept", "Authorization"}
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_managed_headers_win_in_any_casing(self, mock_post):
         # Bypasses Settings validation on purpose: proves the backstop.
         mock_post.return_value = _envelope_response()
@@ -98,7 +98,7 @@ class TestEnvelopePath:
         assert names.count("authorization") == 1
         assert _sent_headers(mock_post)["Authorization"] == "Bearer dynamic-token"
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_constructor_copies_the_map(self, mock_post):
         mock_post.return_value = _envelope_response()
         caller_map = {"X-Tenant-Id": "research"}
@@ -115,7 +115,7 @@ class TestEnvelopePath:
 class TestRawArrayPath:
     """Headers on the raw_array path, which shares the same request code."""
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_sends_extra_headers(self, mock_post):
         mock_post.return_value = _raw_array_response()
         _client(TENANT_HEADERS, response_format="raw_array").encode(["hi"])
@@ -126,7 +126,7 @@ class TestRawArrayPath:
 class TestAzurePath:
     """Headers on Azure OpenAI requests, beside the api-key credential."""
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_sends_extra_headers_with_api_key(self, mock_post):
         mock_post.return_value = _envelope_response()
         client = RemoteEmbeddingsClient(
@@ -178,7 +178,7 @@ class TestFactory:
 class TestLogHygiene:
     """Header values never reach logs; INFO carries only the count."""
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_header_values_never_logged(self, mock_post, caplog):
         mock_post.return_value = _envelope_response()
         caplog.set_level(logging.DEBUG)

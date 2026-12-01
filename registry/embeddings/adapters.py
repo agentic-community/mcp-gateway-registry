@@ -14,9 +14,12 @@ import time
 from functools import lru_cache
 from typing import Any
 
-import httpx
-
 from ..constants import REGISTRY_MANAGED_EMBEDDINGS_HEADERS
+from ..utils.url_guard import (
+    HTTPResponse,
+    TransportError,
+    shared_plain_client,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -124,11 +127,23 @@ def _backoff_seconds(
 
 
 def _status_error(
-    response: httpx.Response,
+    response: HTTPResponse,
 ) -> RuntimeError:
     """Build the error for a non-retryable or final HTTP status, with a short body excerpt."""
     excerpt = response.text[:ERROR_BODY_EXCERPT_CHARS]
     return RuntimeError(f"Embeddings endpoint returned HTTP {response.status_code}: {excerpt}")
+
+
+def _post(
+    url: str,
+    **kwargs: Any,
+) -> HTTPResponse:
+    """POST through the process-wide plain pooled client.
+
+    The embeddings endpoint is deployment config (a hosted provider, or an
+    in-cluster model server), so it takes the plain client.
+    """
+    return shared_plain_client().post(url, **kwargs)
 
 
 def _post_with_retries(
@@ -150,8 +165,8 @@ def _post_with_retries(
     attempt = 0
     while True:
         try:
-            response = httpx.post(url, json=body, headers=headers, timeout=timeout_seconds)
-        except httpx.TransportError as e:
+            response = _post(url, json=body, headers=headers, timeout=timeout_seconds)
+        except TransportError as e:
             if attempt >= max_retries:
                 raise RuntimeError(
                     f"Embeddings request failed after {attempt + 1} attempt(s): {e}"

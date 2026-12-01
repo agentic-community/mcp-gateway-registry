@@ -95,7 +95,7 @@ class TestModelSelection:
 class TestCredentials:
     """Token provider beats static key beats the provider's environment variable."""
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_token_provider_wins(self, mock_post):
         mock_post.return_value = _envelope([[0.1]])
         provider = MagicMock(return_value="fresh-token")
@@ -107,7 +107,7 @@ class TestCredentials:
         assert mock_post.call_args.kwargs["headers"]["Authorization"] == "Bearer fresh-token"
         assert provider.call_count == 2
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_static_key_used_without_provider(self, mock_post):
         mock_post.return_value = _envelope([[0.1]])
         RemoteEmbeddingsClient(model_name="openai/m", api_key="static", api_base=API_BASE).encode(
@@ -115,14 +115,14 @@ class TestCredentials:
         )
         assert mock_post.call_args.kwargs["headers"]["Authorization"] == "Bearer static"
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_openai_api_key_env_fallback(self, mock_post, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env")
         mock_post.return_value = _envelope([[0.1]])
         RemoteEmbeddingsClient(model_name="openai/m", api_base=API_BASE).encode(["a"])
         assert mock_post.call_args.kwargs["headers"]["Authorization"] == "Bearer sk-from-env"
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_no_credential_sends_no_auth_header(self, mock_post):
         mock_post.return_value = _envelope([[0.1]])
         RemoteEmbeddingsClient(model_name="openai/m", api_base=API_BASE).encode(["a"])
@@ -140,7 +140,7 @@ class TestCredentials:
 class TestOpenAIBase:
     """API base resolution for OpenAI-compatible endpoints."""
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_openai_base_url_env_fallback(self, mock_post, monkeypatch):
         monkeypatch.setenv("OPENAI_BASE_URL", "https://proxy.example.com/v1")
         mock_post.return_value = _envelope([[0.1]])
@@ -162,7 +162,7 @@ class TestAzure:
         with pytest.raises(RuntimeError, match="EMBEDDINGS_API_BASE"):
             client.encode(["a"])
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_env_fallbacks(self, mock_post, monkeypatch):
         monkeypatch.setenv("AZURE_API_BASE", "https://res.openai.azure.com")
         monkeypatch.setenv("AZURE_API_KEY", "az-env")
@@ -174,7 +174,7 @@ class TestAzure:
         )
         assert mock_post.call_args.kwargs["headers"]["api-key"] == "az-env"
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_default_api_version(self, mock_post):
         mock_post.return_value = _envelope([[0.1]])
         RemoteEmbeddingsClient(
@@ -216,7 +216,7 @@ class TestBedrockDispatch:
 class TestEncodeAndDimension:
     """encode returns a float32 array, wraps errors, and validates the dimension once."""
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_returns_float32_array(self, mock_post):
         mock_post.return_value = _envelope([[0.1, 0.2], [0.3, 0.4]])
         result = RemoteEmbeddingsClient(model_name="openai/m", api_base=API_BASE).encode(["a", "b"])
@@ -224,7 +224,7 @@ class TestEncodeAndDimension:
         assert result.dtype == np.float32
         assert result.shape == (2, 2)
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_errors_are_wrapped(self, mock_post):
         request = httpx.Request("POST", API_BASE)
         mock_post.return_value = httpx.Response(
@@ -236,7 +236,7 @@ class TestEncodeAndDimension:
         ):
             client.encode(["a"])
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_dimension_mismatch_warns(self, mock_post, caplog):
         mock_post.return_value = _envelope([[0.1, 0.2, 0.3]])
         client = RemoteEmbeddingsClient(
@@ -251,7 +251,7 @@ class TestEncodeAndDimension:
         client = RemoteEmbeddingsClient(model_name="openai/m", embedding_dimension=1536)
         assert client.get_embedding_dimension() == 1536
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_dimension_probe_when_unknown(self, mock_post):
         mock_post.return_value = _envelope([[0.1, 0.2, 0.3, 0.4]])
         client = RemoteEmbeddingsClient(model_name="openai/m", api_base=API_BASE)
