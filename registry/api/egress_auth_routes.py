@@ -1919,8 +1919,9 @@ async def set_egress_pat(
 
     The PAT is write-only: it is stored, never returned. ``sub`` comes from the
     verified ingress identity; only an admin may override it via ``body.sub``.
-    A mandatory, bounded lifetime (``ttl_value`` + ``ttl_unit``, capped at 30
-    days) is enforced here and re-checked at vend.
+    A mandatory, bounded lifetime (``ttl_value`` + ``ttl_unit``, capped at
+    ``EGRESS_PAT_MAX_TTL_DAYS``, 30 days by default) is enforced here and
+    re-checked at vend.
     """
     _feature_enabled_or_404()
     if not body.secret:

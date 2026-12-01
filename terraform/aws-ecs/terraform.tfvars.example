@@ -1597,6 +1597,7 @@ aws_registry_federation_enabled = true
 # egress_oauth_callback_base_url     = "https://mcpgateway.example.com"
 # egress_token_refresh_skew_seconds  = 300
 # egress_state_ttl_seconds           = 600
+# egress_pat_max_ttl_days            = 30
 # Egress httpx client connection pooling. Forwarded to all three egress consumers:
 # registry + auth-server (via url_guard) and the mcpgw MCP server.
 # Keep the keepalive expiry below the shortest upstream/LB idle timeout.

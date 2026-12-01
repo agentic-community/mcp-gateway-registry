@@ -492,6 +492,7 @@ module "mcp_gateway" {
   egress_oauth_callback_base_url            = var.egress_oauth_callback_base_url
   egress_token_refresh_skew_seconds         = var.egress_token_refresh_skew_seconds
   egress_state_ttl_seconds                  = var.egress_state_ttl_seconds
+  egress_pat_max_ttl_days                   = var.egress_pat_max_ttl_days
   egress_http_pool_max_connections          = var.egress_http_pool_max_connections
   egress_http_pool_max_keepalive            = var.egress_http_pool_max_keepalive
   egress_http_pool_keepalive_expiry_seconds = var.egress_http_pool_keepalive_expiry_seconds
