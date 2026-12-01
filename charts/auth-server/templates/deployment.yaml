@@ -8,6 +8,10 @@
 {{- $imgRepository := required "image.repository must be set" .Values.image.repository }}
 {{- $imgTag := default .Values.global.image.tag .Values.image.tag }}
 {{- $imgPullPolicy := default .Values.global.image.pullPolicy .Values.image.pullPolicy }}
+{{- $openbaoKubernetesAuth := and .Values.egressAuth.enabled
+      (eq (.Values.egressAuth.oboCacheEnabled | toString) "true")
+      (eq (.Values.egressAuth.secretStoreBackend | default "openbao") "openbao")
+      (eq ((.Values.egressAuth.openbao | default dict).authMethod | default "token") "kubernetes") }}
 {{- /* Fail-fast validation of user-supplied extraEnv and proxy egress policy. */ -}}
 {{- include "auth-server.validateExtraEnv" . -}}
 {{- include "auth-server.validateGenericProxyEgress" . -}}
@@ -96,6 +100,7 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "auth-server.serviceAccountName" . }}
+      automountServiceAccountToken: {{ or (eq .Values.serviceAccount.automountServiceAccountToken true) $openbaoKubernetesAuth }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -105,6 +110,8 @@ spec:
         runAsUser: 1000
         runAsGroup: 1000
         fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: {{ .Values.app.name }}
           image: "{{ $imgRegistry }}/{{ $imgRepository }}:{{ $imgTag }}"

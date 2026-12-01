@@ -1,0 +1,100 @@
+suite: dependency workload security
+release:
+  name: test
+  namespace: default
+tests:
+  - it: runs the MongoDB operator without root, privilege escalation, or Linux capabilities
+    template: charts/mongodb-kubernetes/templates/operator.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.runAsNonRoot
+          value: true
+      - equal:
+          path: spec.template.spec.securityContext.seccompProfile.type
+          value: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[?(@.name=="mongodb-kubernetes-operator")].securityContext.allowPrivilegeEscalation
+          value: false
+      - equal:
+          path: spec.template.spec.containers[?(@.name=="mongodb-kubernetes-operator")].securityContext.capabilities.drop
+          value: [ALL]
+
+  - it: runs both OpenBao containers without root, privilege escalation, or Linux capabilities
+    template: charts/openbao/templates/server-statefulset.yaml
+    set:
+      openbao.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.runAsNonRoot
+          value: true
+      - equal:
+          path: spec.template.spec.securityContext.seccompProfile.type
+          value: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[?(@.name=="openbao")].securityContext.allowPrivilegeEscalation
+          value: false
+      - equal:
+          path: spec.template.spec.containers[?(@.name=="openbao")].securityContext.capabilities.drop
+          value: [ALL]
+      - equal:
+          path: spec.template.spec.containers[?(@.name=="unseal")].securityContext.allowPrivilegeEscalation
+          value: false
+      - equal:
+          path: spec.template.spec.containers[?(@.name=="unseal")].securityContext.capabilities.drop
+          value: [ALL]
+
+  - it: does not mount the default Kubernetes API token in bundled Keycloak pods
+    templates:
+      - charts/keycloak/templates/statefulset.yaml
+      - charts/keycloak/templates/serviceaccount.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+        template: charts/keycloak/templates/statefulset.yaml
+      - equal:
+          path: automountServiceAccountToken
+          value: false
+        template: charts/keycloak/templates/serviceaccount.yaml
+
+  - it: hardens all MongoDB replica containers and preserves the operator's UID and volume group
+    template: templates/mongodb-cluster.yaml
+    asserts:
+      - equal:
+          path: spec.statefulSet.spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 2000
+            fsGroup: 2000
+            seccompProfile: {type: RuntimeDefault}
+      - equal:
+          path: spec.statefulSet.spec.template.spec.containers
+          value:
+            - name: mongod
+              securityContext: {capabilities: {drop: [ALL]}}
+            - name: mongodb-agent
+              securityContext: {capabilities: {drop: [ALL]}}
+      - equal:
+          path: spec.statefulSet.spec.template.spec.initContainers
+          value:
+            - name: mongod-posthook
+              securityContext: {capabilities: {drop: [ALL]}}
+            - name: mongodb-agent-readinessprobe
+              securityContext: {capabilities: {drop: [ALL]}}
+      - notExists:
+          path: spec.statefulSet.spec.template.spec.automountServiceAccountToken
+
+  - it: leaves MongoDB replica security contexts to the platform when requested
+    template: templates/mongodb-cluster.yaml
+    set:
+      mongodb-kubernetes.managedSecurityContext: true
+      global.nodeSelector.workload: database
+      global.serviceMesh.enabled: true
+    asserts:
+      - equal:
+          path: spec.statefulSet.spec.template.spec
+          value:
+            nodeSelector: {workload: database}
+      - equal:
+          path: spec.statefulSet.spec.template.metadata.labels["sidecar.istio.io/inject"]
+          value: "true"

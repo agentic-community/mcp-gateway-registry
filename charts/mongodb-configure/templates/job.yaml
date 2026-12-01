@@ -69,10 +69,13 @@ spec:
       # AuthorizationPolicy can allow this Job without trusting the namespace
       # "default" ServiceAccount.
       serviceAccountName: {{ include "mongodb-configure.serviceAccountName" . }}
+      automountServiceAccountToken: {{ eq .Values.serviceAccount.automountServiceAccountToken true }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: job
           image: "{{ $imgRegistry }}/{{ $imgRepository }}:{{ $imgTag }}"

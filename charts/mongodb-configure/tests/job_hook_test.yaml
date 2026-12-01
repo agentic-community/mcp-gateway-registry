@@ -48,6 +48,15 @@ tests:
       - notExists:
           path: spec.template.spec.initContainers
 
+  - it: disables API token automount and uses the runtime seccomp profile
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+      - equal:
+          path: spec.template.spec.securityContext.seccompProfile.type
+          value: RuntimeDefault
+
   - it: uses the registry image, so the script and its venv are already present
     asserts:
       # Assert the REPOSITORY and leave the tag out of it. What this case exists

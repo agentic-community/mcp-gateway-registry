@@ -303,6 +303,12 @@ openbao:
     # Its StatefulSet uses the OnDelete strategy, so delete the pod to pick up a
     # sidecar; it boots sealed and the unseal sidecar unseals it.
     annotations: {}
+    statefulSet:
+      securityContext:
+        container:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
     # Standalone (NOT dev): file storage on a PVC so vaulted tokens survive pod
     # restarts. Entirely Kubernetes-driven — NO KMS, NO Secrets Manager. The
     # vault starts SEALED on every boot; the openbaoInit Job (stack template)
@@ -352,6 +358,10 @@ openbao:
         # Match the server image (same layer already pulled in the pod) so the
         # `bao` CLI version + registry agree with the OpenBao server container.
         image: quay.io/openbao/openbao:2.5.5
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
         command:
           - /bin/sh
           - -c
@@ -381,6 +391,13 @@ openbao:
         readOnly: true
 mongodb-kubernetes:
   operator:
+    podSecurityContext:
+      seccompProfile:
+        type: RuntimeDefault
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: [ALL]
     enableClusterMongoDBRoles: false
     telemetry:
       installClusterRole: false
@@ -403,6 +420,9 @@ mongodb:
 # NOTE: When using Entra (global.authProvider.type: entra), set create: false
 keycloak:
   create: true # Deploy Keycloak in this stack (set to false for external Keycloak or Entra)
+  automountServiceAccountToken: false
+  serviceAccount:
+    automountServiceAccountToken: false
   image:
     registry: docker.io
     repository: bitnamilegacy/keycloak

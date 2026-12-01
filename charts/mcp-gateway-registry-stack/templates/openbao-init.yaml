@@ -27,6 +27,8 @@ being deployed by this stack.
 {{- end }}
 {{- if and $egressEnabled $openbaoEnabled }}
 {{- $ns := .Release.Namespace }}
+{{- $keysSecret := "openbao-keys" }}
+{{- $reviewerSecret := "openbao-reviewer-token" }}
 {{- $kvMount := "secret" }}
 {{- $egressPrefix := "mcp/egress" }}
 {{- if .Values.registry.egressAuth.secretsManager }}
@@ -80,6 +82,7 @@ metadata:
     "helm.sh/hook": post-install,post-upgrade
     "helm.sh/hook-weight": "-5"
     "helm.sh/hook-delete-policy": before-hook-creation
+automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -93,12 +96,14 @@ metadata:
     "helm.sh/hook-weight": "-5"
     "helm.sh/hook-delete-policy": before-hook-creation
 rules:
-  # Read/create/update the keys Secret (operator init output) and the OpenBao
-  # server SA's long-lived token Secret (used as the kubernetes-auth
-  # token_reviewer_jwt). create needs collection-level create.
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["get", "create", "update", "patch"]
+    resourceNames: [{{ $keysSecret | quote }}, {{ $reviewerSecret | quote }}]
+    verbs: ["get", "patch"]
+  # Kubernetes authorizes Secret creation at the collection level.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -147,6 +152,10 @@ spec:
     spec:
       restartPolicy: Never
       serviceAccountName: openbao-init
+      automountServiceAccountToken: true
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: init
           # AWS-mirrored Docker library image (no Bitnami, no Docker Hub rate
@@ -156,12 +165,14 @@ spec:
           # parses the init JSON robustly; kubectl writes the keys Secret with
           # proper k8s TLS (busybox wget in the openbao image cannot verify the
           # API cert -- the original failure mode).
-          image: public.ecr.aws/docker/library/python:3.14-slim
+          image: public.ecr.aws/docker/library/python:3.14.9-slim
+          securityContext:
+            allowPrivilegeEscalation: false
           env:
             - name: BAO_ADDR
               value: "http://{{ include "mcp-gateway-registry-stack.openbaoServiceHost" . }}:8200"
             - name: KEYS_SECRET
-              value: "openbao-keys"
+              value: {{ $keysSecret | quote }}
             - name: NAMESPACE
               value: {{ $ns | quote }}
             - name: KV_MOUNT
@@ -177,7 +188,7 @@ spec:
             - name: OPENBAO_SA
               value: {{ $openbaoSa | quote }}
             - name: REVIEWER_SECRET
-              value: "openbao-reviewer-token"
+              value: {{ $reviewerSecret | quote }}
             - name: OBO_CACHE_ENABLED
               value: {{ $oboCacheEnabled | toString | quote }}
             - name: AUTH_SERVER_SA

@@ -25,9 +25,15 @@ spec:
         sidecar.istio.io/inject: "true"
     {{- end }}
     spec:
+      automountServiceAccountToken: true
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: job
           image: public.ecr.aws/docker/library/python:3.14.9-slim
+          securityContext:
+            allowPrivilegeEscalation: false
           command: ["/bin/bash", "/app/script.sh"]
           envFrom:
             - secretRef:

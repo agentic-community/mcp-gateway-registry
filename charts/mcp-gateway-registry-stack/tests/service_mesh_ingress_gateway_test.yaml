@@ -79,6 +79,10 @@ tests:
           path: subjects
           value: [{kind: ServiceAccount, name: mcp-ingress-gateway, namespace: default}]
         documentIndex: 2
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+        documentIndex: 3
 
   - it: exposes the gateway only as a ClusterIP Service
     template: templates/servicemesh-ingress-gateway.yaml

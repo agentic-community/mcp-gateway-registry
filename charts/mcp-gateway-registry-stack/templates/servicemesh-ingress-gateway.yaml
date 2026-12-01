@@ -100,6 +100,7 @@ spec:
         sidecar.istio.io/inject: "true"
     spec:
       serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
       {{- with .Values.global.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

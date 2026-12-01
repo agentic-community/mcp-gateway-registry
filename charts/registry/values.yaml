@@ -62,6 +62,9 @@ serviceAccount:
   create: true
   name: "" # defaults to app.name ("registry") when empty
   annotations: {}
+  # OpenBao Kubernetes auth mounts a token when the egress vault uses it.
+  # Set true only if another integration needs the default Kubernetes API token.
+  automountServiceAccountToken: false
 # Extra annotations for the pod template, merged with the service-mesh proxy
 # config annotation the chart adds when global.serviceMesh is enabled. With the
 # mesh off this is the only source and defaults to none.

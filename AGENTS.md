@@ -451,6 +451,8 @@ working in those areas.
 - **IAM least privilege:** no wildcard `Action`/`Resource`. Scope to the exact
   operations the code calls + specific ARNs; cross-account AssumeRole behind an
   explicit-list default-empty (fail closed); keep Terraform+CDK in parity.
+- **Kubernetes least privilege:** disable default API token mounts on pods that do not need them. Limit bootstrap Secret
+  reads and patches to named objects, and put any required Secret `create` grant in its own rule.
 - **Internal tokens:** short TTL isn't enough: add `jti` + single-use via a
   shared store (unless the token is legitimately verified twice per flow).
 - **Internal-token mints:** gate every token `/validate` mints on the nginx

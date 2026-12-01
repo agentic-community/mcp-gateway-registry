@@ -1094,6 +1094,10 @@ surface.
 - **Don't bind-mount broad credential dirs** (e.g. `~/.aws`) into a
   network-facing container by default; mount the single needed file or use a
   scoped role.
+- **Scope Kubernetes API credentials to their consumers.** Set `automountServiceAccountToken: false` on pods that do not
+  use the default API token. A named ServiceAccount still supplies a workload identity for the mesh and for separately
+  projected tokens. A setup Job that writes Secrets needs its own ServiceAccount. Use `resourceNames` for named reads
+  and patches, and grant `create` in a separate rule because Kubernetes does not authorize creation by name.
 - **Pin image tags; never `:latest`.** And raise dependency floors above known
   CVEs even when a lockfile currently mitigates — off-lock installs are exposed;
   prefer consolidating on one library over carrying a redundant vulnerable one.
