@@ -15,6 +15,8 @@ global:
     keycloak:
       clientSecret: EXAMPLE-ci-client-secret-not-for-production # pragma: allowlist secret
       m2mClientSecret: EXAMPLE-ci-m2m-secret-not-for-production # pragma: allowlist secret
+  openapiMcp:
+    existingSyncSecret: EXAMPLE-ci-openapi-mcp-sync-secret # pragma: allowlist secret
 hostname: ""
 postgres:
   bootstrap:

@@ -8,15 +8,12 @@
 {{- $additionalHostnames := fromYamlArray (include "registry.additionalHostnames" .) }}
 {{- $globalPaths := .Values.global.ingress.paths | default dict }}
 {{- $pathPrefix := (get $globalPaths "registry") | default .Values.ingress.path | default "/registry" }}
-<<<<<<< HEAD
 {{- /* With the Istio ingress gateway routed in, every rule targets the gateway's
        HTTPS port instead of the registry's HTTP port. */ -}}
 {{- $gateway := include "registry.meshIngressGateway" . }}
 {{- $backendName := $gateway | default .Values.app.name }}
 {{- $backendPort := ternary "https" "http" (ne $gateway "") }}
-=======
 {{- $keycloakActive := eq (dig "authProvider" "type" "keycloak" .Values.global | default "keycloak") "keycloak" }}
->>>>>>> c787150a (fix(keycloak): omit routes and public infrastructure for inactive providers)
 {{- $keycloakPrefix := "" }}
 {{- if $keycloakActive }}
   {{- $externalUrl := dig "authProvider" "keycloak" "externalUrl" "" .Values.global }}
