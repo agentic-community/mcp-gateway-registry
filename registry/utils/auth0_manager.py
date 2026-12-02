@@ -555,9 +555,11 @@ async def update_auth0_user_groups(
 
     target_role_ids = [all_roles[group] for group in groups if group in all_roles]
 
-    # Remove current roles
+    # Remove current roles. httpx's delete() takes no body, so a DELETE that
+    # carries one goes through request().
     if current_role_ids:
-        await client.delete(  # type: ignore[call-arg]  # httpx stub omits json= for DELETE-with-body (works at runtime)
+        await client.request(
+            "DELETE",
             f"{base_url}/users/{user_id}/roles",
             headers=headers,
             json={"roles": current_role_ids},
