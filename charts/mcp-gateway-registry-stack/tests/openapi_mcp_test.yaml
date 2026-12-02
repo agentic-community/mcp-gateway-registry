@@ -2,6 +2,8 @@ suite: OpenAPI MCP servers across the stack (issue #2022)
 release:
   name: test
   namespace: default
+set:
+  keycloak.postgres.bootstrap.mode: fresh-install
 tests:
   - it: leaves the feature off in the registry by default
     templates:
