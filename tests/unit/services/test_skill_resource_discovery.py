@@ -461,3 +461,95 @@ class TestDiscoverSkillResources:
             "https://api.github.com/repos/foo/bar/git/trees/main?recursive=1",
             allow_global_credentials=True,
         )
+
+    async def test_unrelated_repository_entries_do_not_fail_discovery(
+        self,
+        mock_github_auth,
+        mock_async_client,
+    ):
+        """Unrelated entries with invalid filenames should not block discovery.
+
+        GitHub discovery requests the whole repository tree, so entries outside
+        the skill directory (vendor/odd#name.md, symlinks, submodules, etc.)
+        should be filtered before validation, not cause registration to fail.
+        """
+        mock_async_client.json.return_value = _trees_payload(
+            [
+                {"type": "blob", "path": "x/SKILL.md", "size": 100},
+                {"type": "blob", "path": "x/r.py", "size": 100},
+                # Out-of-scope entries that would fail validation
+                {"type": "blob", "path": "vendor/odd#name.md", "size": 50},
+                {"type": "blob", "path": "other/link.md", "size": 60, "mode": "120000"},
+                {"type": "commit", "path": "third-party/pkg", "size": 0, "mode": "160000"},
+                {"type": "blob", "path": "other/dup.md", "size": 70},
+                {"type": "blob", "path": "other/dup.md", "size": 70},
+            ]
+        )
+        manifest = await _discover_skill_resources(
+            "https://github.com/foo/bar/blob/main/x/SKILL.md",
+        )
+        assert manifest is not None
+        assert {r.path for r in manifest.scripts} == {"r.py"}
+
+    @pytest.mark.parametrize("limit,should_pass", [(2, True), (1, False)])
+    async def test_entry_budget_counts_only_skill_directory(
+        self,
+        mock_github_auth,
+        mock_async_client,
+        limit,
+        should_pass,
+    ):
+        """Entry budget should count only in-scope files, not unrelated ones.
+
+        A repository with many unrelated files should not exhaust the resource
+        budget. When the skill directory itself exceeds the limit, it should
+        still fail.
+        """
+        mock_async_client.json.return_value = _trees_payload(
+            [
+                # Five out-of-scope entries
+                {"type": "blob", "path": "a/1.md", "size": 10},
+                {"type": "blob", "path": "a/2.md", "size": 10},
+                {"type": "blob", "path": "a/3.md", "size": 10},
+                {"type": "blob", "path": "a/4.md", "size": 10},
+                {"type": "blob", "path": "a/5.md", "size": 10},
+                # In-scope entries
+                {"type": "blob", "path": "x/SKILL.md", "size": 100},
+                {"type": "blob", "path": "x/r.py", "size": 100},
+            ]
+        )
+        with patch("registry.services.skill_service.MAX_RESOURCE_ENTRIES", limit):
+            if should_pass:
+                # limit=2 should pass: 5 out-of-scope don't count, only 2 in-scope
+                manifest = await _discover_skill_resources(
+                    "https://github.com/foo/bar/blob/main/x/SKILL.md",
+                )
+                assert manifest is not None
+                assert {r.path for r in manifest.scripts} == {"r.py"}
+            else:
+                # limit=1 should fail: 2 in-scope entries exceed the budget
+                with pytest.raises(SkillUrlValidationError):
+                    await _discover_skill_resources(
+                        "https://github.com/foo/bar/blob/main/x/SKILL.md",
+                    )
+
+    async def test_invalid_path_inside_skill_directory_is_still_rejected(
+        self,
+        mock_github_auth,
+        mock_async_client,
+    ):
+        """Invalid paths inside the skill directory should still be rejected.
+
+        Reordering validation to come after scoping should not weaken the
+        validation of in-scope files.
+        """
+        mock_async_client.json.return_value = _trees_payload(
+            [
+                {"type": "blob", "path": "x/SKILL.md", "size": 100},
+                {"type": "blob", "path": "x/bad#name.md", "size": 50},
+            ]
+        )
+        with pytest.raises(SkillUrlValidationError):
+            await _discover_skill_resources(
+                "https://github.com/foo/bar/blob/main/x/SKILL.md",
+            )

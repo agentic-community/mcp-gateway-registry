@@ -514,21 +514,27 @@ async def _fetch_resource_tree(
                 raise ValueError("Malformed resource listing")
             count += len(items)
             for item in items:
-                entries += 1
-                if entries > MAX_RESOURCE_ENTRIES or not isinstance(item, dict):
-                    raise ValueError("Invalid or excessive resources")
+                if not isinstance(item, dict):
+                    raise ValueError("Malformed resource entry")
                 path = item.get("path")
-                if (
-                    not isinstance(path, str)
-                    or any(p in {"", ".", ".."} for p in path.split("/"))
-                    or any(c in path for c in "\\%?#")
-                    or any(ord(c) < 32 or ord(c) == 127 for c in path)
-                ):
+                if not isinstance(path, str):
                     raise ValueError("Invalid resource path")
+                # A recursive repository tree lists the whole repository, so unrelated
+                # paths must be dropped before any per-entry check; only a listing
+                # scoped to the skill root escaping it is a failure.
                 if skill_dir and not path.startswith(skill_dir + "/"):
                     if directory_listing:
                         raise ValueError("Resource escaped skill directory")
                     continue
+                entries += 1
+                if entries > MAX_RESOURCE_ENTRIES:
+                    raise ValueError("Excessive resources")
+                if (
+                    any(p in {"", ".", ".."} for p in path.split("/"))
+                    or any(c in path for c in "\\%?#")
+                    or any(ord(c) < 32 or ord(c) == 127 for c in path)
+                ):
+                    raise ValueError("Invalid resource path")
                 if directory_listing and path.rpartition("/")[0] != directory:
                     raise ValueError("Resource escaped listed directory")
                 kind, size = item.get("type"), item.get("size", 0)
