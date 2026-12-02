@@ -23,7 +23,7 @@ import os
 import re
 import secrets
 import ssl
-from functools import lru_cache
+from functools import cache
 from typing import Any
 
 from .url_guard import (
@@ -150,7 +150,7 @@ def _get_pf_admin_pass() -> str:
     return value
 
 
-@lru_cache(maxsize=4)
+@cache
 def _pf_ca_context(
     ca_path: str,
 ) -> ssl.SSLContext:
@@ -158,8 +158,10 @@ def _pf_ca_context(
 
     Cached because the pooled egress client is keyed by its ``verify`` value and
     an ``ssl.SSLContext`` compares by identity: a fresh context per call would
-    build a new connection pool for every admin request. A failed load raises
-    and is not cached. Rotating the bundle at the same path needs a restart.
+    build a new connection pool for every admin request. The cache is unbounded,
+    so a context is never evicted while its pooled client stays open; the process
+    only sees the one path PF_ADMIN_CA_BUNDLE names. A failed load raises and is
+    not cached. Rotating the bundle at the same path needs a restart.
     """
     return ssl.create_default_context(cafile=ca_path)
 

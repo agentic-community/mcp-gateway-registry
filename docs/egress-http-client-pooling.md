@@ -70,7 +70,7 @@ Every egress client sends `User-Agent: mcp-gateway-registry/<version> (<componen
 | `mcpgw` | the `mcpgw` MCP server |
 | `openapi-mcp` | the OpenAPI MCP bridge |
 
-The version is the registry version, from `BUILD_VERSION` in a container image or `git describe` in a checkout. A version with characters outside `A-Z a-z 0-9 . + _ -`, or longer than 64 characters, is sent as `unknown`. The `mcpgw` and `openapi-mcp` images read it from `BUILD_VERSION`, because they do not ship the registry's version module.
+The version is the release part of the registry version, for example `1.39.0`, taken from `BUILD_VERSION` in a container image or `git describe` in a checkout. A `git describe` suffix such as `-36-g5bc115fa`, which names the exact commit, is dropped, because the User-Agent also reaches MCP servers that any registrant can point the health check at. A version with no leading release number (a bare commit hash), with characters outside `A-Z a-z 0-9 . + _ -`, or longer than 64 characters, is sent as `unknown`. The `mcpgw` and `openapi-mcp` images read it from `BUILD_VERSION`, because they do not ship the registry's version module.
 
 A `User-Agent` the caller sets wins. The MCP proxy hop relays the end client's own `User-Agent` to the MCP server, so a backend still sees, for example, Claude Code rather than the gateway. Only a relayed request that carries no `User-Agent` goes out with the gateway's. The cloud metadata probes send the gateway's `User-Agent` too. The forward-proxy `CONNECT` request itself carries none, because httpx does not copy request headers onto it.
 

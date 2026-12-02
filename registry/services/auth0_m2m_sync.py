@@ -12,6 +12,7 @@ from datetime import datetime
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from registry.exceptions import UrlValidationError
 from registry.schemas.idp_m2m_client import IdPM2MClient
 from registry.utils.url_guard import (
     HTTPError,
@@ -158,7 +159,7 @@ class Auth0M2MSync:
             token_data = response.json()
             return token_data["access_token"]
 
-        except (HTTPError, InvalidURL, ValueError) as e:
+        except (HTTPError, InvalidURL, ValueError, UrlValidationError) as e:
             logger.error(f"Failed to get Management API token: {e}")
             raise ValueError(f"Management API token request failed: {e}")
 
@@ -191,7 +192,7 @@ class Auth0M2MSync:
             logger.info(f"Retrieved {len(clients)} clients from Auth0")
             return clients
 
-        except (HTTPError, InvalidURL, ValueError) as e:
+        except (HTTPError, InvalidURL, ValueError, UrlValidationError) as e:
             logger.error(f"Failed to fetch Auth0 clients: {e}")
             raise ValueError(f"Auth0 API request failed: {e}")
 

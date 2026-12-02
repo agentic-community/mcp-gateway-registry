@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from threading import Lock
 from urllib.parse import urlparse
 
+from registry.exceptions import UrlValidationError
 from registry.utils.url_guard import (
     HTTPStatusError,
     RequestError,
@@ -168,7 +169,8 @@ class EmbeddingsTokenProvider:
                     f"IdP token request failed with status {exc.response.status_code}. "
                     "Check EMBEDDINGS_IDP_CLIENT_ID / _CLIENT_SECRET / _SCOPE."
                 ) from exc
-            except RequestError as exc:
+            # UrlValidationError: the plain client refused a public plain-http target via the proxy.
+            except (RequestError, UrlValidationError) as exc:
                 embeddings_idp_token_refresh_total.labels(result="failure").inc()
                 raise RuntimeError(f"Network error contacting IdP token endpoint: {exc}") from exc
             except (ValueError, KeyError) as exc:

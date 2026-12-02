@@ -119,6 +119,9 @@ _DEFAULT_TIMEOUT_SECONDS: float = 15.0
 # A version outside the safe character set is sent as "unknown", as in url_guard:
 # a non-ASCII or CR/LF value would make every request fail to build.
 _USER_AGENT_VERSION_PATTERN: re.Pattern[str] = re.compile(r"[A-Za-z0-9.+_-]{1,64}")
+# Only the release part is sent, as in url_guard: a git describe suffix names the
+# exact commit.
+_USER_AGENT_RELEASE_PATTERN: re.Pattern[str] = re.compile(r"v?(\d{1,6}(?:\.\d{1,6}){1,3})")
 
 
 def _user_agent(
@@ -126,9 +129,12 @@ def _user_agent(
 ) -> str:
     """Return the mcpgw User-Agent for a raw BUILD_VERSION value."""
     version = (raw_version or "").strip()
-    if not _USER_AGENT_VERSION_PATTERN.fullmatch(version):
-        version = "unknown"
-    return f"mcp-gateway-registry/{version} (mcpgw)"
+    release = (
+        _USER_AGENT_RELEASE_PATTERN.match(version)
+        if _USER_AGENT_VERSION_PATTERN.fullmatch(version)
+        else None
+    )
+    return f"mcp-gateway-registry/{release.group(1) if release else 'unknown'} (mcpgw)"
 
 
 _USER_AGENT: str = _user_agent(os.environ.get("BUILD_VERSION"))

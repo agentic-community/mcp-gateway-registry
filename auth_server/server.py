@@ -8998,7 +8998,7 @@ async def _vend_egress_token(
             timeout=_egress_vend_timeout_seconds(),
             on_reset=lambda: record_egress_conn_reset("vend"),
         )
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, UrlValidationError) as exc:
         # Transport failure or timeout: the registry never gave a definitive
         # answer, so this is transient by nature -- do not degrade to a tokenless
         # forward.
@@ -9084,7 +9084,7 @@ async def _vend_generic_upstream_headers(
             timeout=_egress_vend_timeout_seconds(),
             on_reset=lambda: record_egress_conn_reset("generic-headers-vend"),
         )
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, UrlValidationError) as exc:
         logger.error("generic upstream-headers vend: registry unreachable (%s)", type(exc).__name__)
         return None
 

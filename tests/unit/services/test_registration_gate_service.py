@@ -1103,6 +1103,33 @@ class TestCallGateEndpoint:
             # 1 initial attempt + 1 retry = 2 total
             assert result.attempts == 2
 
+    async def test_proxy_refusal_fails_closed_without_raising(self):
+        """The plain client's refusal of a public http gate URL is a clean denial, not a 500."""
+        from registry.exceptions import UrlValidationError
+
+        mock_client = _make_mock_http_client(
+            side_effect=UrlValidationError(
+                "http://gate.example.com/check", "refusing an http target"
+            ),
+        )
+        mock_settings = _make_mock_settings(max_retries=0)
+
+        with (
+            patch(SETTINGS_PATH, mock_settings),
+            patch(HTTPX_CLIENT_PATH, return_value=mock_client),
+            patch(ASYNCIO_SLEEP_PATH, new_callable=AsyncMock),
+        ):
+            result = await check_registration_gate(
+                asset_type="server",
+                operation="register",
+                source_api="/api/v1/servers",
+                registration_payload={"name": "test"},
+                raw_headers=[],
+            )
+
+        assert result.allowed is False
+        assert "fail-closed" in result.error_message
+
     async def test_connection_error_exhausts_retries_and_returns_denied(self):
         """Connection error on all attempts results in fail-closed denial."""
         mock_client = _make_mock_http_client(

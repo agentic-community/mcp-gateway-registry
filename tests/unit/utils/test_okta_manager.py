@@ -121,7 +121,7 @@ class TestOktaUserManagement:
         mock_client.get = AsyncMock(
             return_value=_make_response([{"id": "g1", "profile": {"name": "devs"}}])
         )
-        mock_client.put = AsyncMock()
+        mock_client.put = AsyncMock(return_value=_make_response(None, status_code=204))
 
         with patch(
             "registry.utils.okta_manager.shared_plain_async_client", return_value=mock_client
@@ -141,7 +141,7 @@ class TestOktaUserManagement:
 
         mock_client = _make_async_client()
         mock_client.get = AsyncMock(return_value=_make_response({"id": "u1"}, status_code=200))
-        mock_client.post = AsyncMock()
+        mock_client.post = AsyncMock(return_value=_make_response(None, status_code=204))
         mock_client.delete = AsyncMock(return_value=_make_response(None))
 
         with patch(
@@ -288,7 +288,7 @@ class TestOktaServiceAccount:
         mock_client = _make_async_client()
         mock_client.post = AsyncMock(return_value=_make_response(created_app))
         mock_client.get = AsyncMock(return_value=_make_response(group_search))
-        mock_client.put = AsyncMock()
+        mock_client.put = AsyncMock(return_value=_make_response(None, status_code=204))
 
         with patch(
             "registry.utils.okta_manager.shared_plain_async_client", return_value=mock_client
@@ -334,8 +334,8 @@ class TestOktaUpdateOperations:
 
         mock_client = _make_async_client()
         mock_client.get = AsyncMock(side_effect=[user_resp, current_groups_resp, all_groups_resp])
-        mock_client.delete = AsyncMock()
-        mock_client.put = AsyncMock()
+        mock_client.delete = AsyncMock(return_value=_make_response(None, status_code=204))
+        mock_client.put = AsyncMock(return_value=_make_response(None, status_code=204))
 
         with patch(
             "registry.utils.okta_manager.shared_plain_async_client", return_value=mock_client
@@ -345,6 +345,9 @@ class TestOktaUpdateOperations:
             assert result["groups"] == ["keep-group", "new-group"]
             mock_client.delete.assert_called_once()  # remove old-group
             mock_client.put.assert_called_once()  # add new-group
+            # The status of each membership change is checked, not ignored.
+            mock_client.delete.return_value.raise_for_status.assert_called_once()
+            mock_client.put.return_value.raise_for_status.assert_called_once()
 
     @pytest.mark.asyncio
     @patch("registry.utils.okta_manager.OKTA_API_TOKEN", "tok")

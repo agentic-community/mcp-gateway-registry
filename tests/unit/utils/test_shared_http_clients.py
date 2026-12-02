@@ -494,3 +494,13 @@ async def test_client_aliases_are_annotation_only(alias, target):
     # Not callable, so the alias cannot be used to build a bare, unguarded client.
     with pytest.raises(TypeError):
         value()
+
+
+async def test_is_http_status_error_tells_status_errors_apart():
+    request = httpx.Request("GET", "https://idp.example/groups/g1")
+    status_error = httpx.HTTPStatusError(
+        "404", request=request, response=httpx.Response(404, request=request)
+    )
+    assert url_guard.is_http_status_error(status_error) is True
+    assert url_guard.is_http_status_error(httpx.ConnectError("refused")) is False
+    assert url_guard.is_http_status_error(ValueError("Group 'x' not found")) is False

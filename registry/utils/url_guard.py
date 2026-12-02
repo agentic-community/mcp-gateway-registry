@@ -2701,6 +2701,10 @@ _USER_AGENT_COMPONENT_PATTERN: re.Pattern[str] = re.compile(r"[a-z0-9][a-z0-9-]{
 # A version outside this pattern (a bad BUILD_VERSION, say) is sent as "unknown":
 # a non-ASCII or CR/LF value would make every outbound request fail to build.
 _USER_AGENT_VERSION_PATTERN: re.Pattern[str] = re.compile(r"[A-Za-z0-9.+_-]{1,64}")
+# Only the release part of the version is sent. A git describe suffix such as
+# "-36-g5bc115fa" names the exact commit, and the User-Agent also reaches MCP
+# servers that any registrant can point the health check at.
+_USER_AGENT_RELEASE_PATTERN: re.Pattern[str] = re.compile(r"v?(\d{1,6}(?:\.\d{1,6}){1,3})")
 _user_agent_component: str | None = None
 
 
@@ -2726,7 +2730,12 @@ def set_egress_user_agent_component(
 
 
 def _egress_version() -> str:
-    """Return the gateway version for the User-Agent, or "unknown" if it is unsafe."""
+    """Return the release version for the User-Agent, for example "1.39.0".
+
+    Returns "unknown" for a version with unsafe characters, or one with no
+    leading release number (a bare commit hash, say). A git describe suffix and
+    any pre-release label are dropped.
+    """
     try:
         from ..version import __version__
 
@@ -2736,7 +2745,8 @@ def _egress_version() -> str:
         version = (os.environ.get("BUILD_VERSION") or "").strip()
     if not _USER_AGENT_VERSION_PATTERN.fullmatch(version):
         return "unknown"
-    return version
+    release = _USER_AGENT_RELEASE_PATTERN.match(version)
+    return release.group(1) if release else "unknown"
 
 
 def egress_user_agent() -> str:
@@ -2879,6 +2889,19 @@ InvalidURL: TypeAlias = httpx.InvalidURL
 HTTPResponse: TypeAlias = httpx.Response
 AsyncHTTPClient = TypeAliasType("AsyncHTTPClient", httpx.AsyncClient)
 HTTPClient = TypeAliasType("HTTPClient", httpx.Client)
+
+
+def is_http_status_error(
+    exc: BaseException,
+) -> bool:
+    """Return True if ``exc`` is a non-2xx response error from an egress client.
+
+    For callers that need to tell a status error apart from their own errors
+    (``isinstance`` against the ``HTTPStatusError`` alias does not type-check
+    where httpx is not installed).
+    """
+    return isinstance(exc, httpx.HTTPStatusError)
+
 
 # Client attributes that, if a caller set them on a pooled client, would change what
 # EVERY other caller of that client sends. Pass these per request instead.

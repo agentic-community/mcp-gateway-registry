@@ -15,6 +15,7 @@ from functools import lru_cache
 from typing import Any
 
 from ..constants import REGISTRY_MANAGED_EMBEDDINGS_HEADERS
+from ..exceptions import UrlValidationError
 from ..utils.url_guard import (
     HTTPResponse,
     TransportError,
@@ -166,7 +167,8 @@ def _post_with_retries(
     while True:
         try:
             response = _post(url, json=body, headers=headers, timeout=timeout_seconds)
-        except TransportError as e:
+        # UrlValidationError: the plain client refused a public plain-http target via the proxy.
+        except (TransportError, UrlValidationError) as e:
             if attempt >= max_retries:
                 raise RuntimeError(
                     f"Embeddings request failed after {attempt + 1} attempt(s): {e}"

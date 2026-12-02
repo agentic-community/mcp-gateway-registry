@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 import jwt
 
 from ..core.config import settings
+from ..exceptions import UrlValidationError
 from ..utils.url_guard import (
     RequestError,
     shared_plain_async_client,
@@ -221,7 +222,8 @@ class GitHubAuthProvider:
                 logger.debug("GitHub App installation token refreshed successfully")
                 return self._cached_token
 
-            except (RequestError, KeyError, ValueError) as e:
+            # UrlValidationError: the plain client refused a public plain-http target via the proxy.
+            except (RequestError, UrlValidationError, KeyError, ValueError) as e:
                 logger.error("GitHub App token exchange error: %s", e)
                 self._failure_retry_after = time.time() + 60
                 return None

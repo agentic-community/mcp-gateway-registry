@@ -8,7 +8,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cache
 from typing import Any, ClassVar
 
 import jwt
@@ -58,7 +58,7 @@ PROVIDER_HTTP_ERRORS: tuple[type[Exception], ...] = (
 )
 
 
-@lru_cache(maxsize=4)
+@cache
 def _ca_bundle_context(
     path: str,
 ) -> ssl.SSLContext:
@@ -67,8 +67,10 @@ def _ca_bundle_context(
     The bundle REPLACES the default trust store, as it did under `requests`, so a
     deployment that pointed REQUESTS_CA_BUNDLE at its private CA keeps exactly
     that trust. Cached because the pooled client is keyed by its ``verify`` value
-    and an ``ssl.SSLContext`` compares by identity. A failed load raises and is not
-    cached.
+    and an ``ssl.SSLContext`` compares by identity. The cache is unbounded: an
+    evicted context would leave its pooled client open with nothing to reuse it,
+    and a process only ever sees the few paths its environment names. A failed
+    load raises and is not cached.
 
     Raises:
         ValueError: If the path is neither a file nor a directory, or cannot be

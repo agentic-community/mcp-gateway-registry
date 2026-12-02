@@ -43,12 +43,21 @@ def _version() -> str:
 
 
 async def test_user_agent_names_the_product_and_version():
-    assert url_guard.egress_user_agent() == f"mcp-gateway-registry/{_version()}"
+    assert url_guard.egress_user_agent() == f"mcp-gateway-registry/{url_guard._egress_version()}"
 
 
 async def test_the_process_component_is_appended():
     url_guard.set_egress_user_agent_component("auth-server")
-    assert url_guard.egress_user_agent() == f"mcp-gateway-registry/{_version()} (auth-server)"
+    assert url_guard.egress_user_agent() == (
+        f"mcp-gateway-registry/{url_guard._egress_version()} (auth-server)"
+    )
+
+
+async def test_this_checkout_sends_no_commit_hash():
+    import re
+
+    version = url_guard.egress_user_agent().split("/", 1)[1]
+    assert re.fullmatch(r"\d+(\.\d+){1,3}|unknown", version), version
 
 
 @pytest.mark.parametrize(
@@ -72,7 +81,7 @@ async def test_an_unsafe_component_is_refused(name):
 async def test_version_falls_back_to_build_version_without_registry_version(monkeypatch):
     # The openapi-mcp image copies url_guard without registry/version.py.
     monkeypatch.setitem(sys.modules, "registry.version", None)
-    monkeypatch.setenv("BUILD_VERSION", "9.9.9")
+    monkeypatch.setenv("BUILD_VERSION", "9.9.9-4-gabcdef1")
     assert url_guard._egress_version() == "9.9.9"
 
 
@@ -93,11 +102,25 @@ async def test_an_unsafe_registry_version_is_sent_as_unknown(monkeypatch):
     assert url_guard._egress_version() == "unknown"
 
 
-async def test_a_git_describe_version_is_kept(monkeypatch):
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("1.39.0", "1.39.0"),
+        ("v1.39.0", "1.39.0"),
+        # A git describe suffix names the exact commit; only the release is sent.
+        ("1.39.0-33-g0b37248e", "1.39.0"),
+        ("1.39.0-33-g0b37248e-dirty", "1.39.0"),
+        ("1.40.0rc1", "1.40.0"),
+        # git describe --always with no tags gives a bare hash: no release to send.
+        ("0b37248e", "unknown"),
+        ("1234567", "unknown"),
+    ],
+)
+async def test_only_the_release_version_is_sent(monkeypatch, raw, expected):
     import registry.version
 
-    monkeypatch.setattr(registry.version, "__version__", "1.39.0-33-g0b37248e")
-    assert url_guard._egress_version() == "1.39.0-33-g0b37248e"
+    monkeypatch.setattr(registry.version, "__version__", raw)
+    assert url_guard._egress_version() == expected
 
 
 async def test_version_is_unknown_when_nothing_names_it(monkeypatch):

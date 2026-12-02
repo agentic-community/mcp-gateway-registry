@@ -9,6 +9,7 @@ from datetime import (
 )
 
 from registry.core.config import settings
+from registry.exceptions import UrlValidationError
 from registry.schemas.ans_models import (
     ANSCertificateInfo,
     ANSEndpointInfo,
@@ -297,7 +298,9 @@ async def verify_ans_agent(
             _record_success()
             return _extract_metadata(ans_agent_id, ans_data)
 
-        except (TimeoutException, HTTPStatusError) as e:
+        # UrlValidationError: the plain client refused a public plain-http target via the
+        # proxy. It gets the same retry and circuit-breaker accounting as a timeout.
+        except (TimeoutException, HTTPStatusError, UrlValidationError) as e:
             last_exception = e
             if attempt < MAX_RETRIES - 1:
                 delay = RETRY_BASE_DELAY_SECONDS * (2**attempt)

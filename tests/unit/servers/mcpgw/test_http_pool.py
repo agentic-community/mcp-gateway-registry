@@ -1115,6 +1115,9 @@ def test_the_pooled_client_sends_the_gateway_user_agent():
         ("", "mcp-gateway-registry/unknown (mcpgw)"),
         ("1.39.0\r\nX-Injected: 1", "mcp-gateway-registry/unknown (mcpgw)"),
         ("1.39.0-é", "mcp-gateway-registry/unknown (mcpgw)"),
+        ("1.39.0-36-g5bc115fa", "mcp-gateway-registry/1.39.0 (mcpgw)"),
+        ("v1.39.0", "mcp-gateway-registry/1.39.0 (mcpgw)"),
+        ("5bc115fa", "mcp-gateway-registry/unknown (mcpgw)"),
     ],
 )
 def test_the_user_agent_version_is_clamped_to_safe_characters(raw, expected):

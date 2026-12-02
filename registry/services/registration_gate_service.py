@@ -12,6 +12,7 @@ import logging
 import time
 
 from registry.core.config import settings
+from registry.exceptions import UrlValidationError
 from registry.schemas.registration_gate_models import (
     RegistrationGateAuthType,
     RegistrationGateRequest,
@@ -387,7 +388,9 @@ async def _call_gate_endpoint(
                 f"Registration gate timeout on attempt {attempt}/{total_attempts}: {last_error}"
             )
 
-        except RequestError as e:
+        except (RequestError, UrlValidationError) as e:
+            # UrlValidationError: the plain client refused a public plain-http target via the
+            # proxy. Treated like a connection error, so registration still fails closed.
             last_error = f"Connection error: {e}"
             logger.warning(
                 f"Registration gate connection error on attempt "
