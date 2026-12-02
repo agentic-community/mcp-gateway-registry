@@ -48,37 +48,6 @@ tests:
           path: spec.egress
           count: 2
 
-  - it: selects Bitnami Keycloak server pods by component keycloak
-    template: templates/servicemesh-authorizationpolicy.yaml
-    documentIndex: 3
-    set:
-      global.serviceMesh.enabled: true
-    asserts:
-      - equal:
-          path: metadata.name
-          value: rel-mcp-gateway-registry-stack-allow-keycloak
-      - equal:
-          path: spec.selector.matchLabels
-          value:
-            app.kubernetes.io/name: keycloak
-            app.kubernetes.io/instance: rel
-            app.kubernetes.io/component: keycloak
-
-  - it: lets the Bitnami Keycloak ServiceAccount reach Bitnami PostgreSQL
-    template: templates/servicemesh-authorizationpolicy.yaml
-    documentIndex: 4
-    set:
-      global.serviceMesh.enabled: true
-    asserts:
-      - equal:
-          path: spec.selector.matchLabels
-          value:
-            app.kubernetes.io/name: postgresql
-            app.kubernetes.io/instance: rel
-      - equal:
-          path: spec.rules[0].from[0].source.principals
-          value: ["cluster.local/ns/default/sa/rel-keycloak"]
-
   - it: selects official-chart Keycloak server pods by component server
     template: templates/servicemesh-authorizationpolicy.yaml
     documentIndex: 3
