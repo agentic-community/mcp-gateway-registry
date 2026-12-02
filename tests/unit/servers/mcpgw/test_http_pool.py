@@ -1052,9 +1052,20 @@ async def test_blocked_target_surfaces_as_a_failed_tool_call(monkeypatch):
     assert result["total_results"] == 0
 
 
-async def test_blocked_target_does_not_reveal_internal_addresses(monkeypatch, caplog):
+@pytest.fixture
+def mcpgw_server():
+    """Import servers.mcpgw.server before the test body runs.
+
+    Its first import calls setup_mcpgw_logging(), which replaces the root log
+    handlers. Inside the test body that would remove pytest's capture handler and
+    leave caplog empty; during fixture setup it does not, because pytest adds the
+    handler for the call phase afterwards.
+    """
+    return _import_server_module()
+
+
+async def test_blocked_target_does_not_reveal_internal_addresses(monkeypatch, caplog, mcpgw_server):
     """The caller gets no host or IP; the operator log keeps the specific reason."""
-    mcpgw_server = _import_server_module()
     monkeypatch.setattr(mcpgw_server, "REGISTRY_API_TOKEN", "placeholder-token")
     monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo("169.254.169.254"))
 

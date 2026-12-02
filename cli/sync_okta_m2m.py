@@ -86,9 +86,9 @@ async def main():
         logger.info(f"Total synced: {result['synced_count']} clients")
 
         if result["errors"]:
-            logger.warning(f"\nErrors encountered: {len(result['errors'])}")
+            logger.error(f"\nErrors encountered: {len(result['errors'])}")
             for error in result["errors"]:
-                logger.warning(f"  - {error}")
+                logger.error(f"  - {error}")
 
         # Display synced clients
         logger.info("\nSynced clients:")
@@ -96,6 +96,10 @@ async def main():
         for client in clients:
             logger.info(f"  - {client.name} (ID: {client.client_id}, Groups: {client.groups})")
 
+        if result["errors"]:
+            # Report a partial sync as a failure, so automation sees it.
+            logger.error(f"\nSync finished with {len(result['errors'])} error(s)")
+            sys.exit(1)
         logger.info("\n✓ Sync successful!")
 
     except Exception as e:

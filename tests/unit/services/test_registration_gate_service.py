@@ -1364,6 +1364,8 @@ class TestAcquireOAuth2Token:
             token = await _acquire_oauth2_token()
 
         assert token == "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9"
+        # The settings stub's gate timeout, passed per request on the pooled client.
+        assert mock_client.post.call_args.kwargs["timeout"] == 5
 
     async def test_includes_scope_when_configured(self):
         """Scope parameter is included in form data when set."""

@@ -155,6 +155,7 @@ import os
 import re
 import socket
 import ssl
+import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -204,16 +205,28 @@ def _get_settings() -> Settings:
 
 @dataclass(frozen=True)
 class _StandaloneEgressSettings:
-    """The pool settings the plain clients read, from the environment alone.
+    """The settings the plain clients read, from the environment alone.
 
-    Defaults match ``registry.core.config.Settings`` (a test pins the parity).
-    Holds no SSRF allowlist fields, so a guarded client built on it fails closed.
+    Defaults and bounds match ``registry.core.config.Settings`` (a test pins the
+    parity). ``openapi_mcp_internal_url`` is here so the openapi-mcp container
+    host stays reserved in the SSRF guard. The SSRF allowlist fields are absent,
+    so a guarded profile that needs them fails closed.
     """
 
     egress_http_pool_max_connections: int = 100
     egress_http_pool_max_keepalive: int = 20
     egress_http_pool_keepalive_expiry_seconds: float = 30.0
     egress_http_pool_connect_retries: int = 1
+    openapi_mcp_internal_url: str = "http://openapi-mcp:9876"
+
+
+# Bounds for each pool variable, the same as the registry's Settings fields.
+_STANDALONE_POOL_BOUNDS: dict[str, tuple[float, float]] = {
+    "EGRESS_HTTP_POOL_MAX_CONNECTIONS": (1, 10000),
+    "EGRESS_HTTP_POOL_MAX_KEEPALIVE": (0, 10000),
+    "EGRESS_HTTP_POOL_KEEPALIVE_EXPIRY_SECONDS": (0, 600),
+    "EGRESS_HTTP_POOL_CONNECT_RETRIES": (0, 5),
+}
 
 
 def _env_number(
@@ -221,7 +234,7 @@ def _env_number(
     default: float,
     cast: type,
 ) -> float:
-    """Read a numeric environment variable, failing loudly on a bad value."""
+    """Read a bounded numeric environment variable, failing loudly on a bad value."""
     raw = (os.environ.get(name) or "").strip()
     if not raw:
         return default
@@ -229,8 +242,9 @@ def _env_number(
         value = cast(raw)
     except ValueError as e:
         raise ValueError(f"{name}={raw!r} is not a valid {cast.__name__}") from e
-    if value < 0:
-        raise ValueError(f"{name}={raw!r} must not be negative")
+    low, high = _STANDALONE_POOL_BOUNDS[name]
+    if not low <= value <= high:
+        raise ValueError(f"{name}={raw!r} must be between {low:g} and {high:g}")
     return value
 
 
@@ -238,16 +252,29 @@ def use_standalone_egress_settings() -> None:
     """Configure the plain egress clients from the environment alone.
 
     For a standalone tool (``cli/sync_okta_m2m.py``) that calls registry code but
-    cannot build the registry's ``Settings``, which requires ``SECRET_KEY`` and
+    cannot build the registry's ``Settings``, which require ``SECRET_KEY`` and
     the rest of the registry configuration. Reads the four ``EGRESS_HTTP_POOL_*``
-    variables with the registry's defaults, clamping keep-alive to the connection
-    limit as the registry does. Call once at startup, before any request. Guarded
-    clients are not supported on these settings and fail closed.
+    variables with the registry's defaults and bounds, clamping keep-alive to the
+    connection limit as the registry does, and ``OPENAPI_MCP_INTERNAL_URL`` so the
+    openapi-mcp host stays reserved. Call once at startup, before any request.
+
+    Refuses to run in a process that already has settings (the registry, the
+    auth-server, or a test that set them), so it can never replace a server's
+    SSRF configuration. Guarded profiles that read the SSRF allowlists fail
+    closed on these settings.
 
     Raises:
-        ValueError: If a pool variable is not a valid non-negative number.
+        RuntimeError: If settings are already configured or the registry's
+            settings module is loaded.
+        ValueError: If a pool variable is not a number or is out of bounds.
     """
     global settings
+    if settings is not None or sys.modules.get("registry.core.config") is not None:
+        raise RuntimeError(
+            "use_standalone_egress_settings() is for standalone tools only: this "
+            "process already has the registry's settings, and replacing them would "
+            "change its SSRF configuration"
+        )
     defaults = _StandaloneEgressSettings()
     max_connections = int(
         _env_number(
@@ -272,7 +299,13 @@ def use_standalone_egress_settings() -> None:
                 "EGRESS_HTTP_POOL_CONNECT_RETRIES", defaults.egress_http_pool_connect_retries, int
             )
         ),
+        openapi_mcp_internal_url=(os.environ.get("OPENAPI_MCP_INTERNAL_URL") or "").strip()
+        or defaults.openapi_mcp_internal_url,
     )
+    # Nothing can be cached from registry settings here (the guard above), but an
+    # allowlist built earlier from the environment must not outlive the switch.
+    for cached in (_skill_allowlist, _proxy_allowlist, _credentialed_oauth_allowlist):
+        cached.cache_clear()
 
 
 # Default connect/read timeout applied to guarded fetches when a caller does not
@@ -2857,6 +2890,7 @@ _POOLED_CLIENT_LOCKED_ATTRIBUTES: frozenset[str] = frozenset(
         "event_hooks",
         "follow_redirects",
         "headers",
+        "max_redirects",
         "params",
         "timeout",
     }

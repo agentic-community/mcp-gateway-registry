@@ -110,6 +110,9 @@ class TestRunCheckOnce:
         assert state.latest == "1.24.4"
         assert state.update_available is True
         assert state.release_notes_url == "https://github.com/x/y/releases/tag/1.24.4"
+        from registry.core.update_check import HTTP_TIMEOUT_SECONDS
+
+        assert mock_client.get.call_args.kwargs["timeout"] == HTTP_TIMEOUT_SECONDS
         assert state.checked_at is not None
 
     @pytest.mark.asyncio

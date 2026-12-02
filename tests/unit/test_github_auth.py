@@ -228,6 +228,7 @@ class TestTokenExchange:
                 "https://github.com/owner/repo", allow_global_credentials=True
             )
             assert headers == {"Authorization": "Bearer ghs_installation_token_abc"}
+            assert mock_client.post.call_args.kwargs["timeout"] == 10
 
     @patch("registry.services.github_auth.settings")
     async def test_cached_token_reused(self, mock_settings, rsa_private_key_pem):

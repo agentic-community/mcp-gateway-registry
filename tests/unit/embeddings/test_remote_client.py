@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 from registry.embeddings.client import (
+    DEFAULT_REQUEST_TIMEOUT_SECONDS,
     LiteLLMClient,
     RemoteEmbeddingsClient,
 )
@@ -106,6 +107,7 @@ class TestCredentials:
         client.encode(["b"])
         assert mock_post.call_args.kwargs["headers"]["Authorization"] == "Bearer fresh-token"
         assert provider.call_count == 2
+        assert mock_post.call_args.kwargs["timeout"] == DEFAULT_REQUEST_TIMEOUT_SECONDS
 
     @patch("registry.embeddings.adapters._post")
     def test_static_key_used_without_provider(self, mock_post):

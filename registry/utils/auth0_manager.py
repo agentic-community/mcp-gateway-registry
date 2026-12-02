@@ -554,26 +554,32 @@ async def update_auth0_user_groups(
     all_roles = {r.get("name"): r.get("id") for r in all_roles_resp.json()}
 
     target_role_ids = [all_roles[group] for group in groups if group in all_roles]
+    # Change only what differs, so a role the user keeps is never briefly lost.
+    remove_role_ids = [role_id for role_id in current_role_ids if role_id not in target_role_ids]
+    add_role_ids = [role_id for role_id in target_role_ids if role_id not in current_role_ids]
 
-    # Remove current roles. httpx's delete() takes no body, so a DELETE that
-    # carries one goes through request().
-    if current_role_ids:
-        await client.request(
+    # Remove first, and stop if Auth0 refuses: adding the new roles after a failed
+    # removal would leave the user holding both sets while this call reports
+    # success, and the caller audits that result. httpx's delete() takes no body,
+    # so a DELETE that carries one goes through request().
+    if remove_role_ids:
+        remove_resp = await client.request(
             "DELETE",
             f"{base_url}/users/{user_id}/roles",
             headers=headers,
-            json={"roles": current_role_ids},
+            json={"roles": remove_role_ids},
             timeout=_ADMIN_API_TIMEOUT_SECONDS,
         )
+        remove_resp.raise_for_status()
 
-    # Add target roles
-    if target_role_ids:
-        await client.post(
+    if add_role_ids:
+        add_resp = await client.post(
             f"{base_url}/users/{user_id}/roles",
             headers=headers,
-            json={"roles": target_role_ids},
+            json={"roles": add_role_ids},
             timeout=_ADMIN_API_TIMEOUT_SECONDS,
         )
+        add_resp.raise_for_status()
 
     logger.info(f"Updated roles (groups) for Auth0 user {username_or_id}: {groups}")
     return {"username": username_or_id, "groups": groups}

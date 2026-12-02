@@ -107,6 +107,7 @@ class TestEmbeddingsTokenProviderGetToken:
         assert call_kwargs[1]["data"]["client_id"] == "test-client"
         assert call_kwargs[1]["data"]["client_secret"] == "test-secret"
         assert call_kwargs[1]["data"]["scope"] == "api://test/.default"
+        assert call_kwargs[1]["timeout"] == 5
 
     @patch("registry.embeddings.token_provider.shared_plain_client")
     def test_raises_on_malformed_response(self, mock_client_class):

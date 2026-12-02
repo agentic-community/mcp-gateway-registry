@@ -30,7 +30,7 @@ The flag applies to every guarded egress path, so one setting covers the health 
 
 ### Calls to operator-configured services
 
-The same flag also routes the calls the gateway makes to services named in its own configuration rather than by a registrant. These go through the plain pooled client, which does no SSRF denial and no pinning, because their targets are often in-cluster:
+The same flag also routes the calls the gateway makes to services named in its own configuration rather than by a registrant. Almost all of them go through the plain pooled client, which does no SSRF denial and no pinning, because their targets are often in-cluster. Entra ID sign-in is the exception: its token exchange uses the guarded credentialed-OAuth client. Both follow the flag the same way:
 
 - IdP calls: browser sign-in, JWKS and discovery, token refresh, M2M tokens, userinfo, the user and group admin APIs for Keycloak, Okta, Entra ID, Auth0 and PingFederate, and the Okta and Auth0 M2M client sync
 - registration webhooks, the registration gate and its OAuth2 token, the ANS API, the GitHub App token and the GitHub release check

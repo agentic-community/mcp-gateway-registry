@@ -155,6 +155,7 @@ def _pooled_clients() -> list[httpx.AsyncClient]:
         ("event_hooks", {"request": [], "response": []}),
         ("timeout", 99.0),
         ("follow_redirects", True),
+        ("max_redirects", 50),
     ],
 )
 async def test_pooled_client_refuses_shared_attribute_reassignment(attribute, value):

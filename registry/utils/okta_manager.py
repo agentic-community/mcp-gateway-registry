@@ -7,7 +7,9 @@ in Okta using the Okta Admin API.
 import logging
 import os
 from typing import Any
+from urllib.parse import urlsplit
 
+from ..common.log_redaction import redact_url
 from .url_guard import (
     HTTPResponse,
     shared_plain_async_client,
@@ -47,6 +49,43 @@ def _get_base_url() -> str:
     """Get Okta Admin API base URL."""
     domain = OKTA_DOMAIN.replace("https://", "").rstrip("/")
     return f"https://{domain}/api/v1"
+
+
+def _next_page_url(
+    response: HTTPResponse,
+    base_url: str,
+) -> str | None:
+    """Return the response's ``Link: rel=next`` URL, or None on the last page.
+
+    Each page request carries the SSWS admin token, so the next URL must stay on
+    the configured Okta origin and under its API path. A link anywhere else is
+    refused rather than followed or silently dropped, because dropping it would
+    truncate the listing without an error.
+
+    Raises:
+        ValueError: If the next link points outside the configured Okta API.
+    """
+    next_url = response.links.get("next", {}).get("url")
+    if not next_url:
+        return None
+    link = urlsplit(next_url)
+    base = urlsplit(base_url)
+    if (
+        link.scheme.lower() != base.scheme.lower()
+        or link.hostname != base.hostname
+        or link.port != base.port
+        or link.username
+        or link.password
+        or ".." in link.path.split("/")
+        or not (link.path == base.path or link.path.startswith(f"{base.path}/"))
+    ):
+        logger.warning(
+            "Refusing an Okta pagination link outside %s (got %s)",
+            base_url,
+            redact_url(next_url),
+        )
+        raise ValueError("Okta returned a pagination link outside the configured Okta API")
+    return next_url
 
 
 def _check_rate_limit(response: HTTPResponse) -> None:
@@ -107,7 +146,7 @@ async def list_okta_users(
         page_users = response.json()
         users.extend(page_users)
 
-        url = response.links.get("next", {}).get("url")
+        url = _next_page_url(response, base_url)
         params = {}
 
     # Transform to common format
@@ -294,7 +333,7 @@ async def list_okta_groups() -> list[dict[str, Any]]:
         page_groups = response.json()
         groups.extend(page_groups)
 
-        url = response.links.get("next", {}).get("url")
+        url = _next_page_url(response, base_url)
         params = {}
 
     result = [
@@ -544,23 +583,27 @@ async def update_okta_user_groups(
 
     target_names = set(groups)
 
-    # Remove from groups not in target
+    # Remove from groups not in target. Stop at the first refusal: adding groups
+    # after a failed removal would leave the user in both sets while this call
+    # reports success, and the caller audits that result.
     for name, gid in current_groups.items():
         if name not in target_names:
-            await client.delete(
+            remove_resp = await client.delete(
                 f"{base_url}/groups/{gid}/users/{user_id}",
                 headers=headers,
                 timeout=_ADMIN_API_TIMEOUT_SECONDS,
             )
+            remove_resp.raise_for_status()
 
     # Add to groups in target but not current
     for name in target_names:
         if name not in current_groups and name in all_groups:
-            await client.put(
+            add_resp = await client.put(
                 f"{base_url}/groups/{all_groups[name]}/users/{user_id}",
                 headers=headers,
                 timeout=_ADMIN_API_TIMEOUT_SECONDS,
             )
+            add_resp.raise_for_status()
 
     logger.info(f"Updated groups for Okta user {username_or_id}: {groups}")
     return {"username": username_or_id, "groups": groups}

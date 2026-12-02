@@ -24,7 +24,11 @@ BASE_URL = "https://tenant.example/api/v2"
 def _admin_api(
     current_role_ids: list[str],
     seen: list[httpx.Request],
+    status: dict[str, int] | None = None,
 ):
+    """Mock the Auth0 role endpoints. ``status`` overrides the DELETE/POST status."""
+    status = status or {}
+
     def _handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         path = request.url.path
@@ -33,10 +37,14 @@ def _admin_api(
         if request.method == "GET" and path == "/api/v2/roles":
             return httpx.Response(
                 200,
-                json=[{"name": "devs", "id": "r-devs"}, {"name": "ops", "id": "r-ops"}],
+                json=[
+                    {"name": "devs", "id": "r-devs"},
+                    {"name": "ops", "id": "r-ops"},
+                    {"name": "admins", "id": "r-admin"},
+                ],
             )
         if path == "/api/v2/users/u1/roles" and request.method in ("DELETE", "POST"):
-            return httpx.Response(204)
+            return httpx.Response(status.get(request.method, 204))
         return httpx.Response(404)
 
     return url_guard._PooledAsyncClient(transport=httpx.MockTransport(_handler))
@@ -90,3 +98,50 @@ async def test_no_delete_is_sent_when_the_user_has_no_roles():
     assert _calls(seen, "DELETE") == []
     [post] = _calls(seen, "POST")
     assert json.loads(post.content) == {"roles": ["r-ops"]}
+
+
+async def test_a_kept_role_is_neither_removed_nor_re_added():
+    seen: list[httpx.Request] = []
+    client = _admin_api(["r-devs", "r-admin"], seen)
+
+    await _update(client, ["devs", "ops"])
+    await client.aclose()
+
+    [delete] = _calls(seen, "DELETE")
+    assert json.loads(delete.content) == {"roles": ["r-admin"]}
+    [post] = _calls(seen, "POST")
+    assert json.loads(post.content) == {"roles": ["r-ops"]}
+
+
+async def test_nothing_is_sent_when_the_roles_already_match():
+    seen: list[httpx.Request] = []
+    client = _admin_api(["r-devs"], seen)
+
+    await _update(client, ["devs"])
+    await client.aclose()
+
+    assert _calls(seen, "DELETE") == []
+    assert _calls(seen, "POST") == []
+
+
+@pytest.mark.parametrize("status", [403, 429, 500])
+async def test_a_refused_removal_fails_and_adds_nothing(status):
+    """A user must never keep an old role (say, admin) while the call reports success."""
+    seen: list[httpx.Request] = []
+    client = _admin_api(["r-admin"], seen, status={"DELETE": status})
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await _update(client, ["devs"])
+    await client.aclose()
+
+    assert len(_calls(seen, "DELETE")) == 1
+    assert _calls(seen, "POST") == []
+
+
+async def test_a_refused_addition_fails():
+    seen: list[httpx.Request] = []
+    client = _admin_api([], seen, status={"POST": 403})
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await _update(client, ["devs"])
+    await client.aclose()
