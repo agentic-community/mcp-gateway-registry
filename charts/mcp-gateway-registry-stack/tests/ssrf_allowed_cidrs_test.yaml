@@ -141,3 +141,73 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "registry.app.gatewayProxyAllowPrivateTargets is true but global.gatewayProxyAllowPrivateTargets is false"
+
+  # BUILTIN_PROXY_ALLOWED_QUERY_PARAMS: the registry health check and the
+  # auth-server MCP proxy hop compare the same built-in URL identities, so both
+  # services must ignore the same query parameter names.
+  - it: global.builtinProxyAllowedQueryParams reaches both services
+    templates:
+      - charts/registry/templates/deployment.yaml
+      - charts/auth-server/templates/deployment.yaml
+    set:
+      global:
+        builtinProxyAllowedQueryParams: "codemode"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BUILTIN_PROXY_ALLOWED_QUERY_PARAMS
+            value: "codemode"
+
+  - it: global.builtinProxyAllowedQueryParams wins over the subchart value
+    templates:
+      - charts/registry/templates/deployment.yaml
+    set:
+      global:
+        builtinProxyAllowedQueryParams: "codemode"
+      registry:
+        app:
+          builtinProxyAllowedQueryParams: "codemode"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: BUILTIN_PROXY_ALLOWED_QUERY_PARAMS
+            value: "codemode"
+
+  - it: refuses a registry-only builtinProxyAllowedQueryParams
+    templates:
+      - templates/validate-values.yaml
+    set:
+      registry:
+        app:
+          builtinProxyAllowedQueryParams: "codemode"
+    asserts:
+      - failedTemplate:
+          errorPattern: "registry.app.builtinProxyAllowedQueryParams is \"codemode\" but global.builtinProxyAllowedQueryParams is \"\""
+
+  - it: refuses an auth-server builtinProxyAllowedQueryParams that differs from the global
+    templates:
+      - templates/validate-values.yaml
+    set:
+      global:
+        builtinProxyAllowedQueryParams: "codemode"
+      auth-server:
+        app:
+          builtinProxyAllowedQueryParams: "trace"
+    asserts:
+      - failedTemplate:
+          errorPattern: "auth-server.app.builtinProxyAllowedQueryParams is \"trace\""
+
+  - it: accepts a subchart builtinProxyAllowedQueryParams equal to the global
+    templates:
+      - templates/validate-values.yaml
+    set:
+      global:
+        builtinProxyAllowedQueryParams: "codemode"
+      auth-server:
+        app:
+          builtinProxyAllowedQueryParams: "codemode"
+    asserts:
+      - hasDocuments:
+          count: 0

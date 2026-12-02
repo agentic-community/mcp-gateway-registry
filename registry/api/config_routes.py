@@ -503,6 +503,11 @@ CONFIG_GROUPS: dict[str, dict[str, Any]] = {
             ("a2a_reverse_proxy_enabled", "Enabled", False),
             ("ssrf_allowed_hosts", "SSRF Allowed Hosts", False),
             ("ssrf_allowed_cidrs", "SSRF Allowed CIDRs", False),
+            (
+                "builtin_proxy_allowed_query_params",
+                "Built-in Proxy Allowed Query Params",
+                False,
+            ),
         ],
     },
     "rate_limiting": {

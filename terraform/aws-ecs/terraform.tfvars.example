@@ -1260,6 +1260,16 @@ registry_api_token = "m3zT65wREARMVDToKosg_DgNkKqS_434hNxy3sslGPY"
 # ssrf_allowed_hosts = "flight-booking-agent.mcp-gateway-v2.local"
 # ssrf_allowed_cidrs = ""
 
+# Query parameter names the built-in proxy profiles ignore when matching an
+# outbound URL against their exact identity. The bundled airegistry-tools and
+# openapi-mcp servers are admitted by exact URL identity, query string
+# included, so an MCP client that appends a parameter of its own to every call
+# (commonly "codemode") is refused. Names are case sensitive, plain unreserved
+# tokens; the value is never inspected, any other parameter still fails the
+# match, and the full query still reaches the backend. One value reaches the
+# registry and the auth-server, which must agree. Empty tolerates no query.
+# builtin_proxy_allowed_query_params = "codemode"
+
 # -----------------------------------------------------------------------------
 # Forward-proxy egress. See docs/forward-proxy-egress.md.
 # -----------------------------------------------------------------------------

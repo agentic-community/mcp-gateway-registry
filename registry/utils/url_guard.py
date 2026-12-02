@@ -160,7 +160,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING
-from urllib.parse import urlparse, urlsplit, urlunsplit
+from urllib.parse import unquote_plus, urlparse, urlsplit, urlunsplit
 
 import certifi
 import httpx
@@ -500,6 +500,12 @@ _OPENAPI_MCP_SLUG_PATTERN = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 _OPENAPI_MCP_SLUG_RE = re.compile(rf"^{_OPENAPI_MCP_SLUG_PATTERN}$")
 _OPENAPI_MCP_SERVER_PREFIX = "/s/"
 
+# A query parameter name an exact-identity profile may be configured to
+# tolerate. Unreserved characters only: a percent-encoded or `+`-spelled name
+# would compare differently from the configured one, so it is refused rather
+# than decoded.
+_QUERY_PARAM_NAME_RE = re.compile(r"[A-Za-z0-9._~-]+")
+
 # Nginx metacharacters that must never appear in a proxy_pass_url. A valid URL
 # never legitimately contains these; their presence indicates an attempt to
 # break out of an nginx directive/string context (config injection).
@@ -550,6 +556,17 @@ def _parse_hosts(
 ) -> frozenset[str]:
     """Parse a comma-separated host list into a normalized frozenset."""
     return frozenset(h.strip().lower() for h in (raw or "").split(",") if h.strip())
+
+
+def _parse_query_param_names(
+    raw: str,
+) -> frozenset[str]:
+    """Parse a comma-separated query parameter name list into a frozenset.
+
+    Query parameter names are case sensitive in a URL, so entries keep their
+    case; only surrounding whitespace is stripped and empty entries dropped.
+    """
+    return frozenset(name.strip() for name in (raw or "").split(",") if name.strip())
 
 
 def _parse_cidrs(
@@ -1395,6 +1412,25 @@ def _egress_upstream_allowlist() -> _Allowlist:
     return _Allowlist()
 
 
+def _builtin_proxy_allowed_query_params() -> frozenset[str]:
+    """Query parameter names the built-in proxy profiles tolerate on an identity.
+
+    Empty by default, which keeps the historical behaviour: any query string at
+    all makes the outbound URL a different identity, so the request is refused.
+    An operator opts a name in only because a client library appends it to every
+    call (``codemode`` is the common one) and no configuration could widen the
+    comparison before. Only the NAME is tolerated, the value is never inspected,
+    and the query is still forwarded to the backend untouched.
+
+    Fails closed on a settings object that does not carry a string value, so a
+    partial or mocked configuration tolerates nothing.
+    """
+    raw = getattr(_get_settings(), "builtin_proxy_allowed_query_params", "")
+    if not isinstance(raw, str):
+        return frozenset()
+    return _parse_query_param_names(raw)
+
+
 def _federation_allowlist() -> _Allowlist:
     """Return the peer-federation allowlist: deliberately empty (no bypass).
 
@@ -1421,6 +1457,12 @@ class _Profile:
     # or None to deny every URL. For identities that depend on settings (the
     # openapi-mcp container's per-server paths), where a fixed set cannot work.
     allowed_url_pattern_factory: object | None = None
+    # Callable returning a frozenset of query parameter NAMES the profile
+    # tolerates when it compares an outbound URL against the identities above.
+    # None (every profile but the two built-ins) means no query is tolerated:
+    # the comparison uses the normalized URL exactly as it is, which is what
+    # every profile did before this field existed.
+    allowed_query_param_factory: object | None = None
     require_https: bool = False
     allow_private: bool = False
     # Profiles whose requests carry a secret (client secret, refresh token,
@@ -1439,11 +1481,13 @@ BUILTIN_AIREGISTRY_TOOLS_PROFILE = _Profile(
     name="builtin-airegistry-tools",
     allowlist_factory=_builtin_airegistry_tools_allowlist,
     allowed_url_identities=_BUILTIN_AIREGISTRY_TOOLS_OUTBOUND_IDENTITIES,
+    allowed_query_param_factory=_builtin_proxy_allowed_query_params,
 )
 BUILTIN_OPENAPI_MCP_PROFILE = _Profile(
     name="builtin-openapi-mcp",
     allowlist_factory=_builtin_openapi_mcp_allowlist,
     allowed_url_pattern_factory=_openapi_mcp_outbound_pattern,
+    allowed_query_param_factory=_builtin_proxy_allowed_query_params,
 )
 FEDERATION_PROFILE = _Profile(
     name="federation",
@@ -1668,6 +1712,119 @@ def contains_nginx_metacharacters(
     return any(ch in value for ch in _NGINX_METACHARACTERS)
 
 
+def _query_element_is_ambiguous(
+    element: str,
+) -> bool:
+    """Return True when a query element cannot be read exactly one way.
+
+    An element is removed from the compared identity when its name is
+    allowlisted, so the whole element has to be unambiguous or the removal
+    could take a second parameter out with it. Only the name is matched
+    against the allowlist, and the name alone says nothing about the rest of
+    the element: ``codemode=false%26tenant=other`` carries an allowlisted name
+    and an encoded ``&``.
+
+    The element is decoded once the way the backends decode it (``parse_qsl``
+    semantics, so ``+`` is a space), and the result must contain no separator,
+    no control or format character and no whitespace. That catches the raw
+    spelling and the percent-encoded one together, because decoding leaves a
+    raw character in place. A percent-escape that is not valid UTF-8 is
+    ambiguous by definition, since decoders disagree on it (``%A0`` is a
+    non-breaking space to a latin-1 reader and invalid to a UTF-8 one), so a
+    lossy decode is refused rather than papered over with U+FFFD.
+
+    Args:
+        element: One ``&``-separated element of the normalized query string.
+
+    Returns:
+        True when the element must be refused.
+    """
+    try:
+        decoded = unquote_plus(element, errors="strict")
+    except UnicodeDecodeError:
+        return True
+    return any(
+        character in "&;" or character.isspace() or not character.isprintable()
+        for character in decoded
+    )
+
+
+def _comparable_identity(
+    url: str,
+    normalized: str,
+    profile: _Profile,
+) -> str:
+    """Return the identity to compare, minus the profile's allowlisted query names.
+
+    Mainstream MCP clients append a query parameter of their own to every call,
+    which the exact-identity profiles would otherwise read as a different
+    destination. A profile may name the parameters it tolerates; an element
+    whose name is not one of them stays in the returned string, so it still
+    fails the comparison. The URL actually sent to the backend is untouched:
+    only this comparison ignores the named parameters.
+
+    Only the name is matched against the allowlist, so the whole element has
+    to be readable exactly one way before any of it is removed. Everything
+    else fails closed: an element that contains or decodes to a separator, a
+    control or format character or whitespace
+    (:func:`_query_element_is_ambiguous`), a blank name (an empty element
+    included), a name that is not a plain unreserved token (so no
+    percent-encoding or ``+`` spelling can smuggle a different name past the
+    allowlist), or a repeated name, whose removal would depend on which copy
+    was meant.
+
+    Args:
+        url: The caller's original URL, used only for the error message.
+        normalized: The output of :func:`normalize_url_identity` for that URL.
+        profile: The profile whose allowlist applies.
+
+    Returns:
+        The normalized URL with the allowlisted parameters removed.
+
+    Raises:
+        UrlValidationError: On an ambiguous query string. The message names a
+            parameter name at most, never any part of a value.
+    """
+    if profile.allowed_query_param_factory is None:
+        return normalized
+    parts = urlsplit(normalized)
+    if not parts.query:
+        return normalized
+    allowed: frozenset[str] = profile.allowed_query_param_factory()  # type: ignore[operator]
+    if not allowed:
+        # No name is tolerated, so leave the identity exactly as it was before
+        # this feature existed, ambiguous spellings included: they simply fail
+        # the comparison the caller is about to make.
+        return normalized
+
+    kept: list[str] = []
+    seen: set[str] = set()
+    for element in parts.query.split("&"):
+        if _query_element_is_ambiguous(element):
+            # Only the name is checked against the allowlist below, so an
+            # element carrying a second parameter past that name (a legacy ';'
+            # separator, or an encoded '&' or ';') would be removed from the
+            # identity along with it. Deny rather than guess how the backend
+            # splits and decodes.
+            raise UrlValidationError(
+                url,
+                "query element contains or decodes to a separator, control character or whitespace",
+            )
+        name = element.split("=", 1)[0]
+        if not name:
+            raise UrlValidationError(url, "query string has a parameter with a blank name")
+        if not _QUERY_PARAM_NAME_RE.fullmatch(name):
+            raise UrlValidationError(
+                url, "query string has a parameter name that is not a plain token"
+            )
+        if name in seen:
+            raise UrlValidationError(url, f"query parameter '{name}' is repeated")
+        seen.add(name)
+        if name not in allowed:
+            kept.append(element)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "&".join(kept), ""))
+
+
 def validate_url(
     url: str,
     *,
@@ -1710,14 +1867,17 @@ def validate_url(
         raise UrlValidationError(url, "contains disallowed nginx metacharacters")
 
     normalized = normalize_url_identity(url)
+    # The one place both exact-identity comparisons happen, so the query
+    # allowlist is applied once and covers both built-in profiles.
+    identity = _comparable_identity(url, normalized, profile)
     if (
         profile.allowed_url_identities is not None
-        and normalized not in profile.allowed_url_identities
+        and identity not in profile.allowed_url_identities
     ):
         raise UrlValidationError(url, "URL does not match the selected exact outbound identity")
     if profile.allowed_url_pattern_factory is not None:
         pattern = profile.allowed_url_pattern_factory()  # type: ignore[operator]
-        if pattern is None or not pattern.fullmatch(normalized):
+        if pattern is None or not pattern.fullmatch(identity):
             raise UrlValidationError(
                 url, "URL does not match the selected outbound identity pattern"
             )

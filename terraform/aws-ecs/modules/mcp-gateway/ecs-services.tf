@@ -656,6 +656,13 @@ module "ecs_service_auth" {
           name  = "SSRF_ALLOWED_CIDRS"
           value = var.ssrf_allowed_cidrs
         },
+        # Query parameter names the built-in proxy profiles ignore when
+        # matching an outbound URL against their exact identity. Same value as
+        # the registry, whose health check makes the same comparison.
+        {
+          name  = "BUILTIN_PROXY_ALLOWED_QUERY_PARAMS"
+          value = var.builtin_proxy_allowed_query_params
+        },
         {
           name  = "GATEWAY_PROXY_ALLOW_PRIVATE_TARGETS"
           value = tostring(var.gateway_proxy_allow_private_targets)
@@ -1740,6 +1747,13 @@ module "ecs_service_registry" {
         {
           name  = "SSRF_ALLOWED_CIDRS"
           value = var.ssrf_allowed_cidrs
+        },
+        # Query parameter names the built-in proxy profiles ignore when
+        # matching an outbound URL against their exact identity (e.g.
+        # "codemode"). Same value as the auth-server MCP proxy hop.
+        {
+          name  = "BUILTIN_PROXY_ALLOWED_QUERY_PARAMS"
+          value = var.builtin_proxy_allowed_query_params
         },
         # CIMD (Client ID Metadata Document) publisher (ships disabled by default)
         {
