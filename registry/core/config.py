@@ -940,6 +940,27 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Query parameter names the two built-in proxy profiles tolerate when they
+    # compare an outbound URL against their exact identities. The comparison
+    # includes the query string, so a client library that appends a parameter of
+    # its own to every call makes a valid built-in destination look like a
+    # different one and the request is refused. Default empty: no name is
+    # tolerated and the comparison behaves exactly as it did before.
+    builtin_proxy_allowed_query_params: str = Field(
+        default="",
+        description=(
+            "Comma-separated query parameter names the built-in airegistry-tools "
+            "and OpenAPI MCP proxy profiles ignore when matching an outbound URL "
+            "against their exact identity (e.g. 'codemode'). Names are case "
+            "sensitive and must be plain unreserved tokens. Only the name is matched "
+            "against this list, so the whole element has to be readable exactly one "
+            "way before it is ignored: one that contains or decodes to a separator, a "
+            "control character or whitespace is refused outright. A parameter whose "
+            "name is not listed still fails the match, and the full query is forwarded "
+            "to the backend unchanged. Empty (default) tolerates no query string at all."
+        ),
+    )
+
     # Trusted-IdP allowlist for the credential-bearing OAuth token endpoints used
     # by per-user egress consent. Deliberately separate from ssrf_allowed_hosts:
     # an operator proxy-target bypass must never relax a token POST, so this is

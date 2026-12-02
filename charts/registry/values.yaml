@@ -443,6 +443,19 @@ app:
   # For a standalone install. Under the stack chart set global.ssrfAllowedCidrs,
   # which wins over this value and reaches auth-server and mcpgw too. #2018
   ssrfAllowedCidrs: ""
+  # BUILTIN_PROXY_ALLOWED_QUERY_PARAMS. The bundled airegistry-tools and
+  # openapi-mcp servers are admitted by exact URL identity, and that comparison
+  # includes the query string, so an MCP client that appends a parameter of its
+  # own to every call (commonly "codemode") is refused. List those names here,
+  # comma-separated, to have the comparison ignore them. Case sensitive, plain
+  # unreserved tokens only; only the name is matched against this list, and the
+  # whole element has to be readable exactly one way before it is ignored, so
+  # one that contains or decodes to a separator, a control character or
+  # whitespace is refused. Any other parameter still fails the match, and the
+  # full query still reaches the backend. Must
+  # equal the auth-server's value. For a standalone install; under the stack
+  # chart set global.builtinProxyAllowedQueryParams.
+  builtinProxyAllowedQueryParams: ""
   # Forward-proxy egress for the SSRF-guarded clients (issue #1832). OFF by
   # default. Only needed where the pod has NO direct internet egress and all
   # outbound traffic must traverse a corporate forward proxy.

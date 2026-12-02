@@ -249,6 +249,15 @@ app:
   # denied); prefer ssrfAllowedHosts / ssrfAllowedCidrs. Under the stack chart set
   # global.gatewayProxyAllowPrivateTargets.
   gatewayProxyAllowPrivateTargets: false
+  # BUILTIN_PROXY_ALLOWED_QUERY_PARAMS. Comma-separated query parameter names
+  # the built-in airegistry-tools and openapi-mcp profiles ignore when matching
+  # an outbound URL against their exact identity, for clients that append a
+  # parameter to every call (commonly "codemode"). Must equal the registry's
+  # app.builtinProxyAllowedQueryParams: the health check applies the same
+  # comparison, so a name listed on only one side passes there and fails at
+  # this hop. For a standalone install; under the stack chart set
+  # global.builtinProxyAllowedQueryParams.
+  builtinProxyAllowedQueryParams: ""
 # Authentication Provider Configuration
 # Choose ONE provider: keycloak, entra, okta, auth0, cognito, or pingfederate
 authProvider:

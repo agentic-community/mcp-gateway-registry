@@ -72,6 +72,10 @@ services:
       # private IPs (e.g. docker-network hostnames); mirrors docker-compose.yml.
       - SSRF_ALLOWED_HOSTS=${SSRF_ALLOWED_HOSTS:-}
       - SSRF_ALLOWED_CIDRS=${SSRF_ALLOWED_CIDRS:-}
+      # Query parameter names the built-in proxy profiles ignore when matching
+      # an outbound URL against their exact identity (e.g. "codemode"). Empty
+      # tolerates no query string; must match the auth-server's value.
+      - BUILTIN_PROXY_ALLOWED_QUERY_PARAMS=${BUILTIN_PROXY_ALLOWED_QUERY_PARAMS:-}
       # CIMD (Client ID Metadata Document) publisher -- registry-consumed; default off.
       - CIMD_PUBLISHER_ENABLED=${CIMD_PUBLISHER_ENABLED:-false}
       - CIMD_CACHE_TTL=${CIMD_CACHE_TTL:-3600}
@@ -582,6 +586,11 @@ services:
       - SSRF_ALLOWED_HOSTS=${SSRF_ALLOWED_HOSTS:-}
       - SSRF_ALLOWED_CIDRS=${SSRF_ALLOWED_CIDRS:-}
       - GATEWAY_PROXY_ALLOW_PRIVATE_TARGETS=${GATEWAY_PROXY_ALLOW_PRIVATE_TARGETS:-false}
+      # Query parameter names the built-in proxy profiles ignore when matching
+      # an outbound URL against their exact identity (e.g. "codemode"). The MCP
+      # proxy hop applies the same comparison as the registry's health check,
+      # so this must match the registry's value.
+      - BUILTIN_PROXY_ALLOWED_QUERY_PARAMS=${BUILTIN_PROXY_ALLOWED_QUERY_PARAMS:-}
       # OpenAPI MCP servers (issue #2022): the mcp-proxy hop forwards per-user
       # keys to the openapi-mcp container, so it must recognize the container's
       # exact identity. The auth server never gets OPENAPI_MCP_SYNC_SECRET.
