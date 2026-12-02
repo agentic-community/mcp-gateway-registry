@@ -9,11 +9,13 @@ Covers:
     file exclusion.
 """
 
+import json
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from registry.exceptions import SkillUrlValidationError
 from registry.schemas.skill_models import SkillResourceManifest
 from registry.services.skill_service import (
     _classify_resource,
@@ -243,15 +245,16 @@ class TestDiscoverSkillResources:
             response = MagicMock()
             response.status_code = 200
             response.json = MagicMock()
-            # Empty dict so the GitLab pagination loop never starts: a bare
-            # MagicMock would make .get("x-next-page", "") return a truthy
-            # sentinel, and because json() returns one shared list the loop's
-            # payload.extend(payload) would double the list every iteration and
-            # OOM the worker.
+
+            async def chunks():
+                yield json.dumps(response.json()).encode()
+
+            response.aiter_bytes = chunks
             response.headers = {}
 
             client_instance = MagicMock()
-            client_instance.get = AsyncMock(return_value=response)
+            client_instance.stream.return_value.__aenter__ = AsyncMock(return_value=response)
+            client_instance.stream.return_value.__aexit__ = AsyncMock(return_value=False)
             client_instance.__aenter__ = AsyncMock(return_value=client_instance)
             client_instance.__aexit__ = AsyncMock(return_value=False)
             client_cls.return_value = client_instance
@@ -358,33 +361,26 @@ class TestDiscoverSkillResources:
         )
         assert result is None
 
-    async def test_truncated_response_logs_warning(
+    async def test_truncated_response_is_rejected(
         self,
         mock_github_auth,
         mock_async_client,
-        caplog,
     ):
         mock_async_client.json.return_value = _trees_payload(
             [{"type": "blob", "path": "x/r.py", "size": 1}],
             truncated=True,
         )
-        with caplog.at_level(logging.WARNING):
-            manifest = await _discover_skill_resources(
-                "https://github.com/foo/bar/blob/main/x/SKILL.md",
-            )
-        assert manifest is not None
-        assert any("truncated" in m for m in caplog.messages)
+        with pytest.raises(SkillUrlValidationError):
+            await _discover_skill_resources("https://github.com/foo/bar/blob/main/x/SKILL.md")
 
-    async def test_http_error_returns_none(
+    async def test_http_error_rejects_inventory(
         self,
         mock_github_auth,
         mock_async_client,
     ):
         mock_async_client.status_code = 502
-        result = await _discover_skill_resources(
-            "https://github.com/foo/bar/blob/main/x/SKILL.md",
-        )
-        assert result is None
+        with pytest.raises(SkillUrlValidationError):
+            await _discover_skill_resources("https://github.com/foo/bar/blob/main/x/SKILL.md")
 
     async def test_top_level_array_response_still_works(
         self,
@@ -403,40 +399,15 @@ class TestDiscoverSkillResources:
         assert manifest is not None
         assert {r.path for r in manifest.scripts} == {"r.py"}
 
-    async def test_gitlab_pagination_is_bounded_by_page_cap(
-        self,
-        mock_github_auth,
-    ):
-        # A GitLab server that always echoes x-next-page must not loop forever:
-        # discovery stops after MAX_GITLAB_TREE_PAGES fetches.
-        from registry.services.skill_service import MAX_GITLAB_TREE_PAGES
-
-        response = MagicMock()
-        response.status_code = 200
-        # Fresh list per call: real httpx parses a new list each response, so
-        # the loop's payload.extend(page_payload) appends distinct objects. A
-        # shared return_value list would make payload.extend(payload) double the
-        # list every iteration (exponential blow-up) and OOM before the cap.
-        response.json = MagicMock(
-            side_effect=lambda: [{"type": "blob", "path": "x/r.py", "size": 100}]
-        )
-        response.headers = {"x-next-page": "9"}  # never empty -> would loop forever without the cap
-
-        client_instance = MagicMock()
-        client_instance.get = AsyncMock(return_value=response)
-        client_instance.__aenter__ = AsyncMock(return_value=client_instance)
-        client_instance.__aexit__ = AsyncMock(return_value=False)
-
-        with patch(
-            "registry.services.skill_service.guarded_async_client",
-            return_value=client_instance,
-        ):
+    async def test_gitlab_pagination_cycle_is_rejected(self, mock_github_auth, mock_async_client):
+        mock_async_client.json.return_value = [
+            {"type": "blob", "path": "skills/demo/r.py", "size": 1}
+        ]
+        mock_async_client.headers = {"x-next-page": "9"}
+        with pytest.raises(SkillUrlValidationError):
             await _discover_skill_resources(
-                "https://gitlab.example.com/g/r/-/raw/main/skills/demo/SKILL.md",
+                "https://gitlab.example.com/g/r/-/raw/main/skills/demo/SKILL.md"
             )
-
-        # 1 initial fetch + MAX_GITLAB_TREE_PAGES paginated fetches, no more.
-        assert client_instance.get.await_count == MAX_GITLAB_TREE_PAGES + 1
 
     async def test_github_auth_headers_merged_into_request(
         self,
@@ -490,3 +461,95 @@ class TestDiscoverSkillResources:
             "https://api.github.com/repos/foo/bar/git/trees/main?recursive=1",
             allow_global_credentials=True,
         )
+
+    async def test_unrelated_repository_entries_do_not_fail_discovery(
+        self,
+        mock_github_auth,
+        mock_async_client,
+    ):
+        """Unrelated entries with invalid filenames should not block discovery.
+
+        GitHub discovery requests the whole repository tree, so entries outside
+        the skill directory (vendor/odd#name.md, symlinks, submodules, etc.)
+        should be filtered before validation, not cause registration to fail.
+        """
+        mock_async_client.json.return_value = _trees_payload(
+            [
+                {"type": "blob", "path": "x/SKILL.md", "size": 100},
+                {"type": "blob", "path": "x/r.py", "size": 100},
+                # Out-of-scope entries that would fail validation
+                {"type": "blob", "path": "vendor/odd#name.md", "size": 50},
+                {"type": "blob", "path": "other/link.md", "size": 60, "mode": "120000"},
+                {"type": "commit", "path": "third-party/pkg", "size": 0, "mode": "160000"},
+                {"type": "blob", "path": "other/dup.md", "size": 70},
+                {"type": "blob", "path": "other/dup.md", "size": 70},
+            ]
+        )
+        manifest = await _discover_skill_resources(
+            "https://github.com/foo/bar/blob/main/x/SKILL.md",
+        )
+        assert manifest is not None
+        assert {r.path for r in manifest.scripts} == {"r.py"}
+
+    @pytest.mark.parametrize("limit,should_pass", [(2, True), (1, False)])
+    async def test_entry_budget_counts_only_skill_directory(
+        self,
+        mock_github_auth,
+        mock_async_client,
+        limit,
+        should_pass,
+    ):
+        """Entry budget should count only in-scope files, not unrelated ones.
+
+        A repository with many unrelated files should not exhaust the resource
+        budget. When the skill directory itself exceeds the limit, it should
+        still fail.
+        """
+        mock_async_client.json.return_value = _trees_payload(
+            [
+                # Five out-of-scope entries
+                {"type": "blob", "path": "a/1.md", "size": 10},
+                {"type": "blob", "path": "a/2.md", "size": 10},
+                {"type": "blob", "path": "a/3.md", "size": 10},
+                {"type": "blob", "path": "a/4.md", "size": 10},
+                {"type": "blob", "path": "a/5.md", "size": 10},
+                # In-scope entries
+                {"type": "blob", "path": "x/SKILL.md", "size": 100},
+                {"type": "blob", "path": "x/r.py", "size": 100},
+            ]
+        )
+        with patch("registry.services.skill_service.MAX_RESOURCE_ENTRIES", limit):
+            if should_pass:
+                # limit=2 should pass: 5 out-of-scope don't count, only 2 in-scope
+                manifest = await _discover_skill_resources(
+                    "https://github.com/foo/bar/blob/main/x/SKILL.md",
+                )
+                assert manifest is not None
+                assert {r.path for r in manifest.scripts} == {"r.py"}
+            else:
+                # limit=1 should fail: 2 in-scope entries exceed the budget
+                with pytest.raises(SkillUrlValidationError):
+                    await _discover_skill_resources(
+                        "https://github.com/foo/bar/blob/main/x/SKILL.md",
+                    )
+
+    async def test_invalid_path_inside_skill_directory_is_still_rejected(
+        self,
+        mock_github_auth,
+        mock_async_client,
+    ):
+        """Invalid paths inside the skill directory should still be rejected.
+
+        Reordering validation to come after scoping should not weaken the
+        validation of in-scope files.
+        """
+        mock_async_client.json.return_value = _trees_payload(
+            [
+                {"type": "blob", "path": "x/SKILL.md", "size": 100},
+                {"type": "blob", "path": "x/bad#name.md", "size": 50},
+            ]
+        )
+        with pytest.raises(SkillUrlValidationError):
+            await _discover_skill_resources(
+                "https://github.com/foo/bar/blob/main/x/SKILL.md",
+            )
