@@ -202,6 +202,79 @@ def _get_settings() -> Settings:
     return _resolved
 
 
+@dataclass(frozen=True)
+class _StandaloneEgressSettings:
+    """The pool settings the plain clients read, from the environment alone.
+
+    Defaults match ``registry.core.config.Settings`` (a test pins the parity).
+    Holds no SSRF allowlist fields, so a guarded client built on it fails closed.
+    """
+
+    egress_http_pool_max_connections: int = 100
+    egress_http_pool_max_keepalive: int = 20
+    egress_http_pool_keepalive_expiry_seconds: float = 30.0
+    egress_http_pool_connect_retries: int = 1
+
+
+def _env_number(
+    name: str,
+    default: float,
+    cast: type,
+) -> float:
+    """Read a numeric environment variable, failing loudly on a bad value."""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = cast(raw)
+    except ValueError as e:
+        raise ValueError(f"{name}={raw!r} is not a valid {cast.__name__}") from e
+    if value < 0:
+        raise ValueError(f"{name}={raw!r} must not be negative")
+    return value
+
+
+def use_standalone_egress_settings() -> None:
+    """Configure the plain egress clients from the environment alone.
+
+    For a standalone tool (``cli/sync_okta_m2m.py``) that calls registry code but
+    cannot build the registry's ``Settings``, which requires ``SECRET_KEY`` and
+    the rest of the registry configuration. Reads the four ``EGRESS_HTTP_POOL_*``
+    variables with the registry's defaults, clamping keep-alive to the connection
+    limit as the registry does. Call once at startup, before any request. Guarded
+    clients are not supported on these settings and fail closed.
+
+    Raises:
+        ValueError: If a pool variable is not a valid non-negative number.
+    """
+    global settings
+    defaults = _StandaloneEgressSettings()
+    max_connections = int(
+        _env_number(
+            "EGRESS_HTTP_POOL_MAX_CONNECTIONS", defaults.egress_http_pool_max_connections, int
+        )
+    )
+    max_keepalive = int(
+        _env_number("EGRESS_HTTP_POOL_MAX_KEEPALIVE", defaults.egress_http_pool_max_keepalive, int)
+    )
+    settings = _StandaloneEgressSettings(  # type: ignore[assignment]
+        egress_http_pool_max_connections=max_connections,
+        egress_http_pool_max_keepalive=min(max_keepalive, max_connections),
+        egress_http_pool_keepalive_expiry_seconds=float(
+            _env_number(
+                "EGRESS_HTTP_POOL_KEEPALIVE_EXPIRY_SECONDS",
+                defaults.egress_http_pool_keepalive_expiry_seconds,
+                float,
+            )
+        ),
+        egress_http_pool_connect_retries=int(
+            _env_number(
+                "EGRESS_HTTP_POOL_CONNECT_RETRIES", defaults.egress_http_pool_connect_retries, int
+            )
+        ),
+    )
+
+
 # Default connect/read timeout applied to guarded fetches when a caller does not
 # supply its own. Keeps a hung internal target from tying up a worker.
 _DEFAULT_TIMEOUT_SECONDS: float = 15.0
@@ -2463,8 +2536,10 @@ def _plain_proxy_route(
     # sends the absolute URI and merges headers, handing the secret to the
     # proxy. An in-cluster http IdP never reaches here, it resolved private.
     if request.url.scheme != "https":
+        # Redacted: the query can carry a credential (the logout call sends
+        # id_token_hint there), and callers log this error.
         raise UrlValidationError(
-            str(request.url),
+            redact_url(str(request.url)),
             "refusing an http target through a forward proxy on the plain "
             "egress client (an IdP token request carries a client secret, "
             "which the proxy would see in cleartext). Use https, or add this "
@@ -2589,7 +2664,10 @@ class PlainProxyRoutedTransport(_SyncProxyDelegateMixin, httpx.HTTPTransport):
 # User-Agent the caller passes (per client or per request) wins, which is how the
 # MCP proxy hop keeps relaying the end client's own User-Agent.
 _USER_AGENT_PRODUCT: str = "mcp-gateway-registry"
-_USER_AGENT_COMPONENT_PATTERN: re.Pattern[str] = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+_USER_AGENT_COMPONENT_PATTERN: re.Pattern[str] = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+# A version outside this pattern (a bad BUILD_VERSION, say) is sent as "unknown":
+# a non-ASCII or CR/LF value would make every outbound request fail to build.
+_USER_AGENT_VERSION_PATTERN: re.Pattern[str] = re.compile(r"[A-Za-z0-9.+_-]{1,64}")
 _user_agent_component: str | None = None
 
 
@@ -2605,7 +2683,7 @@ def set_egress_user_agent_component(
         ValueError: If ``name`` is not a short lower-case token.
     """
     global _user_agent_component
-    if not _USER_AGENT_COMPONENT_PATTERN.match(name):
+    if not _USER_AGENT_COMPONENT_PATTERN.fullmatch(name):
         raise ValueError(
             f"invalid egress User-Agent component {name!r}: use 1 to 32 lower-case "
             "letters, digits or hyphens"
@@ -2615,13 +2693,17 @@ def set_egress_user_agent_component(
 
 
 def _egress_version() -> str:
-    """Return the gateway version for the User-Agent."""
+    """Return the gateway version for the User-Agent, or "unknown" if it is unsafe."""
     try:
         from ..version import __version__
+
+        version = __version__
     except ImportError:
         # The openapi-mcp image copies url_guard without registry/version.py.
-        return (os.environ.get("BUILD_VERSION") or "").strip() or "unknown"
-    return __version__
+        version = (os.environ.get("BUILD_VERSION") or "").strip()
+    if not _USER_AGENT_VERSION_PATTERN.fullmatch(version):
+        return "unknown"
+    return version
 
 
 def egress_user_agent() -> str:
@@ -2760,6 +2842,7 @@ RequestError: TypeAlias = httpx.RequestError
 TimeoutException: TypeAlias = httpx.TimeoutException
 ConnectError: TypeAlias = httpx.ConnectError
 TransportError: TypeAlias = httpx.TransportError
+InvalidURL: TypeAlias = httpx.InvalidURL
 HTTPResponse: TypeAlias = httpx.Response
 AsyncHTTPClient = TypeAliasType("AsyncHTTPClient", httpx.AsyncClient)
 HTTPClient = TypeAliasType("HTTPClient", httpx.Client)

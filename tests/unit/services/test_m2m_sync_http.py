@@ -94,6 +94,29 @@ class TestOktaApplications:
             with pytest.raises(ValueError, match="Okta API request failed"):
                 await _okta_sync()._get_okta_applications()
 
+    async def test_non_utf8_body_becomes_value_error(self):
+        get = AsyncMock(
+            return_value=httpx.Response(
+                200,
+                content=b"\xff\xfe",
+                headers={"content-type": "application/json; charset=utf-8"},
+                request=httpx.Request("GET", "https://dev-123.okta.com/api/v1/apps"),
+            )
+        )
+        with patch.object(
+            okta_m2m_sync, "shared_plain_async_client", return_value=_pooled(get=get)
+        ):
+            with pytest.raises(ValueError, match="Okta API request failed"):
+                await _okta_sync()._get_okta_applications()
+
+    async def test_malformed_url_becomes_value_error(self):
+        get = AsyncMock(side_effect=httpx.InvalidURL("bad url"))
+        with patch.object(
+            okta_m2m_sync, "shared_plain_async_client", return_value=_pooled(get=get)
+        ):
+            with pytest.raises(ValueError, match="Okta API request failed"):
+                await _okta_sync()._get_okta_applications()
+
 
 class TestAuth0ManagementApi:
     async def test_token_request_uses_the_pooled_client(self):

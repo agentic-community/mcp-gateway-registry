@@ -1093,3 +1093,18 @@ def test_the_pooled_client_sends_the_gateway_user_agent():
     user_agent = http_pool.shared_async_client().headers["user-agent"]
     assert user_agent.startswith("mcp-gateway-registry/")
     assert user_agent.endswith(" (mcpgw)")
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("1.39.0", "mcp-gateway-registry/1.39.0 (mcpgw)"),
+        (" 1.39.0 ", "mcp-gateway-registry/1.39.0 (mcpgw)"),
+        (None, "mcp-gateway-registry/unknown (mcpgw)"),
+        ("", "mcp-gateway-registry/unknown (mcpgw)"),
+        ("1.39.0\r\nX-Injected: 1", "mcp-gateway-registry/unknown (mcpgw)"),
+        ("1.39.0-é", "mcp-gateway-registry/unknown (mcpgw)"),
+    ],
+)
+def test_the_user_agent_version_is_clamped_to_safe_characters(raw, expected):
+    assert http_pool._user_agent(raw) == expected

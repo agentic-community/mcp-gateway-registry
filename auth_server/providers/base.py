@@ -1,7 +1,6 @@
 """Base authentication provider interface."""
 
 import copy
-import json
 import logging
 import os
 import ssl
@@ -19,6 +18,7 @@ from registry.utils.url_guard import (
     HTTPClient,
     HTTPError,
     HTTPResponse,
+    InvalidURL,
     shared_plain_client,
 )
 
@@ -44,12 +44,16 @@ PROVIDER_HTTP_TIMEOUT_SECONDS: float = 10.0
 _CA_BUNDLE_ENV_VARS: tuple[str, ...] = ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
 
 # What a provider catches around an IdP call. `requests` raised RequestException
-# for transport, status and body-decode errors alike, so one except clause caught
-# all three. This tuple catches the same three on the pooled client, plus the
-# plain client's refusal to send a public plain-http target through the proxy.
+# for transport, status, malformed-URL and body-decode errors alike, so one except
+# clause caught them all. This tuple catches the same on the pooled client:
+# HTTPError for transport and status, InvalidURL for a malformed IdP URL, and
+# ValueError for a body that is not JSON (json.JSONDecodeError) or not UTF-8
+# (UnicodeDecodeError). UrlValidationError is the plain client's refusal to send
+# a public plain-http target through the proxy.
 PROVIDER_HTTP_ERRORS: tuple[type[Exception], ...] = (
     HTTPError,
-    json.JSONDecodeError,
+    InvalidURL,
+    ValueError,
     UrlValidationError,
 )
 
@@ -124,9 +128,14 @@ def provider_http_post(
     """POST to an IdP ``url``, with the provider timeout unless one is passed.
 
     Redirects are not followed, so a token request's client secret is never
-    re-sent to a redirect target. Errors are the ones in ``PROVIDER_HTTP_ERRORS``.
+    re-sent to a redirect target. A ``None`` value in a ``data`` mapping is left
+    out, as `requests` did; httpx would send it as an empty field. Errors are the
+    ones in ``PROVIDER_HTTP_ERRORS``.
     """
     kwargs.setdefault("timeout", PROVIDER_HTTP_TIMEOUT_SECONDS)
+    data = kwargs.get("data")
+    if isinstance(data, dict):
+        kwargs["data"] = {key: value for key, value in data.items() if value is not None}
     return provider_http_client().post(url, **kwargs)
 
 

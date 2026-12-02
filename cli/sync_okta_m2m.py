@@ -15,6 +15,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from registry.services.okta_m2m_sync import OktaM2MSync
+from registry.utils import url_guard
 
 logging.basicConfig(
     level=logging.INFO,
@@ -26,6 +27,11 @@ logger = logging.getLogger(__name__)
 
 async def main():
     """Main function to sync Okta M2M clients."""
+    # The Okta calls use the registry's pooled egress client. This script runs
+    # without the registry's Settings (which require SECRET_KEY), so point the
+    # client at the EGRESS_HTTP_POOL_* environment variables instead.
+    url_guard.use_standalone_egress_settings()
+
     # Get configuration from environment
     mongo_uri = os.getenv("DOCUMENTDB_URI", "mongodb://localhost:27017")
     mongo_db_name = os.getenv("DOCUMENTDB_DB_NAME", "mcp_registry")

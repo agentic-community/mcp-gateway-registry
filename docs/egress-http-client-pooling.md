@@ -17,9 +17,11 @@ All four settings are non-secret and wired across Docker (`.env`), ECS Terraform
 | `EGRESS_HTTP_POOL_MAX_CONNECTIONS` | `100` | Max total connections per pooled client. Bounds FD/ephemeral-port use under burst. Size above expected concurrent MCP streams + short calls. On the auth-server, every in-flight MCP tool call holds one connection of its profile's pool for up to `MCP_PROXY_TIMEOUT`, per worker: ordinary backends share the `proxy` pool, egress-credentialed backends the `egress-upstream` pool. A request beyond the limit waits for a free connection and returns 504 when the timeout passes. |
 | `EGRESS_HTTP_POOL_MAX_KEEPALIVE` | `20` | Max idle keep-alive connections per pooled client. Clamped to `MAX_CONNECTIONS` at startup. |
 | `EGRESS_HTTP_POOL_KEEPALIVE_EXPIRY_SECONDS` | `30` | Idle keep-alive expiry. **Set this below the shortest upstream/LB idle timeout** (see below). |
-| `EGRESS_HTTP_POOL_CONNECT_RETRIES` | `1` | httpx transport connect-establishment retries. |
+| `EGRESS_HTTP_POOL_CONNECT_RETRIES` | `1` | httpx transport connect-establishment retries. A request's timeout applies to each connect attempt, so against an unreachable host a call waits up to `(retries + 1) × timeout` before it fails: with the default, a 10 s IdP call can take about 20 s and the 5 s logout call about 10 s. The calls to operator-configured services moved onto the pool in this release and had no retry before. Set `0` to fail on the first connect failure, which also removes the retry from the sign-in and vend paths. |
 
 Three processes read these settings: the registry, the auth-server, and the `mcpgw` MCP server. Set them identically on all three.
+
+The standalone `cli/sync_okta_m2m.py` reads the same four variables. It calls registry code that uses the plain pooled client but cannot build the registry's settings, which require `SECRET_KEY`, so it configures the pool with `url_guard.use_standalone_egress_settings()` instead.
 
 The registry and the auth-server share the guard/pool code (`registry/utils/url_guard.py` + `registry/core/config.py`). `mcpgw` cannot: its image (`docker/Dockerfile.mcp-server`) copies only `servers/mcpgw/`, so it has no `registry` package and no pydantic `Settings`. It therefore parses the same four env vars itself with bare `os.getenv` in `servers/mcpgw/http_pool.py`, using the same defaults and bounds (including the keep-alive clamp to `MAX_CONNECTIONS`). The pool code on the mcpgw side is duplicated **by necessity, not shared**: a change to one side has to be mirrored to the other by hand.
 

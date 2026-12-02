@@ -104,28 +104,6 @@ def mock_jwks_response() -> dict:
     }
 
 
-@pytest.fixture
-def mock_requests_get(mock_jwks_response):
-    """
-    Mock the providers' IdP GET helper for JWKS endpoint calls.
-
-    Args:
-        mock_jwks_response: JWKS response fixture
-
-    Yields:
-        Mock provider_http_get function
-    """
-    with patch("auth_server.providers.base.provider_http_get") as mock_get:
-        mock_response = MagicMock()
-        mock_response.json.return_value = mock_jwks_response
-        mock_response.raise_for_status.return_value = None
-        mock_response.status_code = 200
-        mock_get.return_value = mock_response
-
-        logger.debug("Mocked provider_http_get for JWKS endpoints")
-        yield mock_get
-
-
 # =============================================================================
 # JWT TOKEN FIXTURES
 # =============================================================================

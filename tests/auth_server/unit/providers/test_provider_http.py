@@ -112,6 +112,47 @@ class TestRequestHelpers:
         assert response.status_code == 307
         assert seen == ["https://idp.example/token"]
 
+    def test_a_malformed_idp_url_is_a_provider_error(self):
+        with patch.dict("os.environ", CA_ENV_CLEARED):
+            with pytest.raises(PROVIDER_HTTP_ERRORS):
+                provider_http_get("http://[::1")
+
+    def test_a_non_utf8_body_is_a_provider_error(self):
+        response = httpx.Response(
+            200,
+            content=b"\xff\xfe not json",
+            headers={"content-type": "application/json; charset=utf-8"},
+            request=httpx.Request("GET", "https://idp.example/jwks"),
+        )
+        with pytest.raises(PROVIDER_HTTP_ERRORS):
+            response.json()
+
+    def test_none_form_values_are_left_out(self):
+        client = MagicMock()
+        with (
+            patch.dict("os.environ", CA_ENV_CLEARED),
+            patch.object(base, "shared_plain_client", return_value=client),
+        ):
+            provider_http_post(
+                "https://idp.example/token",
+                data={"grant_type": "client_credentials", "client_secret": None},
+            )
+        assert client.post.call_args.kwargs["data"] == {"grant_type": "client_credentials"}
+
+    def test_none_values_are_never_sent_on_the_wire(self):
+        seen: list[httpx.Request] = []
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json={})
+
+        with (
+            patch.dict("os.environ", CA_ENV_CLEARED),
+            patch.object(base, "shared_plain_client", return_value=_pooled_with(_handler)),
+        ):
+            provider_http_post("https://idp.example/token", data={"a": "1", "b": None})
+        assert seen[0].content == b"a=1"
+
 
 class TestCaBundle:
     def test_no_bundle_verifies_against_the_default_store(self):
@@ -171,6 +212,8 @@ class TestErrors:
             ),
             json.JSONDecodeError("bad", "doc", 0),
             UrlValidationError("http://idp.example", "refused"),
+            httpx.InvalidURL("bad url"),
+            UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
         ],
     )
     def test_provider_errors_cover_what_requests_used_to_raise(self, error):

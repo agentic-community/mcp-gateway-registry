@@ -1199,6 +1199,21 @@ class TestPlainProxyRoutedTransport:
         assert "NO_PROXY" in str(exc.value)
         assert "cleartext" in str(exc.value)
 
+    async def test_refusal_message_drops_the_query(self):
+        """The logout call sends id_token_hint in the query, and callers log this error."""
+        transport = url_guard.PlainProxyRoutedAsyncTransport()
+        with (
+            patch.dict("os.environ", _proxy_env(), clear=True),
+            _stub_async_dns(PUBLIC_IP),
+        ):
+            with pytest.raises(UrlValidationError) as exc:
+                await transport._proxy_url_for(
+                    httpx.Request("GET", "http://idp.example/logout?id_token_hint=eyJSECRET")
+                )
+        assert "eyJSECRET" not in str(exc.value)
+        assert "id_token_hint" not in str(exc.value)
+        assert "http://idp.example/logout" in str(exc.value)
+
     async def test_public_ip_literal_is_proxied(self):
         transport = url_guard.PlainProxyRoutedAsyncTransport()
         with patch.dict("os.environ", _proxy_env(), clear=True):
@@ -1428,6 +1443,15 @@ class TestPlainProxyRoutedSyncTransport:
                 transport._proxy_url_for(httpx.Request("POST", "http://public-idp.example/token"))
         assert "NO_PROXY" in str(exc.value)
         assert "cleartext" in str(exc.value)
+
+    def test_refusal_message_drops_the_query(self):
+        transport = url_guard.PlainProxyRoutedTransport()
+        with patch.dict("os.environ", _proxy_env(), clear=True), _stub_sync_dns(PUBLIC_IP):
+            with pytest.raises(UrlValidationError) as exc:
+                transport._proxy_url_for(
+                    httpx.Request("POST", "http://idp.example/token?access_token=SECRET2")
+                )
+        assert "SECRET2" not in str(exc.value)
 
     def test_request_is_handed_over_unmodified(self):
         transport = url_guard.PlainProxyRoutedTransport()

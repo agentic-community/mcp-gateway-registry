@@ -99,6 +99,7 @@ import http.cookiejar
 import ipaddress
 import logging
 import os
+import re
 import socket
 from collections.abc import Callable
 from typing import Any
@@ -115,9 +116,22 @@ _DEFAULT_TIMEOUT_SECONDS: float = 15.0
 # User-Agent on every mcpgw egress request, in the same form the registry and
 # auth-server send (registry/utils/url_guard.py egress_user_agent). mcpgw cannot
 # import that module, so the string is built here from the image's BUILD_VERSION.
-_USER_AGENT: str = (
-    f"mcp-gateway-registry/{(os.environ.get('BUILD_VERSION') or '').strip() or 'unknown'} (mcpgw)"
-)
+# A version outside the safe character set is sent as "unknown", as in url_guard:
+# a non-ASCII or CR/LF value would make every request fail to build.
+_USER_AGENT_VERSION_PATTERN: re.Pattern[str] = re.compile(r"[A-Za-z0-9.+_-]{1,64}")
+
+
+def _user_agent(
+    raw_version: str | None,
+) -> str:
+    """Return the mcpgw User-Agent for a raw BUILD_VERSION value."""
+    version = (raw_version or "").strip()
+    if not _USER_AGENT_VERSION_PATTERN.fullmatch(version):
+        version = "unknown"
+    return f"mcp-gateway-registry/{version} (mcpgw)"
+
+
+_USER_AGENT: str = _user_agent(os.environ.get("BUILD_VERSION"))
 
 # Bounds mirror registry/core/config.py's Settings fields so an operator value that
 # the registry accepts behaves identically here (and a typo cannot produce an

@@ -53,7 +53,15 @@ async def test_the_process_component_is_appended():
 
 @pytest.mark.parametrize(
     "name",
-    ["", "Auth-Server", "auth server", "auth\r\nX-Injected: 1", "-leading", "a" * 33],
+    [
+        "",
+        "Auth-Server",
+        "auth server",
+        "auth\r\nX-Injected: 1",
+        "auth-server\n",
+        "-leading",
+        "a" * 33,
+    ],
 )
 async def test_an_unsafe_component_is_refused(name):
     with pytest.raises(ValueError, match="User-Agent component"):
@@ -66,6 +74,30 @@ async def test_version_falls_back_to_build_version_without_registry_version(monk
     monkeypatch.setitem(sys.modules, "registry.version", None)
     monkeypatch.setenv("BUILD_VERSION", "9.9.9")
     assert url_guard._egress_version() == "9.9.9"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["1.2.3\r\nX-Injected: 1", "1.2.3\nX", "1.2.3 beta", "1.2.3-é", "v" * 65],
+)
+async def test_an_unsafe_build_version_is_sent_as_unknown(monkeypatch, raw):
+    monkeypatch.setitem(sys.modules, "registry.version", None)
+    monkeypatch.setenv("BUILD_VERSION", raw)
+    assert url_guard._egress_version() == "unknown"
+
+
+async def test_an_unsafe_registry_version_is_sent_as_unknown(monkeypatch):
+    import registry.version
+
+    monkeypatch.setattr(registry.version, "__version__", "1.2.3\r\nX: y")
+    assert url_guard._egress_version() == "unknown"
+
+
+async def test_a_git_describe_version_is_kept(monkeypatch):
+    import registry.version
+
+    monkeypatch.setattr(registry.version, "__version__", "1.39.0-33-g0b37248e")
+    assert url_guard._egress_version() == "1.39.0-33-g0b37248e"
 
 
 async def test_version_is_unknown_when_nothing_names_it(monkeypatch):
