@@ -3191,6 +3191,38 @@ async def test_scheduler_writes_virtual_mappings_even_when_config_is_unchanged(
     reload_nginx.assert_not_called()
 
 
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_scheduler_skips_lock_and_fetch_when_nginx_updates_disabled(monkeypatch, tmp_path):
+    """When NGINX updates are disabled, _do_reload_if_changed must clear _dirty
+    and return before acquiring _flush_lock or querying the DB."""
+    from registry.core.nginx_service import NginxReloadScheduler
+
+    scheduler = NginxReloadScheduler(debounce_seconds=0.0, poll_external=False)
+    scheduler._dirty = True
+    live = tmp_path / "nginx_rev_proxy.conf"
+
+    disabled_settings = _scheduler_settings(live)
+    disabled_settings.nginx_updates_enabled = False
+    disabled_settings.deployment_mode.value = "registry-only"
+
+    fetch_mock = AsyncMock(return_value={})
+    render_mock = AsyncMock()
+    commit_mock = AsyncMock()
+
+    monkeypatch.setattr(nginx_module, "settings", disabled_settings)
+    monkeypatch.setattr(nginx_module, "_fetch_all_enabled_servers", fetch_mock)
+    monkeypatch.setattr(nginx_module.nginx_service, "render_config", render_mock)
+    monkeypatch.setattr(nginx_module.nginx_service, "_commit_virtual_server_mappings", commit_mock)
+
+    await scheduler._do_reload_if_changed()
+
+    assert scheduler._dirty is False
+    fetch_mock.assert_not_awaited()
+    render_mock.assert_not_awaited()
+    commit_mock.assert_not_awaited()
+
+
 def test_validate_skips_the_repeated_body_size_check():
     """auth_request copies the parent's Content-Length into /validate. Without its
     own `client_max_body_size 0`, nginx's 1m default turned every larger body that
