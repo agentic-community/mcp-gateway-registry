@@ -3785,6 +3785,9 @@ class NginxReloadScheduler:
             await self._do_reload_if_changed()
 
     async def _do_reload_if_changed(self) -> None:
+        if not settings.nginx_updates_enabled:
+            self._dirty = False
+            return
         async with self._flush_lock:
             self._dirty = False
             try:
