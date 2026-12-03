@@ -1034,6 +1034,42 @@ ALBs [publish access logs for each node every 5 minutes](https://docs.aws.amazon
 Wait at least 5 minutes after sending requests and allow extra time for delivery.
 See the [AWS access logging guide](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/enable-access-logging.html) for the permission test and log paths.
 
+### Upgrading Keycloak (25.0 to 26.8.2)
+
+ECS deployments keep the existing Aurora MySQL cluster (`KC_DB=mysql`) and Terraform `moved` blocks preserve resource identity for `aws_ecs_service.keycloak[0]` and `aws_ecs_task_definition.keycloak[0]`. Because Keycloak 26 applies one-way Liquibase schema migrations to Aurora on startup, take a manual snapshot before rolling out the new task definition:
+
+1. **Create a manual Aurora DB cluster snapshot** before applying:
+
+   ```bash
+   aws rds create-db-cluster-snapshot \
+     --db-cluster-identifier "$(terraform output -raw keycloak_db_cluster_id 2>/dev/null || echo YOUR_KEYCLOAK_DB_CLUSTER_ID)" \
+     --db-cluster-snapshot-identifier "keycloak-pre-26-8-2-$(date -u +%Y%m%d%H%M%S)"
+   ```
+
+   Wait until the snapshot status is `available` (`aws rds wait db-cluster-snapshot-available`).
+
+2. **Review the Terraform plan** and confirm `moved` blocks keep your Aurora cluster, KMS keys, and Secrets Manager resources in place while updating the Keycloak ECS task definition image to `quay.io/keycloak/keycloak:26.8.2` (and `KC_HOSTNAME` / `KC_BOOTSTRAP_ADMIN_*` env vars):
+
+   ```bash
+   terraform plan -out=keycloak-upgrade.tfplan
+   ```
+
+3. **Apply and monitor the ECS rollout**:
+
+   ```bash
+   terraform apply keycloak-upgrade.tfplan
+   ```
+
+   Watch the Keycloak ECS service events and CloudWatch logs until the new `26.8.2` task passes its health check and reports startup completion.
+
+4. **Verify discovery metadata** uses your canonical public `KEYCLOAK_EXTERNAL_URL`:
+
+   ```bash
+   curl -sf "$(terraform output -raw keycloak_url)/realms/mcp-gateway/.well-known/openid-configuration" | jq '{issuer, token_endpoint}'
+   ```
+
+5. **Rollback (if needed):** Restore the Aurora cluster from the pre-upgrade snapshot taken in step 1 and pin `keycloak_image_uri` back to your previous `25.0` image URI before running `terraform apply`.
+
 ## Troubleshooting
 
 ### Common Issues

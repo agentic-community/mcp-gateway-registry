@@ -379,7 +379,7 @@ docker compose ps
 
 # Monitor logs to see when Keycloak is ready
 docker compose logs -f keycloak
-# Wait for message: "Keycloak 25.x.x started in xxxms"
+# Wait for message: "Keycloak 26.x.x started in xxxms"
 # Press Ctrl+C to exit logs when you see this message
 ```
 
@@ -563,6 +563,43 @@ http://localhost:8080
 You should see the Keycloak login page. You can log in with:
 - Username: `admin`
 - Password: The `KEYCLOAK_ADMIN_PASSWORD` you set earlier
+
+### Upgrading an Existing Keycloak 25.0 Deployment to 26.8.2
+
+Docker Compose and Podman Compose already run the official `postgres:16-alpine` image on the `keycloak_db_data` volume, so upgrading Keycloak from `25.0` to `26.8.2` preserves your existing realm, users, groups, and clients in place. Keycloak 26 applies a one-way Liquibase schema migration on first boot, so always back up PostgreSQL before starting the new container:
+
+1. **Back up the Keycloak PostgreSQL database** (keep the stack running or leave `keycloak-db` up):
+
+   ```bash
+   # Docker Compose
+   docker compose exec -T keycloak-db \
+     pg_dump -U keycloak -d keycloak -Fc > keycloak-db-kc25-backup.dump
+
+   # Podman Compose
+   podman exec mcp-gateway-registry-keycloak-db-1 \
+     pg_dump -U keycloak -d keycloak -Fc > keycloak-db-kc25-backup.dump
+   ```
+
+2. **Pull the updated repository and restart without removing volumes** (do **not** pass `-v` to `down`, which deletes `keycloak_db_data`):
+
+   ```bash
+   # Docker Compose
+   docker compose up -d keycloak
+
+   # Podman Compose (or run ./build_and_run.sh --podman for the full stack)
+   podman compose -f docker-compose.podman.yml up -d keycloak
+   ```
+
+3. **Wait for the automatic 25 to 26 database migration and verify**:
+
+   ```bash
+   # Docker Compose (port 8080) or Podman Compose (port 18080)
+   curl -sf http://localhost:8080/realms/mcp-gateway/.well-known/openid-configuration | head -c 300
+   ```
+
+4. **Rollback (if needed):** Stop `keycloak`, drop and recreate the `keycloak` database in `keycloak-db`, restore `keycloak-db-kc25-backup.dump` with `pg_restore -U keycloak -d keycloak --clean --if-exists`, and set `KEYCLOAK_VERSION=25.0` in `.env` before starting `keycloak` again.
+
+*(For Kubernetes / Helm deployments migrating from the legacy Bitnami Keycloak chart, follow the dedicated cutover runbook in [charts/mcp-gateway-registry-stack/README.md](../charts/mcp-gateway-registry-stack/README.md#keycloak-database-cutover).)*
 
 ---
 
