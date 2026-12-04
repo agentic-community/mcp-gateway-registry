@@ -13,6 +13,7 @@ from fastapi import HTTPException
 
 from registry.api.server_routes import (
     _build_versions_list,
+    _extract_health_reason,
     _normalize_health_status,
     _validate_visibility_and_groups,
 )
@@ -55,6 +56,38 @@ class TestNormalizeHealthStatus:
         # If none of the substrings match, the original string is returned
         # so the caller's error context is preserved.
         assert _normalize_health_status("startup") == "startup"
+
+
+@pytest.mark.unit
+class TestExtractHealthReason:
+    """Extracts the human-readable failure reason from raw unhealthy/error statuses."""
+
+    def test_extracts_reason_from_unhealthy_prefix(self):
+        assert _extract_health_reason("unhealthy: timeout") == "timeout"
+        assert (
+            _extract_health_reason("unhealthy: backend OAuth not configured")
+            == "backend OAuth not configured"
+        )
+        assert (
+            _extract_health_reason("unhealthy: host could not be resolved")
+            == "host could not be resolved"
+        )
+
+    def test_extracts_reason_from_error_prefix(self):
+        assert _extract_health_reason("error: connection failed") == "connection failed"
+
+    def test_returns_none_for_healthy_and_non_error_statuses(self):
+        assert _extract_health_reason("healthy") is None
+        assert _extract_health_reason("healthy-auth-expired") is None
+        assert _extract_health_reason("unknown") is None
+        assert _extract_health_reason("disabled") is None
+        assert _extract_health_reason(HealthStatus.LOCAL) is None
+
+    def test_returns_none_for_bare_prefix_or_non_string(self):
+        assert _extract_health_reason("unhealthy:") is None
+        assert _extract_health_reason("unhealthy:   ") is None
+        assert _extract_health_reason("unhealthy") is None
+        assert _extract_health_reason(None) is None
 
 
 @pytest.mark.unit
