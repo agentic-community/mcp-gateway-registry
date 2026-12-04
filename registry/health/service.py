@@ -2171,6 +2171,17 @@ class HealthMonitoringService:
 
         # Resolve+cache an OAuth2 client_credentials bearer (no-op unless
         # auth_scheme == 'oauth') for the probe and any triggered tool fetch.
+        #
+        # Same gate as periodic loop(_check_single_service) : report on
+        # incomplete backend OAuth config by name rather than probing.
+        if (server_info.get("auth_scheme") or "none") == "oauth":
+            bo = server_info.get("backend_oauth") or {}
+            if not bo.get("token_url") or not bo.get("client_id"):
+                new_status = "unhealthy: backend OAuth not configured"
+                self.server_health_status[service_path] = new_status
+                last_checked_time = datetime.now(UTC)
+                self.server_last_check_time[service_path] = last_checked_time
+                return new_status, last_checked_time
         server_info = await _with_backend_oauth(server_info)
 
         # Record check time
@@ -2185,7 +2196,7 @@ class HealthMonitoringService:
             return DISCOVERY_IDENTITY_UNCONNECTED, last_checked_time
 
         if not proxy_pass_url:
-            current_status = "error: missing proxy URL"
+            current_status = HealthStatus.UNHEALTHY_MISSING_PROXY_URL
             self.server_health_status[service_path] = current_status
             logger.info(f"Health check skipped for {service_path}: Missing URL.")
             return current_status, last_checked_time
@@ -2239,13 +2250,13 @@ class HealthMonitoringService:
                     )
 
         except httpx.TimeoutException:
-            current_status = "unhealthy: timeout"
+            current_status = HealthStatus.UNHEALTHY_TIMEOUT
             logger.info(f"Health check timeout for {service_path}")
         except httpx.ConnectError:
-            current_status = "error: connection failed"
+            current_status = HealthStatus.UNHEALTHY_CONNECTION_ERROR
             logger.info(f"Health check connection failed for {service_path}")
         except Exception as e:
-            current_status = f"error: {type(e).__name__}"
+            current_status = f"unhealthy: {type(e).__name__}"
             logger.error(
                 f"ERROR: Unexpected error during health check for {service_path} type={type(e).__name__}"
             )

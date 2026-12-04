@@ -64,6 +64,7 @@ const ACCENT = ENTITY_ACCENTS.server;
 function serverHealthDot(
   status: string | undefined,
   isLocal: boolean,
+  healthReason?: string | null, 
 ): { tone: StatusTone; label: string; title?: string } {
   if (isLocal) {
     return {
@@ -78,8 +79,9 @@ function serverHealthDot(
       return { tone: 'emerald', label: 'Healthy' };
     case 'healthy-auth-expired':
       return { tone: 'orange', label: 'Healthy (Auth Expired)' };
-    case 'unhealthy':
-      return { tone: 'red', label: 'Unhealthy' };
+    case 'unhealthy': 
+    // surface the backend failure reason on hover if available (issue 1841)
+      return { tone: 'red', label: 'Unhealthy', title: healthReason ? `Unhealthy: ${healthReason}` : undefined };
     default:
       return { tone: 'amber', label: 'Unknown' };
   }
@@ -126,6 +128,7 @@ export interface Server {
     low_severity?: number;
   } | null;
   status?: 'healthy' | 'healthy-auth-expired' | 'unhealthy' | 'unknown' | 'local';
+  health_reason?: string | null;
   num_tools?: number;
   // MCP Apps: tools that open an interactive page in the chat client.
   num_mcp_app_tools?: number;
@@ -482,6 +485,7 @@ const ServerCard: React.FC<ServerCardProps> = React.memo(({ server, onToggle, on
       if (onServerUpdate && response.data) {
         const updates: Partial<Server> = {
           status: normalizeHealthStatus(response.data.status),
+          health_reason: response.data.health_reason ?? null,
           last_checked_time: response.data.last_checked_iso,
           num_tools: response.data.num_tools
         };
@@ -561,6 +565,7 @@ const ServerCard: React.FC<ServerCardProps> = React.memo(({ server, onToggle, on
           enabled: serverData.is_enabled,
           tags: serverData.tags,
           status: normalizeHealthStatus(serverData.health_status),
+          health_reason: serverData.health_reason ?? null,
           last_checked_time: serverData.last_checked_iso,
           num_tools: serverData.num_tools,
           num_mcp_app_tools: serverData.num_mcp_app_tools,
@@ -673,7 +678,7 @@ const ServerCard: React.FC<ServerCardProps> = React.memo(({ server, onToggle, on
   // Link back to the original server.json on the source registry, if published.
   const ardSourceUrl = server.ard_source_url || server.sync_metadata?.upstream_path;
 
-  const health = serverHealthDot(server.status, isLocal);
+  const health = serverHealthDot(server.status, isLocal, server.health_reason);
 
   return (
     <>

@@ -44,6 +44,7 @@ interface Server {
     low_severity?: number;
   } | null;
   status?: 'healthy' | 'healthy-auth-expired' | 'unhealthy' | 'unknown' | 'local';
+  health_reason?: string | null,
   num_tools?: number;
   // MCP Apps: tools that open an interactive page in the chat client.
   num_mcp_app_tools?: number;
@@ -311,6 +312,7 @@ export const ServerStatsProvider: React.FC<ServerStatsProviderProps> = ({ childr
           rating_details: serverInfo.rating_details || [],
           security_scan: serverInfo.security_scan ?? null,
           status: mapHealthStatus(serverInfo.health_status || 'unknown'),
+          health_reason: serverInfo.health_reason ?? null,
           num_tools: serverInfo.num_tools || 0,
           num_mcp_app_tools: serverInfo.num_mcp_app_tools || 0,
           openapi_server_slug: _openApiServerSlug(serverInfo.metadata),

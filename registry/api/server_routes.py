@@ -338,6 +338,21 @@ def _normalize_health_status(raw_status: Any) -> Any:
     return raw_status
 
 
+def _extract_health_reason(raw_status: Any) -> str | None:
+    """Extract the failure reason from a raw unhealthy/error status string.
+
+    Preserves the detail suffix stripped by _normalize_health_status(), so API
+    callers and UI can surface why a server is unhealthy (issue #1841).
+    """
+    if not isinstance(raw_status, str):
+        return None
+    lower = raw_status.lower()
+    if lower.startswith(("unhealthy:", "error:")):
+        reason = raw_status.split(":", 1)[1].strip()
+        return reason or None
+    return None
+
+
 def _validate_visibility_and_groups(
     visibility: str,
     allowed_groups: str | None,
@@ -1025,6 +1040,7 @@ async def read_root(
             )
 
             normalized_status = _normalize_health_status(health_data["status"])
+            extracted_health_reason = _extract_health_reason(health_data["status"])
 
             service_data.append(
                 {
@@ -1037,6 +1053,7 @@ async def read_root(
                     "num_tools": server_info.get("num_tools", 0),
                     "license": server_info.get("license", "N/A"),
                     "health_status": normalized_status,
+                    "health_reason": extracted_health_reason,
                     "last_checked_iso": health_data["last_checked_iso"],
                     "mcp_endpoint": server_info.get("mcp_endpoint"),
                 }
@@ -1240,6 +1257,7 @@ async def get_servers_json(
             )
 
             normalized_status = _normalize_health_status(health_data["status"])
+            extracted_health_reason = _extract_health_reason(health_data["status"])
 
             # Build versions list if this server has other versions.
             # Local (stdio) servers don't support multi-version routing — the
@@ -1294,6 +1312,7 @@ async def get_servers_json(
                     "num_mcp_app_tools": _num_mcp_app_tools,
                     "license": server_info.get("license", "N/A"),
                     "health_status": normalized_status,
+                    "health_reason": extracted_health_reason,
                     "last_checked_iso": health_data["last_checked_iso"],
                     "mcp_endpoint": server_info.get("mcp_endpoint"),
                     "metadata": project_metadata(server_info.get("metadata", {}), _metadata_paths),
@@ -3839,11 +3858,14 @@ async def refresh_service(
     # Broadcast the updated status
     await health_service.broadcast_health_update(service_path)
 
+    extracted_health_reason = _extract_health_reason(health_status)
+
     logger.info(f"Service '{service_path}' refreshed by user '{user_context['username']}'")
     return {
         "message": f"Service {service_path} refreshed successfully",
         "service_path": service_path,
         "status": health_status,
+        "health_reason": extracted_health_reason,
         "last_checked_iso": last_checked_iso,
         "num_tools": server_info.get("num_tools", 0),
     }
