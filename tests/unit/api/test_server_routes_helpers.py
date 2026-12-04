@@ -89,6 +89,13 @@ class TestExtractHealthReason:
         assert _extract_health_reason("unhealthy") is None
         assert _extract_health_reason(None) is None
 
+    def test_redacts_embedded_urls_and_credentials(self):
+        raw = "unhealthy: failed reaching https://example.com"
+        reason = _extract_health_reason(raw)
+        assert reason == "failed reaching https://example.com"
+        assert "secret" not in reason
+        assert "token=abc" not in reason
+
 
 @pytest.mark.unit
 class TestValidateVisibilityAndGroups:

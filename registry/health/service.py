@@ -94,6 +94,15 @@ def _is_dns_failure(
     return str(getattr(error, "reason", "")).startswith(DNS_FAILURE_REASON_PREFIX)
 
 
+def _status_for_exception(exc: Exception) -> str:
+    """Map a health-check exception to a bounded HealthStatus constant."""
+    if isinstance(exc, httpx.TimeoutException):
+        return HealthStatus.UNHEALTHY_TIMEOUT
+    if isinstance(exc, httpx.ConnectError):
+        return HealthStatus.UNHEALTHY_CONNECTION_ERROR
+    return HealthStatus.UNHEALTHY_ENDPOINT_CHECK_FAILED
+
+
 def _health_server_path(
     server_info: dict,
 ) -> str | None:
@@ -874,7 +883,7 @@ class HealthMonitoringService:
         except httpx.ConnectError:
             new_status = HealthStatus.UNHEALTHY_CONNECTION_ERROR
         except Exception as e:
-            new_status = f"error: {type(e).__name__}"
+            new_status = _status_for_exception(e)
 
         # Update status and timestamp
         self.server_health_status[service_path] = new_status
@@ -1514,7 +1523,7 @@ class HealthMonitoringService:
                         logger.warning(
                             f"SSE endpoint {redact_url(proxy_pass_url)} failed with exception: {type(e).__name__}"
                         )
-                        return False, f"unhealthy: {type(e).__name__}"
+                        return False, _status_for_exception(e)
                 else:
                     logger.info(
                         "[TRACE] Detected MCP endpoint in URL, using standard HTTP handling"
@@ -1541,7 +1550,7 @@ class HealthMonitoringService:
                 logger.warning(
                     f"Health check failed for {redact_url(proxy_pass_url)}: {type(e).__name__}"
                 )
-                return False, f"unhealthy: {type(e).__name__}"
+                return False, _status_for_exception(e)
 
         # Skip health checks for stdio transport (as requested)
         if supported_transports == ["stdio"]:
@@ -1647,7 +1656,7 @@ class HealthMonitoringService:
                 logger.warning(
                     f"Health check failed for {redact_url(endpoint)}: {type(e).__name__}"
                 )
-                return False, f"unhealthy: {type(e).__name__}"
+                return False, _status_for_exception(e)
 
         # Fallback to SSE
         if "sse" in supported_transports:
@@ -2256,7 +2265,7 @@ class HealthMonitoringService:
             current_status = HealthStatus.UNHEALTHY_CONNECTION_ERROR
             logger.info(f"Health check connection failed for {service_path}")
         except Exception as e:
-            current_status = f"unhealthy: {type(e).__name__}"
+            current_status = _status_for_exception(e)
             logger.error(
                 f"ERROR: Unexpected error during health check for {service_path} type={type(e).__name__}"
             )

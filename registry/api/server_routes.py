@@ -342,15 +342,19 @@ def _extract_health_reason(raw_status: Any) -> str | None:
     """Extract the failure reason from a raw unhealthy/error status string.
 
     Preserves the detail suffix stripped by _normalize_health_status(), so API
-    callers and UI can surface why a server is unhealthy (issue #1841).
+    callers and UI can surface why a server is unhealthy (issue #1841),
+    while scrubbing any embedded URLs or credentials through ``redact_url``.
     """
     if not isinstance(raw_status, str):
         return None
     lower = raw_status.lower()
-    if lower.startswith(("unhealthy:", "error:")):
-        reason = raw_status.split(":", 1)[1].strip()
-        return reason or None
-    return None
+    if not lower.startswith(("unhealthy:", "error:")):
+        return None
+    reason = raw_status.split(":", 1)[1].strip()
+    if not reason:
+        return None
+    sanitized_tokens = [redact_url(token) if "://" in token else token for token in reason.split()]
+    return " ".join(sanitized_tokens)
 
 
 def _validate_visibility_and_groups(
