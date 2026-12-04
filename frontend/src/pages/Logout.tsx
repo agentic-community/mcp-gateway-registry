@@ -3,6 +3,11 @@ import { useNavigate } from 'react-router-dom';
 import { CheckCircleIcon } from '@heroicons/react/24/outline';
 import { useUiTitle } from '../hooks/useUiTitle';
 import Button from '../components/Button';
+import type { LoginLocationState } from './Login';
+
+// Tells the login page this is an explicit sign-out, so it shows the provider
+// buttons instead of sending the user straight back to the identity provider.
+const LOGGED_OUT_STATE: LoginLocationState = { loggedOut: true };
 
 const Logout: React.FC = () => {
   const navigate = useNavigate();
@@ -15,7 +20,7 @@ const Logout: React.FC = () => {
   useEffect(() => {
     // Auto redirect to login after 5 seconds
     const timer = setTimeout(() => {
-      navigate('/login');
+      navigate('/login', { state: LOGGED_OUT_STATE });
     }, 5000);
 
     return () => clearTimeout(timer);
@@ -46,7 +51,7 @@ const Logout: React.FC = () => {
               <Button
                 variant="primary"
                 fullWidth
-                onClick={() => navigate('/login')}
+                onClick={() => navigate('/login', { state: LOGGED_OUT_STATE })}
                 className="py-3"
               >
                 Return to Login

@@ -206,6 +206,8 @@ flowchart TD
 
 The registry provides a modern, responsive login interface that dynamically adapts based on available authentication providers.
 
+When exactly one provider is configured, the page skips the button and sends the browser straight to that provider. It still shows the button in two cases: when the OAuth callback returned an `error` parameter, so a misconfigured provider cannot cause a redirect loop, and when the user arrives from the post-logout page, so signing out does not start a new sign-in.
+
 ```mermaid
 graph LR
     subgraph "Login Page (/login)"

@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import React, { useState, useEffect, useRef } from 'react';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import { ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import { useUiTitle } from '../hooks/useUiTitle';
@@ -11,11 +11,41 @@ interface OAuthProvider {
   icon?: string;
 }
 
+/**
+ * Router state the Logout page passes when it sends the user back here, so the
+ * login page can tell an explicit sign-out apart from an expired session.
+ */
+export interface LoginLocationState {
+  loggedOut?: boolean;
+}
+
+const DEFAULT_AUTH_SERVER_URL = 'http://localhost:8888';
+
+/**
+ * Decide whether the login page should skip its provider buttons and send the
+ * browser straight to the identity provider.
+ *
+ * With one provider configured the page has a single button, so clicking it is
+ * the only thing a user can do. The page stays on screen when the OAuth
+ * callback came back with an error (redirecting again would loop on a
+ * misconfigured provider) and right after an explicit sign-out (redirecting
+ * would start a new sign-in the user did not ask for).
+ */
+export const shouldAutoRedirect = (
+  providers: OAuthProvider[],
+  hasError: boolean,
+  loggedOut: boolean
+): boolean => providers.length === 1 && !hasError && !loggedOut;
+
 const Login: React.FC = () => {
   const [error, setError] = useState('');
   const [oauthProviders, setOauthProviders] = useState<OAuthProvider[]>([]);
   const [authServerUrl, setAuthServerUrl] = useState<string>('');
+  const [redirectingTo, setRedirectingTo] = useState<OAuthProvider | null>(null);
+  const autoRedirectStarted = useRef(false);
   const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const loggedOut = Boolean((location.state as LoginLocationState | null)?.loggedOut);
   const uiTitle = useUiTitle();
 
   useEffect(() => {
@@ -24,24 +54,43 @@ const Login: React.FC = () => {
 
   useEffect(() => {
     console.log('[Login] Component mounted, fetching OAuth providers...');
-    fetchAuthConfig();
-    fetchOAuthProviders();
 
     // Check for error parameter from URL (e.g., from OAuth callback)
     const urlError = searchParams.get('error');
     if (urlError) {
       setError(decodeURIComponent(urlError));
     }
-  }, [searchParams]);
 
-    const fetchAuthConfig = async () => {
+    const loadLoginOptions = async () => {
+      const [serverUrl, providers] = await Promise.all([
+        fetchAuthConfig(),
+        fetchOAuthProviders(),
+      ]);
+      if (autoRedirectStarted.current) {
+        return;
+      }
+      if (shouldAutoRedirect(providers, Boolean(urlError), loggedOut)) {
+        autoRedirectStarted.current = true;
+        console.log('[Login] Single provider configured, redirecting to', providers[0].name);
+        setRedirectingTo(providers[0]);
+        redirectToProvider(providers[0].name, serverUrl);
+      }
+    };
+    loadLoginOptions();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, loggedOut]);
+
+    const fetchAuthConfig = async (): Promise<string> => {
         try {
             const response = await axios.get('/api/auth/config');
-            setAuthServerUrl(response.data.auth_server_url || '');
+            const url = response.data.auth_server_url || '';
+            setAuthServerUrl(url);
+            return url;
         } catch (error) {
             console.error('Failed to fetch auth config:', error);
             // Fallback to localhost for development
-            setAuthServerUrl('http://localhost:8888');
+            setAuthServerUrl(DEFAULT_AUTH_SERVER_URL);
+            return DEFAULT_AUTH_SERVER_URL;
         }
     };
 
@@ -50,21 +99,24 @@ const Login: React.FC = () => {
     console.log('[Login] oauthProviders state changed:', oauthProviders);
   }, [oauthProviders]);
 
-  const fetchOAuthProviders = async () => {
+  const fetchOAuthProviders = async (): Promise<OAuthProvider[]> => {
     try {
       console.log('[Login] Fetching OAuth providers from /api/auth/providers');
       // Call the registry auth providers endpoint
       const response = await axios.get('/api/auth/providers');
       console.log('[Login] Response received:', response.data);
       console.log('[Login] Providers:', response.data.providers);
-      setOauthProviders(response.data.providers || []);
-      console.log('[Login] State updated with', response.data.providers?.length || 0, 'providers');
+      const providers: OAuthProvider[] = response.data.providers || [];
+      setOauthProviders(providers);
+      console.log('[Login] State updated with', providers.length, 'providers');
+      return providers;
     } catch (error) {
       console.error('[Login] Failed to fetch OAuth providers:', error);
+      return [];
     }
   };
 
-  const handleOAuthLogin = (provider: string) => {
+  const redirectToProvider = (provider: string, serverUrl: string) => {
     const currentOrigin = window.location.origin;
     // Get the base path from the <base> tag or default to '/'
     const baseElement = document.querySelector('base');
@@ -76,8 +128,12 @@ const Login: React.FC = () => {
     // it as untrusted: only navigate to an http/https base, never a
     // javascript:/data: scheme. Fall back to the safe default otherwise.
     const configuredAuthUrl =
-      authServerUrl && isSafeUrl(authServerUrl) ? authServerUrl : 'http://localhost:8888';
+      serverUrl && isSafeUrl(serverUrl) ? serverUrl : DEFAULT_AUTH_SERVER_URL;
     window.location.href = `${configuredAuthUrl}/oauth2/login/${provider}?redirect_uri=${redirectUri}`;
+  };
+
+  const handleOAuthLogin = (provider: string) => {
+    redirectToProvider(provider, authServerUrl);
   };
 
   return (
@@ -100,8 +156,15 @@ const Login: React.FC = () => {
             </div>
           )}
 
+          {/* Single provider: the browser is already on its way there */}
+          {redirectingTo && (
+            <p role="status" className="text-center text-sm text-gray-600 dark:text-gray-400">
+              Redirecting to {redirectingTo.display_name}...
+            </p>
+          )}
+
           {/* OAuth Providers */}
-          {oauthProviders.length > 0 && (
+          {!redirectingTo && oauthProviders.length > 0 && (
             <div className="space-y-3">
               {oauthProviders.map((provider) => (
                 <button
