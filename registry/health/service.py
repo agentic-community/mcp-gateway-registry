@@ -94,6 +94,15 @@ def _is_dns_failure(
     return str(getattr(error, "reason", "")).startswith(DNS_FAILURE_REASON_PREFIX)
 
 
+def _status_for_exception(exc: Exception) -> str:
+    """Map a health-check exception to a bounded HealthStatus constant."""
+    if isinstance(exc, httpx.TimeoutException):
+        return HealthStatus.UNHEALTHY_TIMEOUT
+    if isinstance(exc, httpx.ConnectError):
+        return HealthStatus.UNHEALTHY_CONNECTION_ERROR
+    return HealthStatus.UNHEALTHY_ENDPOINT_CHECK_FAILED
+
+
 def _health_server_path(
     server_info: dict,
 ) -> str | None:
@@ -874,7 +883,7 @@ class HealthMonitoringService:
         except httpx.ConnectError:
             new_status = HealthStatus.UNHEALTHY_CONNECTION_ERROR
         except Exception as e:
-            new_status = f"error: {type(e).__name__}"
+            new_status = _status_for_exception(e)
 
         # Update status and timestamp
         self.server_health_status[service_path] = new_status
@@ -1514,7 +1523,7 @@ class HealthMonitoringService:
                         logger.warning(
                             f"SSE endpoint {redact_url(proxy_pass_url)} failed with exception: {type(e).__name__}"
                         )
-                        return False, f"unhealthy: {type(e).__name__}"
+                        return False, _status_for_exception(e)
                 else:
                     logger.info(
                         "[TRACE] Detected MCP endpoint in URL, using standard HTTP handling"
@@ -1541,7 +1550,7 @@ class HealthMonitoringService:
                 logger.warning(
                     f"Health check failed for {redact_url(proxy_pass_url)}: {type(e).__name__}"
                 )
-                return False, f"unhealthy: {type(e).__name__}"
+                return False, _status_for_exception(e)
 
         # Skip health checks for stdio transport (as requested)
         if supported_transports == ["stdio"]:
@@ -1647,7 +1656,7 @@ class HealthMonitoringService:
                 logger.warning(
                     f"Health check failed for {redact_url(endpoint)}: {type(e).__name__}"
                 )
-                return False, f"unhealthy: {type(e).__name__}"
+                return False, _status_for_exception(e)
 
         # Fallback to SSE
         if "sse" in supported_transports:
@@ -2171,6 +2180,17 @@ class HealthMonitoringService:
 
         # Resolve+cache an OAuth2 client_credentials bearer (no-op unless
         # auth_scheme == 'oauth') for the probe and any triggered tool fetch.
+        #
+        # Same gate as periodic loop(_check_single_service) : report on
+        # incomplete backend OAuth config by name rather than probing.
+        if (server_info.get("auth_scheme") or "none") == "oauth":
+            bo = server_info.get("backend_oauth") or {}
+            if not bo.get("token_url") or not bo.get("client_id"):
+                new_status = "unhealthy: backend OAuth not configured"
+                self.server_health_status[service_path] = new_status
+                last_checked_time = datetime.now(UTC)
+                self.server_last_check_time[service_path] = last_checked_time
+                return new_status, last_checked_time
         server_info = await _with_backend_oauth(server_info)
 
         # Record check time
@@ -2185,7 +2205,7 @@ class HealthMonitoringService:
             return DISCOVERY_IDENTITY_UNCONNECTED, last_checked_time
 
         if not proxy_pass_url:
-            current_status = "error: missing proxy URL"
+            current_status = HealthStatus.UNHEALTHY_MISSING_PROXY_URL
             self.server_health_status[service_path] = current_status
             logger.info(f"Health check skipped for {service_path}: Missing URL.")
             return current_status, last_checked_time
@@ -2239,13 +2259,13 @@ class HealthMonitoringService:
                     )
 
         except httpx.TimeoutException:
-            current_status = "unhealthy: timeout"
+            current_status = HealthStatus.UNHEALTHY_TIMEOUT
             logger.info(f"Health check timeout for {service_path}")
         except httpx.ConnectError:
-            current_status = "error: connection failed"
+            current_status = HealthStatus.UNHEALTHY_CONNECTION_ERROR
             logger.info(f"Health check connection failed for {service_path}")
         except Exception as e:
-            current_status = f"error: {type(e).__name__}"
+            current_status = _status_for_exception(e)
             logger.error(
                 f"ERROR: Unexpected error during health check for {service_path} type={type(e).__name__}"
             )
