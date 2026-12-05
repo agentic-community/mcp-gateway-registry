@@ -173,8 +173,9 @@ registry has no app key for the Secure flag.
 {{/*
 Refuse a subchart SSRF allowlist override that differs from its global. The
 registry's health check and the auth-server's MCP proxy hop pin every upstream
-under the same SSRF profile, built in each process from SSRF_ALLOWED_HOSTS and
-GATEWAY_PROXY_ALLOW_PRIVATE_TARGETS. Both subcharts render those from the
+under the same SSRF profile, built in each process from SSRF_ALLOWED_HOSTS,
+GATEWAY_PROXY_ALLOW_PRIVATE_TARGETS and, for the two built-in servers admitted
+by exact URL identity, BUILTIN_PROXY_ALLOWED_QUERY_PARAMS. Both subcharts render those from the
 globals when set, so a subchart-only value would leave the two services
 disagreeing: a private upstream passes the registry's health check and is then
 refused at the hop. Name the override instead of rendering that split. An empty
@@ -183,8 +184,13 @@ hosts override and a false flag override are subchart defaults and ignored.
 {{- define "mcp-gateway-registry-stack.validateSsrfAllowlist" -}}
 {{- $globalHosts := toString (.Values.global.ssrfAllowedHosts | default "") -}}
 {{- $globalPrivate := eq (toString .Values.global.gatewayProxyAllowPrivateTargets) "true" -}}
+{{- $globalQueryParams := toString (.Values.global.builtinProxyAllowedQueryParams | default "") -}}
 {{- range $chart := list "registry" "auth-server" -}}
 {{- $app := dig "app" dict (index $.Values $chart | default dict) -}}
+{{- $queryParams := toString (dig "builtinProxyAllowedQueryParams" "" $app | default "") -}}
+{{- if and (ne $queryParams "") (ne $queryParams $globalQueryParams) -}}
+{{- fail (printf "%s.app.builtinProxyAllowedQueryParams is %q but global.builtinProxyAllowedQueryParams is %q. The registry health check and the auth-server MCP proxy hop must ignore the same query parameters, or a built-in upstream passes one and fails the other. Move the value to global.builtinProxyAllowedQueryParams and remove %s.app.builtinProxyAllowedQueryParams." $chart $queryParams $globalQueryParams $chart) -}}
+{{- end -}}
 {{- $hosts := toString (dig "ssrfAllowedHosts" "" $app | default "") -}}
 {{- if and (ne $hosts "") (ne $hosts $globalHosts) -}}
 {{- fail (printf "%s.app.ssrfAllowedHosts is %q but global.ssrfAllowedHosts is %q. The registry health check and the auth-server MCP proxy hop must allow the same hosts, or a private upstream passes one and fails the other. Move the value to global.ssrfAllowedHosts and remove %s.app.ssrfAllowedHosts." $chart $hosts $globalHosts $chart) -}}

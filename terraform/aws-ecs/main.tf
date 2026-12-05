@@ -414,9 +414,10 @@ module "mcp_gateway" {
   registry_mode   = var.registry_mode
 
   # A2A reverse-proxy gateway (opt-in) + SSRF guard bypass for internal upstreams
-  a2a_reverse_proxy_enabled = var.a2a_reverse_proxy_enabled
-  ssrf_allowed_hosts        = var.ssrf_allowed_hosts
-  ssrf_allowed_cidrs        = var.ssrf_allowed_cidrs
+  a2a_reverse_proxy_enabled          = var.a2a_reverse_proxy_enabled
+  ssrf_allowed_hosts                 = var.ssrf_allowed_hosts
+  ssrf_allowed_cidrs                 = var.ssrf_allowed_cidrs
+  builtin_proxy_allowed_query_params = var.builtin_proxy_allowed_query_params
 
   # Forward-proxy egress for the SSRF-guarded clients (issue #1832)
   egress_forward_proxy_enabled   = var.egress_forward_proxy_enabled

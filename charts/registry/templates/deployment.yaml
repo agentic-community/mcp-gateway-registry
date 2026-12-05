@@ -232,6 +232,11 @@ spec:
               value: {{ .Values.global.ssrfAllowedHosts | default .Values.app.ssrfAllowedHosts | default "" | quote }}
             - name: SSRF_ALLOWED_CIDRS
               value: {{ .Values.global.ssrfAllowedCidrs | default .Values.app.ssrfAllowedCidrs | default "" | quote }}
+            # Query parameter names the built-in proxy profiles ignore when
+            # matching an outbound URL against their exact identity. Must equal
+            # the auth-server's value; the stack chart refuses a mismatch.
+            - name: BUILTIN_PROXY_ALLOWED_QUERY_PARAMS
+              value: {{ .Values.global.builtinProxyAllowedQueryParams | default .Values.app.builtinProxyAllowedQueryParams | default "" | quote }}
             - name: CIMD_PUBLISHER_ENABLED
               value: {{ .Values.app.cimdPublisherEnabled | default false | toString | quote }}
             - name: CIMD_CACHE_TTL
