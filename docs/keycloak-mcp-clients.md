@@ -23,6 +23,41 @@ make changes with confidence at level 400.
 
 ## Enable registration and migrate an existing realm
 
+### Quick start: enable CIMD (or DCR) by platform
+
+Both Dynamic Client Registration (DCR) and Client ID Metadata Documents (CIMD) ship **disabled by default** (`false`) at the realm level and are **mutually exclusive** on official Keycloak 26.8.2. Enabling CIMD requires two layers:
+
+1. **Keycloak server startup flags** (`KC_FEATURES` including `cimd`, `KC_FEATURES_DISABLED=device-flow,ciba`, and `KC_SPI_CLIENT_REGISTRATION__DEFAULT__ENABLED=false`).
+2. **Keycloak realm policy reconciliation** (`ENABLE_DCR_CONFIG=false` and `ENABLE_CIMD_CONFIG=true`), applied through the setup script or Helm Job without manual Keycloak Admin UI clicks.
+
+| Platform | 1. Server Startup Flags | 2. Admin Opt-In Config | 3. How Realm Policies Are Applied |
+| --- | --- | --- | --- |
+| **Docker / Podman Compose** | Already wired in `docker-compose.yml` and `docker-compose.podman.yml` | Set `ENABLE_DCR_CONFIG=false` and `ENABLE_CIMD_CONFIG=true` in `.env` (optional: `CIMD_TRUSTED_DOMAINS`) | Run `bash keycloak/setup/init-keycloak.sh` on fresh installs, or `bash keycloak/setup/upgrade-realm-for-dcr.sh` on existing realms (on Podman, prefix with `KEYCLOAK_ADMIN_URL=http://localhost:18080`) |
+| **Kubernetes / Helm** | Set `keycloak.features: "cimd"` in `values.yaml` (`disabledFeatures` and native DCR disablement are chart defaults) | Set `keycloak-configure.dcr.enabled: false` and `keycloak-configure.cimd.enabled: true` in `values.yaml` | Applied **automatically** on `helm install` / `helm upgrade` by the `keycloak-configure` post-install/post-upgrade Job |
+| **AWS ECS (Terraform / CDK)** | Already wired in `terraform/aws-ecs/keycloak-ecs.tf` and `infra/` CDK task definitions | Export `ENABLE_DCR_CONFIG=false` and `ENABLE_CIMD_CONFIG=true` in the setup environment | Run `terraform/aws-ecs/scripts/init-keycloak.sh` against the private `KEYCLOAK_ADMIN_URL` |
+| **External Keycloak 26.8.2+** | Configure `KC_FEATURES=cimd`, `KC_FEATURES_DISABLED=device-flow,ciba`, and `KC_SPI_CLIENT_REGISTRATION__DEFAULT__ENABLED=false`, then restart Keycloak | Export `ENABLE_DCR_CONFIG=false` and `ENABLE_CIMD_CONFIG=true` | Run `KEYCLOAK_ADMIN_URL=https://<admin-host> bash keycloak/setup/upgrade-realm-for-dcr.sh` |
+
+#### Local Docker / Podman example (enable CIMD on an existing stack)
+
+1. Add the opt-in flags to `.env`:
+   ```dotenv
+   ENABLE_DCR_CONFIG=false
+   ENABLE_CIMD_CONFIG=true
+   CIMD_TRUSTED_DOMAINS='["vscode.dev","code.visualstudio.com","claude.ai","127.0.0.1","localhost"]'
+   ```
+2. Preview the client inventory without modifying the realm (`--preflight`), then apply the policy (for Docker on port `8080`, omit `KEYCLOAK_ADMIN_URL` or use `http://localhost:8080`; for rootless Podman on port `18080`, pass `http://localhost:18080`):
+   ```bash
+   KEYCLOAK_ADMIN_URL=http://localhost:18080 bash keycloak/setup/upgrade-realm-for-dcr.sh --preflight
+   KEYCLOAK_ADMIN_URL=http://localhost:18080 bash keycloak/setup/upgrade-realm-for-dcr.sh
+   ```
+3. Verify that discovery advertises `client_id_metadata_document_supported: true` and that a trusted metadata URL reaches the login screen (`200`):
+   ```bash
+   curl -s http://localhost:8080/.well-known/oauth-authorization-server \
+     | jq '{issuer, client_id_metadata_document_supported}'
+   ```
+
+### Detailed policy behavior and migration rules
+
 Realm setup uses the official Keycloak 26.8.2 image without custom providers or a local image build. Deploy the matching auth-server and registry group readers first. Back up the realm and review existing client and group names.
 
 The shipped deployments set `KC_SPI_CLIENT_REGISTRATION__DEFAULT__ENABLED=false`. This disables Keycloak's native
