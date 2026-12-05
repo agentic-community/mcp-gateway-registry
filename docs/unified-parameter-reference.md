@@ -395,8 +395,6 @@ Setup denies all CIMD at authorization, code exchange and refresh during lifecyc
 
 The persistent runtime deny policy covers saved and late-arriving CIMD outside current trust. Setup installs deny before removing metadata enforcement or sweeping clients and keeps it when CIMD is off. DCR keep-list entries cannot override CIMD trust withdrawal. Setup preserves unrelated policies and never re-enables disabled clients. The gateway can accept already issued JWT access tokens until expiry.
 
-The persistent runtime deny policy covers saved and late-arriving CIMD outside current trust. Setup installs deny before removing metadata enforcement or sweeping clients and keeps it when CIMD is off. DCR keep-list entries cannot override CIMD trust withdrawal. Setup preserves unrelated policies and never re-enables disabled clients. The gateway can accept already issued JWT access tokens until expiry.
-
 The Helm role and database names must be strings of 1-63 ASCII characters matching `[A-Za-z_][A-Za-z0-9_-]*`. The chart preserves their case and exact spelling. It rejects roles `postgres` and `public` and any `pg_` role prefix, plus databases `postgres`, `template0`, and `template1`, regardless of case. Passwords remain in the existing Secret references.
 
 Choose both names once in the reviewed `upgrade-values.yaml`, for example:
