@@ -53,6 +53,52 @@ from registry.auth.privileged_constants import ADMIN_GROUP_MARKERS as _PRIVILEGE
 # M2M group enrichment.
 _USER_GENERATED_CLIENT_ID: str = "user-generated"
 
+# Keycloak names a client's service-account user "service-account-<clientId>".
+KEYCLOAK_SERVICE_ACCOUNT_PREFIX: str = "service-account-"
+
+
+def _is_keycloak_service_account_token(
+    validation_result: dict[str, Any],
+) -> bool:
+    """Return True only for a Keycloak client_credentials (service-account) token.
+
+    Keycloak sets ``azp`` on user tokens too, so ``azp`` alone cannot separate a
+    machine client from a person who logged in through that client. All three
+    markers below must hold, as observed on Keycloak 26.8.2 tokens:
+
+    1. ``client_id`` is present and equals ``azp``. Keycloak's service_account
+       scope emits it for the client_credentials grant; user tokens lack it.
+    2. ``sid`` is absent. User tokens carry a login session id.
+    3. ``preferred_username`` is exactly ``service-account-<azp>``.
+
+    Args:
+        validation_result: The Keycloak provider's verified result. The signed
+            claims are under ``data``.
+
+    Returns:
+        True when every marker holds; False otherwise (fail closed).
+    """
+    claims = validation_result.get("data")
+    if not isinstance(claims, dict):
+        return False
+
+    azp = claims.get("azp")
+    if not isinstance(azp, str) or not azp:
+        return False
+
+    if claims.get("client_id") != azp:
+        return False
+
+    if "sid" in claims:
+        return False
+
+    expected_username = f"{KEYCLOAK_SERVICE_ACCOUNT_PREFIX}{azp}"
+    if claims.get("preferred_username") != expected_username:
+        return False
+
+    # The client id used for the DB lookup must be the verified azp itself.
+    return validation_result.get("client_id") == azp
+
 
 def _audit_privileged_enrichment(
     subject: str,
@@ -234,10 +280,10 @@ def should_enrich_groups(validation_result: dict) -> bool:
     if not is_valid or groups or client_id is None:
         return False
 
-    # Keycloak's verified azp identifies the OAuth client, not the grant type.
-    # Use signed service-account group claims; never infer machine identity from azp.
+    # Keycloak's azp names the OAuth client, not the grant type, and is set on
+    # user tokens too. Enrich only a verified service-account token.
     if validation_result.get("method") == "keycloak":
-        return False
+        return _is_keycloak_service_account_token(validation_result)
 
     # A user-generated / user token is not an M2M client. Gate it out both by
     # token_type and by the sentinel client_id, so a token missing one marker is
