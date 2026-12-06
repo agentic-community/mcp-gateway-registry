@@ -135,6 +135,9 @@ DEDUP_THRESHOLD_BY_EMBEDDINGS_MODEL: dict[str, float] = {
 # pairs anywhere, and a too-low guess is the noisy failure, not the quiet one.
 DEDUP_THRESHOLD_UNKNOWN_MODEL_DEFAULT: float = 0.6
 
+# Upgrade guide named in the Keycloak registration startup banner.
+KEYCLOAK_UPGRADE_GUIDE: str = "docs/upgrade-to-1.40.0.md"
+
 
 class DeploymentMode(str, Enum):
     """Deployment mode options."""
@@ -3301,6 +3304,37 @@ headers: embeddings are being computed locally, not by your endpoint.
 
 Set EMBEDDINGS_PROVIDER=litellm (with EMBEDDINGS_API_BASE) to use your endpoint
 and send these headers.
+================================================================================
+"""
+    logger.warning(banner)
+    print(banner)
+
+
+def print_keycloak_registration_upgrade_banner(s: Settings) -> None:
+    """Warn Keycloak operators that 1.40.0 changes client registration.
+
+    The next Keycloak setup run (or any Helm upgrade, whose Job reruns setup)
+    turns dynamic client registration off by default and disables clients that
+    are not kept. Operators who skip the upgrade guide otherwise find their MCP
+    clients signed out with no explanation.
+    """
+    if s.auth_provider.lower() != "keycloak":
+        return
+    banner = f"""
+================================================================================
+NOTICE: 1.40.0 changes Keycloak client registration.
+
+The next Keycloak setup run turns Dynamic Client Registration (DCR) OFF by
+default and disables every client it does not recognize, including MCP clients
+that registered themselves (Claude Code, Cursor, VS Code). On Helm, the
+keycloak-configure Job runs setup on every helm upgrade.
+
+Before running setup or upgrading with Helm:
+  1. Back up the Keycloak database.
+  2. Choose DCR, CIMD, or neither (ENABLE_DCR_CONFIG / ENABLE_CIMD_CONFIG).
+  3. Run upgrade-realm-for-dcr.sh --preflight and review the client list.
+
+Step-by-step guide: {KEYCLOAK_UPGRADE_GUIDE}
 ================================================================================
 """
     logger.warning(banner)

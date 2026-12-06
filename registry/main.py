@@ -85,6 +85,7 @@ from registry.core.config import (
     log_tab_visibility_warnings,
     print_a2a_reverse_proxy_mode_banner,
     print_embeddings_extra_headers_inert_banner,
+    print_keycloak_registration_upgrade_banner,
     settings,
 )
 from registry.core.metrics import DEPLOYMENT_MODE_INFO
@@ -532,6 +533,7 @@ async def lifespan(app: FastAPI):
     # correction so it reflects the effective deployment_mode.
     print_a2a_reverse_proxy_mode_banner(settings)
     print_embeddings_extra_headers_inert_banner(settings)
+    print_keycloak_registration_upgrade_banner(settings)
     print_llm_analyzer_unavailable_banner(
         {
             "SECURITY_ANALYZERS": settings.security_analyzers,

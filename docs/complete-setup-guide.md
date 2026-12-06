@@ -566,6 +566,8 @@ You should see the Keycloak login page. You can log in with:
 
 ### Upgrading an Existing Keycloak 25.0 Deployment to 26.8.2
 
+> Upgrading to release 1.40.0 also changes Keycloak client registration. Follow [Upgrading to 1.40.0](upgrade-to-1.40.0.md) for the full sequence; this section covers only the Keycloak version change.
+
 Docker Compose and Podman Compose already run the official `postgres:16-alpine` image on the `keycloak_db_data` volume, so upgrading Keycloak from `25.0` to `26.8.2` preserves your existing realm, users, groups, and clients in place. Keycloak 26 applies a one-way Liquibase schema migration on first boot, so always back up PostgreSQL before starting the new container:
 
 1. **Back up the Keycloak PostgreSQL database** (keep the stack running or leave `keycloak-db` up):
