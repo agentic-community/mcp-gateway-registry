@@ -694,7 +694,9 @@ def test_unmarked_historical_registration_requires_scope_review(tmp_path, monkey
         path,
         'DCR_KEEP_CLIENTS=legacy-dcr\nreconcile_registered_client_scopes "$TOKEN"',
         [client("legacy", "legacy-dcr")],
-        {"legacy": {f"{kind}-client-scopes": [{"id": "phone", "name": "phone"}]}},
+        # Stock Keycloak scopes (phone, address, microprofile-jwt) are removed without
+        # review, so use a privilege scope to require it.
+        {"legacy": {f"{kind}-client-scopes": [{"id": "admin", "name": "kc-admin-api"}]}},
     )
     assert result.returncode != 0
     assert "legacy-dcr" in result.stderr and "REGISTRATION_TRUSTED_CLIENT_IDS" in result.stderr
@@ -934,3 +936,65 @@ def test_metadata_install_failure_retains_all_cimd_denial(
         for r in requests
         if r["path"].endswith("/" + collection)
     )
+
+
+@pytest.mark.parametrize("path", PROVISIONERS)
+def test_stock_keycloak_scopes_are_removed_without_review(tmp_path, monkeypatch, path):
+    stock = [{"id": name, "name": name} for name in ("address", "phone", "microprofile-jwt")]
+    result, _, state = run(
+        tmp_path,
+        monkeypatch,
+        path,
+        'reconcile_registered_client_scopes "$TOKEN"',
+        [client("legacy", "legacy-agent-bot")],
+        {
+            "legacy": {
+                "default-client-scopes": [{"id": "profile", "name": "profile"}],
+                "optional-client-scopes": stock,
+            }
+        },
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert state["scopes"]["legacy"]["optional-client-scopes"] == []
+    assert state["scopes"]["legacy"]["default-client-scopes"] == [
+        {"id": "profile", "name": "profile"}
+    ]
+
+
+@pytest.mark.parametrize("path", PROVISIONERS)
+def test_gateway_scope_beside_stock_scopes_still_needs_review(tmp_path, monkeypatch, path):
+    optional = [
+        {"id": "phone", "name": "phone"},
+        {"id": "mcp-servers-read", "name": "mcp-servers/read"},
+    ]
+    result, _, state = run(
+        tmp_path,
+        monkeypatch,
+        path,
+        'reconcile_registered_client_scopes "$TOKEN"',
+        [client("legacy", "legacy-agent-bot")],
+        {"legacy": {"optional-client-scopes": optional}},
+    )
+    assert result.returncode != 0
+    assert "cannot establish registration provenance" in result.stderr
+    assert state["scopes"]["legacy"]["optional-client-scopes"] == optional
+
+
+@pytest.mark.parametrize("path", PROVISIONERS)
+def test_scope_review_lists_every_client_in_one_run(tmp_path, monkeypatch, path):
+    privileged = [{"id": "admin", "name": "kc-admin-api"}]
+    result, requests, _ = run(
+        tmp_path,
+        monkeypatch,
+        path,
+        'reconcile_registered_client_scopes "$TOKEN"',
+        [client("first", "first-legacy-bot"), client("second", "second-legacy-bot")],
+        {
+            "first": {"default-client-scopes": privileged},
+            "second": {"optional-client-scopes": privileged},
+        },
+    )
+    assert result.returncode != 0
+    assert "first-legacy-bot" in result.stderr
+    assert "second-legacy-bot" in result.stderr
+    assert not any(r["method"] == "DELETE" for r in requests)

@@ -272,6 +272,12 @@ _registration_allowed_scopes() {
     printf '%s\n' "${names[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | unique'
 }
 
+# Keycloak attaches these stock scopes to every new client. They grant no gateway
+# privilege, so reconciliation removes them from any client without review.
+_keycloak_stock_scopes() {
+    jq -cn '["address", "microprofile-jwt", "phone"]'
+}
+
 _registration_trusted_clients() {
     local extra="${REGISTRATION_TRUSTED_CLIENT_IDS:-[]}"
     jq -cen --argjson extra "$extra" 'if ($extra | type == "array" and all(.[]; type == "string" and length > 0)) then
@@ -623,10 +629,12 @@ reconcile_cimd_clients() {
 }
 
 reconcile_registered_client_scopes() {
-    local token=$1 clients trusted allowed entries entry uuid display provenance kind scopes removals scope status current
+    local token=$1 clients trusted allowed stock entries entry uuid display provenance kind scopes removals review scope status current
+    local needs_review=0
     clients=$(_list_all_clients "$token") || return 1
     trusted=$(_registration_trusted_clients) || return 1
     allowed=$(_registration_allowed_scopes) || return 1
+    stock=$(_keycloak_stock_scopes) || return 1
     # Admin GET omits Keycloak's registration token. Unmarked legacy clients need review.
     entries=$(jq -c --argjson trusted "$trusted" '.[] | .clientId as $id
         | if ((.attributes // {}) | has("cimd.cache.expiry.time.in.sec")) then . + {provenance: "registered"}
@@ -645,8 +653,16 @@ reconcile_registered_client_scopes() {
                 [.[] | .name as $name | select($allowed | index($name) | not) | .id | @uri] | join("\n") end' <<< "$scopes") || return 1
             [ -n "$removals" ] || continue
             if [ "$provenance" = unknown ]; then
-                echo "Scope reconciliation cannot establish registration provenance for $display (UUID $uuid). Review its $kind scopes and add this exact ID to REGISTRATION_TRUSTED_CLIENT_IDS only if first-party, or remove disallowed scopes in the admin console." >&2
-                return 1
+                # Stock scopes are removed below; anything else needs a person to review it.
+                review=$(jq -er --argjson allowed "$allowed" --argjson stock "$stock" '[.[] | .name as $name
+                    | select(($allowed | index($name) | not) and ($stock | index($name) | not)) | $name]
+                    | join(" ")' <<< "$scopes") || return 1
+                if [ -n "$review" ]; then
+                    echo "Scope reconciliation cannot establish registration provenance for $display (UUID $uuid). Review its $kind scopes ($review) and add this exact ID to REGISTRATION_TRUSTED_CLIENT_IDS only if first-party, or remove disallowed scopes in the admin console." >&2
+                    # Keep checking so one run lists every client that needs review.
+                    needs_review=1
+                    continue
+                fi
             fi
             while IFS= read -r scope; do
                 status=$(realm_curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
@@ -658,6 +674,7 @@ reconcile_registered_client_scopes() {
             jq -e --argjson allowed "$allowed" 'type == "array" and all(.[]; .name as $name | $allowed | index($name))' <<< "$current" >/dev/null || return 1
         done
     done <<< "$entries"
+    [ "$needs_review" = 0 ] || return 1
 }
 
 _configure_cimd_client_policy() {

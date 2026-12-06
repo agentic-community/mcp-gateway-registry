@@ -23,6 +23,8 @@ make changes with confidence at level 400.
 
 ## Enable registration and migrate an existing realm
 
+> **Upgrading from a release before 1.40.0?** Read [Upgrading to 1.40.0](upgrade-to-1.40.0.md) first. The next setup run turns DCR off and disables clients it does not recognize.
+
 ### Quick start: enable CIMD (or DCR) by platform
 
 Both Dynamic Client Registration (DCR) and Client ID Metadata Documents (CIMD) ship **disabled by default** (`false`) at the realm level and are **mutually exclusive** on official Keycloak 26.8.2. Enabling CIMD requires two layers:
@@ -122,8 +124,10 @@ persistence bypasses DCR registration policies. Rerun setup whenever the realm s
 Registration setup refuses parameterized/dynamic client scopes because the native scope condition matches exact names,
 not parameter values. Use ordinary client scopes in this realm.
 
-Keycloak's Admin API does not expose registration-token provenance for historical clients. Setup stops when an
-unrecognized client retains disallowed scopes. Review those assignments before removing them or granting an exemption
+Keycloak's Admin API does not expose registration-token provenance for historical clients. Keycloak attaches the
+stock `address`, `phone` and `microprofile-jwt` scopes to every new client, and setup removes them from any client
+without review. Setup stops when an unrecognized client keeps any other disallowed scope, such as a gateway
+`mcp-servers-*` scope. One run lists every client that needs review. Review those assignments before removing them or granting an exemption
 through `REGISTRATION_TRUSTED_CLIENT_IDS`, a JSON array (Helm: `keycloak-configure.registrationTrustedClientIds`). This
 scope exemption is separate from the DCR cleanup keep-list; never use it for self-registered clients. Setup removes the
 trusted role when the client leaves the approved list and never assigns it to a CIMD client.
