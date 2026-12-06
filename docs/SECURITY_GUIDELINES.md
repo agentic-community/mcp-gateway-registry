@@ -1068,7 +1068,7 @@ surface.
   assertion validation. Frontchannel logout and post-logout redirects go to the browser; logo, policy, and terms links
   are displayed to users. Review these for unsafe browser navigation separately. Without an egress policy, a native
   CIMD-only deployment retains its documented outbound risk.
-- Do not infer Keycloak service-account identity from `azp`. Keycloak tokens use signed group claims rather than client-ID-based machine group enrichment.
+- Do not infer Keycloak service-account identity from `azp`, which user tokens also carry. Machine group enrichment from `idp_m2m_clients` runs only for a verified service-account token: the `client_id` claim equals `azp`, no `sid` is present, and `preferred_username` is `service-account-<azp>`. Any other Keycloak token relies on its signed group claims.
 - Install and retain runtime deny before removing metadata enforcement or starting a disable sweep. Removing a CIMD
   metadata policy leaves saved clients usable through ordinary login and refresh. The native deny policy must cover
   saved and late-arriving clients at authorization, code exchange and refresh, including cleanup failures and CIMD-off.

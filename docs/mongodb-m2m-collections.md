@@ -258,6 +258,8 @@ When syncing, both collections are updated:
 ### ✅ Groups enrichment is automatic
 Auth-server automatically queries `idp_m2m_clients` when token has empty groups.
 
+On Keycloak, enrichment applies only to a service-account (client credentials) token. The token must satisfy all three conditions: its `client_id` claim equals `azp`, it carries no `sid` claim, and `preferred_username` is `service-account-<azp>`. A user who logs in through a client with an `idp_m2m_clients` record never receives that record's groups. Entra skips enrichment for delegated user tokens.
+
 ---
 
 ## Summary Table
