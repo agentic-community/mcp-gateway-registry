@@ -354,6 +354,23 @@ class TestNginxMetacharacters:
         that merely contain 'all' as a segment or substring stay valid."""
         url_guard.validate_server_path(path)  # does not raise
 
+    @pytest.mark.parametrize("path", sorted(url_guard.TEMPLATE_EXACT_LOCATIONS))
+    def test_validate_server_path_rejects_template_exact_locations(self, path):
+        """The nginx template serves its exact-match locations itself (issue
+        #2104), so a server registered at one, with or without slash wrapping,
+        would advertise a URL that reaches the template's route."""
+        for variant in (path, f"{path}/", path.lstrip("/"), path.upper()):
+            with pytest.raises(UrlValidationError, match="reserved"):
+                url_guard.validate_server_path(variant)
+
+    @pytest.mark.parametrize(
+        "path",
+        ["/api/auth/me-tools", "/validate-server", "/api/auth", "/validate/leaf"],
+    )
+    def test_validate_server_path_allows_paths_next_to_template_locations(self, path):
+        """Only the exact template locations are reserved, not their neighbours."""
+        url_guard.validate_server_path(path)  # does not raise
+
     @pytest.mark.parametrize("path", ["/", "//", "///"])
     def test_validate_server_path_rejects_root_and_slashes_only(self, path):
         """A slashes-only path normalizes to an empty server name and, after the
