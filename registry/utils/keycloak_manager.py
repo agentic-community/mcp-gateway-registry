@@ -661,6 +661,7 @@ async def _check_inherited_group_path_mappers(
         response = await client.get(
             f"{realm_url}/clients/{client_uuid}/{scope_kind}",
             headers=_auth_headers(token, None),
+            timeout=_ADMIN_API_TIMEOUT_SECONDS,
         )
         response.raise_for_status()
         scopes = response.json()
@@ -676,6 +677,7 @@ async def _check_inherited_group_path_mappers(
             response = await client.get(
                 f"{realm_url}/client-scopes/{quote(scope_id, safe='')}/protocol-mappers/models",
                 headers=_auth_headers(token, None),
+                timeout=_ADMIN_API_TIMEOUT_SECONDS,
             )
             response.raise_for_status()
             mappers = response.json()
@@ -755,7 +757,10 @@ async def _ensure_groups_mapper(
             "config": {**config, "full.path": "true", "claim.name": "mcpgw_group_paths"},
         }
         response = await client.put(
-            f"{mapper_url}/{quote(mapper_id, safe='')}", headers=_auth_headers(token), json=updated
+            f"{mapper_url}/{quote(mapper_id, safe='')}",
+            headers=_auth_headers(token),
+            json=updated,
+            timeout=_ADMIN_API_TIMEOUT_SECONDS,
         )
         if response.status_code != 204:
             raise KeycloakAdminError(
