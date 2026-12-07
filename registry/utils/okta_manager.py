@@ -128,7 +128,7 @@ async def list_okta_users(
     base_url = _get_base_url()
     headers = _get_api_headers()
 
-    params: dict[str, Any] = {"limit": min(max_results, 200)}
+    params: dict[str, Any] | None = {"limit": min(max_results, 200)}
     if search:
         params["search"] = f'profile.login sw "{search}" or profile.email sw "{search}"'
 
@@ -147,7 +147,7 @@ async def list_okta_users(
         users.extend(page_users)
 
         url = _next_page_url(response, base_url)
-        params = {}
+        params = None  # the next-page link already carries the cursor
 
     # Transform to common format
     result = []
@@ -322,7 +322,7 @@ async def list_okta_groups() -> list[dict[str, Any]]:
     groups: list[dict[str, Any]] = []
     client = shared_plain_async_client()
     url: str | None = f"{base_url}/groups"
-    params: dict[str, Any] = {"limit": 200}
+    params: dict[str, Any] | None = {"limit": 200}
 
     while url:
         response = await client.get(
@@ -334,7 +334,7 @@ async def list_okta_groups() -> list[dict[str, Any]]:
         groups.extend(page_groups)
 
         url = _next_page_url(response, base_url)
-        params = {}
+        params = None  # the next-page link already carries the cursor
 
     result = [
         {

@@ -139,6 +139,38 @@ async def test_a_same_origin_next_page_is_followed():
     assert all(r.url.host == ORG for r in seen)
 
 
+async def test_the_next_page_request_keeps_the_cursor_in_its_query():
+    seen: list[httpx.Request] = []
+    client = _client(_paged_users_api(seen, f"{API}/users?after=u1&limit=200"))
+
+    await _list_users(client)
+    await client.aclose()
+
+    assert seen[1].url.params["after"] == "u1"
+
+
+async def test_the_group_listing_follows_the_cursor_to_the_next_page():
+    seen: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.params.get("after") == "g1":
+            return httpx.Response(200, json=[{"id": "g2", "profile": {"name": "two"}}])
+        return httpx.Response(
+            200,
+            json=[{"id": "g1", "profile": {"name": "one"}}],
+            headers={"link": f'<{API}/groups?after=g1&limit=200>; rel="next"'},
+        )
+
+    client = _client(_handler)
+    domain, token, accessor = _patched(client)
+    with domain, token, accessor:
+        groups = await okta_manager.list_okta_groups()
+    await client.aclose()
+
+    assert [g["id"] for g in groups] == ["g1", "g2"]
+
+
 @pytest.mark.parametrize(
     "next_link",
     [
