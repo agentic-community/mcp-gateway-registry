@@ -2,6 +2,9 @@ suite: global.perServerPrmAllProviders reaches the registry
 release:
   name: test
   namespace: default
+# The stack's Keycloak chart refuses to render without an explicit bootstrap mode.
+set:
+  keycloak.postgres.bootstrap.mode: fresh-install
 tests:
   - it: global.perServerPrmAllProviders reaches the registry deployment
     templates:

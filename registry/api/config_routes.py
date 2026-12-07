@@ -88,6 +88,7 @@ CONFIG_GROUPS: dict[str, dict[str, Any]] = {
             ("ide_oauth_client_id", "IDE OAuth Client ID", False),
             ("ide_oauth_callback_port", "IDE OAuth Callback Port", False),
             ("ide_connect_scope", "Claude Code Connect Scope", False),
+            ("per_server_prm_all_providers", "Per-server PRM for All Providers", False),
             ("registry_static_token_auth_enabled", "Static Token Auth Enabled", False),
             ("registry_api_token", "Registry API Token", True),
             ("registry_api_keys", "Registry API Keys", True),
