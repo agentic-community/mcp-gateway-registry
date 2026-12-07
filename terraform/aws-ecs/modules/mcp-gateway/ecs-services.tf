@@ -1108,6 +1108,12 @@ module "ecs_service_registry" {
           value = local.keycloak_selected ? "https://${var.keycloak_domain}" : ""
         },
         {
+          # nginx verifies the https Keycloak upstream against this bundle and
+          # refuses to start when the file is missing (fail closed).
+          name  = "KEYCLOAK_CA_BUNDLE"
+          value = local.keycloak_selected ? local.keycloak_ca_bundle : ""
+        },
+        {
           name  = "KEYCLOAK_EXTERNAL_URL"
           value = local.keycloak_selected ? "https://${var.keycloak_domain}" : ""
         },
