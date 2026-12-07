@@ -99,7 +99,7 @@ def _membership_group_name(group: dict[str, Any]) -> str:
 
 
 async def _group_pages(
-    client: httpx.AsyncClient,
+    client: AsyncHTTPClient,
     token: str,
     url: str,
 ) -> AsyncIterator[list[dict[str, Any]]]:
@@ -123,7 +123,7 @@ async def _group_pages(
 
 
 async def _collect_group_paths(
-    client: httpx.AsyncClient,
+    client: AsyncHTTPClient,
     token: str,
     groups: list[dict[str, Any]],
     parent: str,
@@ -652,7 +652,7 @@ async def _ensure_client(
 
 
 async def _check_inherited_group_path_mappers(
-    client: httpx.AsyncClient, token: str, client_uuid: str
+    client: AsyncHTTPClient, token: str, client_uuid: str
 ) -> None:
     """Reject inherited emitters that can forge the reserved full-path claim."""
     realm_url = f"{KEYCLOAK_ADMIN_URL}/admin/realms/{KEYCLOAK_REALM}"
