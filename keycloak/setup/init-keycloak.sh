@@ -1973,6 +1973,7 @@ main() {
         # every token.
         setup_dcr_groups_mapper "$TOKEN" || exit 1
         setup_dcr_audience_mapper "$TOKEN" || exit 1
+        ensure_basic_sub_mapper "$TOKEN" || exit 1
 
         # The master admin token lives 60 seconds by default, and the steps
         # above can take longer on a large realm. Every read below fails the
