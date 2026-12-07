@@ -360,6 +360,7 @@ def test_cimd_separates_metadata_hosts_from_loopback_callbacks(tmp_path, path):
         "cimd-vendors",
         "mcp-registration-scope-guard",
         "mcp-public-pkce",
+        "mcp-reject-implicit-ropc",
         "mcp-cimd-runtime-guard",
     }
     assert {policy["name"] for policy in policies} == {
@@ -367,6 +368,7 @@ def test_cimd_separates_metadata_hosts_from_loopback_callbacks(tmp_path, path):
         "cimd-vendors-policy",
         "mcp-registration-scope-guard-policy",
         "mcp-public-pkce-policy",
+        "mcp-reject-implicit-ropc-policy",
         "mcp-cimd-runtime-guard-policy",
     }
     assert {"name": "unrelated-profile"} in profiles
@@ -430,6 +432,7 @@ def test_cimd_disable_retains_runtime_guard_and_unrelated_entries(tmp_path, path
         "unrelated",
         "mcp-registration-scope-guard-policy",
         "mcp-public-pkce-policy",
+        "mcp-reject-implicit-ropc-policy",
         "mcp-cimd-runtime-guard-policy",
         "mcp-no-remote-request-objects",
     }
@@ -437,6 +440,7 @@ def test_cimd_disable_retains_runtime_guard_and_unrelated_entries(tmp_path, path
         "unrelated-profile",
         "mcp-registration-scope-guard",
         "mcp-public-pkce",
+        "mcp-reject-implicit-ropc",
         "mcp-cimd-runtime-guard",
         "mcp-no-remote-request-objects",
     }

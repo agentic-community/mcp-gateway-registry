@@ -296,6 +296,49 @@ data:
         _registration_policy_write "$token" policies mcp-public-pkce-policy "$policy"
     }
 
+    # Self-registered clients must use the authorization code flow. The profile rejects
+    # the implicit/hybrid flow and the resource owner password grant at registration, at
+    # update and at the authorization and token endpoints, including for a client that
+    # already holds either flag. Admin API writes are excluded: the executors throw a
+    # NullPointerException when an Admin API create leaves implicitFlowEnabled unset,
+    # which the registry's service-account creation does. Leave `mode` unset. STRICT
+    # skips a policy whose condition abstains, and the updater-context condition abstains
+    # at the authorization and token endpoints.
+    # Keycloak 26.8.2 ships both executors. The result goes to stdout, as it does for
+    # _registration_security_available, so a caller can tell "absent" from a failed request.
+    _reject_implicit_ropc_available() {
+        local info
+        info=$(_admin_get "$1" /admin/serverinfo) || return 1
+        jq -r '(.componentTypes["org.keycloak.services.clientpolicy.executor.ClientPolicyExecutorProvider"] // [] | map(.id)) as $executors
+            | ($executors | index("reject-implicit-grant") != null and index("reject-ropc-grant") != null)' <<< "$info"
+    }
+
+    _configure_reject_implicit_ropc_policy() {
+        local token=$1 available profile policy actual
+        available=$(_reject_implicit_ropc_available "$token") || return 1
+        if [ "$available" != true ]; then
+            if [ "${ENABLE_DCR_CONFIG:-false}" = true ] || [ "${ENABLE_CIMD_CONFIG:-false}" = true ]; then
+                echo "Registration requires the native reject-implicit-grant and reject-ropc-grant client policy executors." >&2
+                return 1
+            fi
+            echo "Registration is off and this Keycloak lacks the reject-implicit-grant and reject-ropc-grant executors; skipping the implicit/ROPC policy."
+            return 0
+        fi
+        profile='{"name":"mcp-reject-implicit-ropc","executors":[{"executor":"reject-implicit-grant","configuration":{"auto-configure":false}},{"executor":"reject-ropc-grant","configuration":{"auto-configure":false}}]}'
+        policy='{"name":"mcp-reject-implicit-ropc-policy","enabled":true,"conditions":[{"condition":"client-type","configuration":{"protocol":"openid-connect"}},{"condition":"client-updater-context","configuration":{"is-negative-logic":true,"update-client-source":["ByAuthenticatedUser"]}}],"profiles":["mcp-reject-implicit-ropc"]}'
+        _registration_policy_write "$token" profiles mcp-reject-implicit-ropc "$profile" || return 1
+        _registration_policy_write "$token" policies mcp-reject-implicit-ropc-policy "$policy" || return 1
+        # The readback above compares only the keys this script sends, so a stored mode would
+        # pass it. STRICT skips the policy at the authorization and token endpoints, so the
+        # entry must have no mode at all.
+        actual=$(_admin_get "$token" "/admin/realms/$REALM/client-policies/policies") || return 1
+        if ! jq -e '[.policies[]? | select(.name == "mcp-reject-implicit-ropc-policy")]
+            | length == 1 and (.[0] | has("mode") | not)' <<< "$actual" >/dev/null; then
+            echo "mcp-reject-implicit-ropc-policy has a stored mode, so it would not apply at the authorization and token endpoints. Registration must stay closed." >&2
+            return 1
+        fi
+    }
+
     _registration_security_available() {
         local info
         info=$(_admin_get "$1" /admin/serverinfo) || return 1
@@ -309,7 +352,7 @@ data:
     }
 
     _preflight_registration_security() {
-        local token=$1 available response status
+        local token=$1 available implicit_ropc response status
         if [ "${ENABLE_DCR_CONFIG:-false}" = true ] && [ "${ENABLE_CIMD_CONFIG:-false}" = true ]; then
             echo "Native Keycloak 26.8.2 cannot apply the DCR URL guard to CIMD registration. Enable DCR or CIMD, not both." >&2
             return 1
@@ -326,6 +369,11 @@ data:
             available=$(_registration_security_available "$token") || return 1
             if [ "$available" != true ]; then
                 echo "DCR/CIMD requires native scope, role, public-client, protocol, PKCE and default-roles policy providers." >&2
+                return 1
+            fi
+            implicit_ropc=$(_reject_implicit_ropc_available "$token") || return 1
+            if [ "$implicit_ropc" != true ]; then
+                echo "DCR/CIMD requires the native reject-implicit-grant and reject-ropc-grant client policy executors." >&2
                 return 1
             fi
             # A missing realm is normal on first install. Inspect again after creation.
@@ -477,6 +525,7 @@ data:
             [.[] | .name | select(. as $name | $allowed | index($name) | not)] | unique end' <<< "$scopes") || return 1
         configure_dcr_default_roles "$token" || return 1
         _configure_public_pkce_policy "$token" || return 1
+        _configure_reject_implicit_ropc_policy "$token" || return 1
         _reconcile_registration_trust_roles "$token" || return 1
         if [ "${ENABLE_CIMD_CONFIG:-false}" = true ]; then
             _remove_request_object_guard "$token" || return 1
