@@ -14,7 +14,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # ===== BACKEND BUILD STAGE =====
-FROM python:3.14.9-slim AS backend-builder
+FROM python:3.15.2-slim AS backend-builder
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -66,7 +66,7 @@ RUN . .venv/bin/activate && uv pip install --no-deps -e .
 # arrays would serialize as {}. Build OpenResty's lua-cjson against the same
 # LuaJIT the nginx lua module (nginx-extras) uses, so `require "cjson"` at
 # runtime resolves to a cjson that honors empty_array_mt.
-FROM python:3.14.9-slim AS cjson-builder
+FROM python:3.15.2-slim AS cjson-builder
 ENV DEBIAN_FRONTEND=noninteractive
 ARG APT_CACHE_EPOCH
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -88,7 +88,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 
 # ===== FINAL RUNTIME STAGE =====
-FROM python:3.14.9-slim AS runtime
+FROM python:3.15.2-slim AS runtime
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
