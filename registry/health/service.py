@@ -442,21 +442,49 @@ class HighPerformanceWebSocketManager:
         }
 
 
-_UNKNOWN_SESSION_MARKER = "session not found"
+_UNKNOWN_SESSION_MARKER: str = "session not found"
+# An MCP error body is small. A larger 404 body is a web page, not a session error.
+_UNKNOWN_SESSION_MAX_BODY_CHARS: int = 4096
 
 
-def _is_unknown_session_response(response: httpx.Response) -> bool:
+def _json_error_message(
+    body: object,
+) -> str:
+    """Return the error text of a JSON error body, or "" when there is none.
+
+    Accepts a plain {"error": "..."} body and a JSON-RPC {"error": {"message": "..."}}.
+    """
+    if not isinstance(body, dict):
+        return ""
+    error = body.get("error")
+    if isinstance(error, str):
+        return error
+    if isinstance(error, dict) and isinstance(error.get("message"), str):
+        return error["message"]
+    return ""
+
+
+def _is_unknown_session_response(
+    response: httpx.Response,
+) -> bool:
     """Return True for a 404 that only rejects the request's Mcp-Session-Id.
 
     The unauthenticated ping sends a random session id. A Streamable HTTP server that
-    validates the session before the credentials answers it with 404 "Session not
-    found" (per the MCP spec), which proves the server is up. Any other 404 (wrong
-    path, missing server) is still a failure.
+    validates the session before the credentials answers it with a JSON 404 "Session
+    not found" (per the MCP spec), which proves the server is up. Only a JSON error
+    body with that message counts: any other 404 (wrong path, missing server, an HTML
+    error page that happens to contain the words) is still a failure.
     """
     if response.status_code != 404:
         return False
-    body = response.text if isinstance(getattr(response, "text", None), str) else ""
-    return _UNKNOWN_SESSION_MARKER in body[:512].lower()
+    text = response.text if isinstance(getattr(response, "text", None), str) else ""
+    if not text or len(text) > _UNKNOWN_SESSION_MAX_BODY_CHARS:
+        return False
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return False
+    return _UNKNOWN_SESSION_MARKER in _json_error_message(body).lower()
 
 
 class HealthMonitoringService:
@@ -1306,6 +1334,7 @@ class HealthMonitoringService:
         client: httpx.AsyncClient,
         endpoint: str,
         server_info: dict | None = None,
+        accept_unknown_session: bool = False,
     ) -> bool:
         """
         Try a simple ping without authentication headers.
@@ -1318,6 +1347,10 @@ class HealthMonitoringService:
                 any call without its admission marker, which is a routing proof
                 rather than a credential, so the ping still sends it. Without
                 it the hub answers 401, and a missing hub would read as healthy.
+            accept_unknown_session: Also count a JSON 404 "Session not found" as
+                reachable. Only callers that then report HEALTHY_AUTH_EXPIRED set
+                it: the 404 proves an MCP server answered, not that it works, so
+                it must never produce a fully healthy status.
 
         Returns:
             bool: True if server responds (indicating it's reachable but auth expired)
@@ -1352,14 +1385,19 @@ class HealthMonitoringService:
             )
 
             # Check if we get any valid response (even auth errors indicate server is up).
-            # A 404 that rejects the random session id is also a live MCP server: the
-            # Streamable HTTP spec answers an unknown Mcp-Session-Id with 404, and some
-            # servers check the session before they ask for credentials.
-            if response.status_code in [200, 400, 401, 403] or _is_unknown_session_response(
-                response
-            ):
+            if response.status_code in [200, 400, 401, 403]:
                 logger.info(
                     f"Ping without auth succeeded for {redact_url(endpoint)} - server is reachable but auth may have expired"
+                )
+                return True
+            # A 404 that rejects the random session id is also a live MCP server: the
+            # Streamable HTTP spec answers an unknown Mcp-Session-Id with 404, and some
+            # servers check the session before they ask for credentials. The caller
+            # opts in only when it reports HEALTHY_AUTH_EXPIRED, never HEALTHY.
+            if accept_unknown_session and _is_unknown_session_response(response):
+                logger.info(
+                    f"Ping without auth reached {redact_url(endpoint)}: 404 Session not found "
+                    "(server checks the session before credentials)"
                 )
                 return True
             else:
@@ -1550,7 +1588,12 @@ class HealthMonitoringService:
                         logger.info(
                             f"[TRACE] Auth failure detected status={response.status_code} endpoint={redact_url(proxy_pass_url)}; trying ping without auth",
                         )
-                        if await self._try_ping_without_auth(client, proxy_pass_url, server_info):
+                        if await self._try_ping_without_auth(
+                            client,
+                            proxy_pass_url,
+                            server_info,
+                            accept_unknown_session=True,
+                        ):
                             return True, HealthStatus.HEALTHY_AUTH_EXPIRED
                         else:
                             return False, "unhealthy: auth failed and ping without auth failed"
@@ -1618,7 +1661,15 @@ class HealthMonitoringService:
                     logger.warning(
                         f"Failed to initialize MCP session for {redact_url(endpoint)}, trying ping without auth"
                     )
-                    if await self._try_ping_without_auth(client, endpoint, server_info):
+                    # A session 404 proves only that an MCP server answered, so it
+                    # counts only when initialize was refused for its credentials,
+                    # which reports HEALTHY_AUTH_EXPIRED below, never HEALTHY.
+                    if await self._try_ping_without_auth(
+                        client,
+                        endpoint,
+                        server_info,
+                        accept_unknown_session=init_status in (401, 403),
+                    ):
                         # Reachable, but it refused the gateway's credentials (or
                         # their absence): report that, so callers that need a
                         # working credential, such as virtual servers, can tell
@@ -1646,7 +1697,12 @@ class HealthMonitoringService:
                     logger.info(
                         f"[TRACE] Auth failure detected ({response.status_code}) for {redact_url(endpoint)}, trying ping without auth"
                     )
-                    if await self._try_ping_without_auth(client, endpoint, server_info):
+                    if await self._try_ping_without_auth(
+                        client,
+                        endpoint,
+                        server_info,
+                        accept_unknown_session=True,
+                    ):
                         # Reachable, but the request was refused for its credentials.
                         # healthy-auth-expired still routes (get_healthy_statuses),
                         # and per-user egress credentials now come from the egress

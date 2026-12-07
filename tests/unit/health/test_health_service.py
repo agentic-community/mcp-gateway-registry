@@ -1736,9 +1736,64 @@ async def test_try_ping_without_auth_treats_unknown_session_404_as_reachable(hea
     mock_response.text = '{"error":"Session not found"}'
     mock_client.post.return_value = mock_response
 
-    result = await health_service._try_ping_without_auth(mock_client, "http://localhost:8000/mcp")
+    result = await health_service._try_ping_without_auth(
+        mock_client, "http://localhost:8000/mcp", accept_unknown_session=True
+    )
 
     assert result is True
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_try_ping_without_auth_accepts_jsonrpc_unknown_session_404(health_service):
+    """The JSON-RPC error form of "Session not found" counts too."""
+    mock_client = AsyncMock(spec=httpx.AsyncClient)
+    mock_response = MagicMock()
+    mock_response.status_code = 404
+    mock_response.text = (
+        '{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Session not found"}}'
+    )
+    mock_client.post.return_value = mock_response
+
+    result = await health_service._try_ping_without_auth(
+        mock_client, "http://localhost:8000/mcp", accept_unknown_session=True
+    )
+
+    assert result is True
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_try_ping_without_auth_ignores_unknown_session_404_unless_opted_in(health_service):
+    """Without the caller's opt-in, a session 404 is a failure."""
+    mock_client = AsyncMock(spec=httpx.AsyncClient)
+    mock_response = MagicMock()
+    mock_response.status_code = 404
+    mock_response.text = '{"error":"Session not found"}'
+    mock_client.post.return_value = mock_response
+
+    result = await health_service._try_ping_without_auth(mock_client, "http://localhost:8000/mcp")
+
+    assert result is False
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_try_ping_without_auth_rejects_html_404_mentioning_session(health_service):
+    """An HTML error page that contains the words is not a session error."""
+    mock_client = AsyncMock(spec=httpx.AsyncClient)
+    mock_response = MagicMock()
+    mock_response.status_code = 404
+    mock_response.text = (
+        "<html><body><h1>404</h1><p>Session not found or page missing</p></body></html>"
+    )
+    mock_client.post.return_value = mock_response
+
+    result = await health_service._try_ping_without_auth(
+        mock_client, "http://localhost:8000/mcp", accept_unknown_session=True
+    )
+
+    assert result is False
 
 
 @pytest.mark.unit
@@ -1751,7 +1806,9 @@ async def test_try_ping_without_auth_keeps_plain_404_as_failure(health_service):
     mock_response.text = "<html>404 Not Found</html>"
     mock_client.post.return_value = mock_response
 
-    result = await health_service._try_ping_without_auth(mock_client, "http://localhost:8000/mcp")
+    result = await health_service._try_ping_without_auth(
+        mock_client, "http://localhost:8000/mcp", accept_unknown_session=True
+    )
 
     assert result is False
 
@@ -2396,6 +2453,42 @@ class TestTransportAwareModernProbe:
             )
 
         assert (is_healthy, status) == (True, expected)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("init_status", "expected"),
+        [
+            (401, (True, HealthStatus.HEALTHY_AUTH_EXPIRED)),
+            (403, (True, HealthStatus.HEALTHY_AUTH_EXPIRED)),
+            (500, (False, "unhealthy: session initialization failed and ping without auth failed")),
+            (
+                None,
+                (False, "unhealthy: session initialization failed and ping without auth failed"),
+            ),
+        ],
+    )
+    async def test_unknown_session_404_never_reports_fully_healthy(
+        self,
+        health_service,
+        mock_server_info,
+        init_status,
+        expected,
+    ):
+        """A session 404 counts only after a credential refusal, and then as auth-expired."""
+        initialize = AsyncMock(return_value=(None, init_status))
+        session_404 = MagicMock(status_code=404, text='{"error":"Session not found"}')
+        client = MagicMock()
+        client.post = AsyncMock(return_value=session_404)
+        with (
+            patch("registry.health.service.validate_url", return_value=["93.184.216.34"]),
+            patch.object(health_service, "_probe_server_discover", AsyncMock(return_value=False)),
+            patch.object(health_service, "_initialize_mcp_session_with_status", initialize),
+        ):
+            result = await health_service._check_server_endpoint_transport_aware(
+                client, "http://localhost:8000/mcp", mock_server_info
+            )
+
+        assert result == expected
 
     @pytest.mark.asyncio
     async def test_ping_refused_for_credentials_is_auth_expired(
