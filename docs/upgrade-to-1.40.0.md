@@ -9,12 +9,14 @@ If you use Cognito, Entra ID, Okta, Auth0 or PingFederate, only the [group-claim
 | Change | When it takes effect | What you notice |
 |---|---|---|
 | Keycloak moves from 25.0 to 26.8.2 | First start of the new Keycloak container | Keycloak migrates its database once, and the migration cannot be undone. |
+| On ECS, Terraform creates Keycloak only when it is the login provider | The first `terraform apply` of 1.40.0 | If ECS signs users in through Cognito, Entra ID, Okta, Auth0 or PingFederate, the apply deletes the Keycloak service, load balancer and CloudFront distribution. The Keycloak database stays. |
 | Dynamic Client Registration (DCR) is off by default | The next setup run (on Helm, every `helm upgrade`) | MCP clients can no longer register themselves with Keycloak. |
 | Setup disables clients it does not recognize | The next setup run with DCR off | Claude Code, Cursor, VS Code and similar tools that registered earlier stop working when their current token expires. |
 | Setup invalidates registration access tokens | The next setup run | A client can no longer use its old registration token to update itself. |
 | Setup removes Keycloak's stock `address`, `phone` and `microprofile-jwt` scopes from clients | The next setup run | Nothing, unless an application read those claims. |
 | Setup stops for review on clients with gateway scopes | The next setup run | The run fails and lists clients holding scopes such as `mcp-servers-unrestricted/read`. |
 | Group memberships move to a new token claim, `mcpgw_group_paths` | The next setup run | Users in a subgroup lose access granted by the subgroup's short name (details below). |
+| Setup adds the `sub` mapper to the `basic` scope when it is missing | The next setup run | Realms created before Keycloak 25 can lack it. Without `sub` in tokens, the gateway cannot find a user's saved API keys, and per-user tools fail with "No API key". Users signed in before the fix must sign in again. |
 | Password login on `mcp-gateway-web` is turned off | The next setup run | Scripts that log in with a username and password through `mcp-gateway-web` fail. |
 | Public clients must use PKCE with `S256` | The next setup run | Clients that send no PKCE challenge, or a plain one, are refused. |
 | Client ID Metadata Documents (CIMD) are available, off by default | When you turn them on | MCP clients from trusted hosts can sign in without registering. |
@@ -202,7 +204,9 @@ The `keycloak-configure` Job runs setup after every `helm install`, `helm upgrad
 
 ## Amazon ECS (Terraform)
 
-On ECS, setup runs only when you run `terraform/aws-ecs/scripts/init-keycloak.sh`. Terraform does not take these settings as variables. Export them in the shell that runs the script.
+> **Warning: a non-Keycloak deployment loses its Keycloak stack.** From 1.40.0, Terraform creates the Keycloak ECS service, task definition, load balancer, CloudFront distribution, security groups and autoscaling only when Keycloak is the login provider. If `cognito_enabled`, `entra_enabled`, `okta_enabled`, `auth0_enabled` or `pingfederate_enabled` is `true`, the first `terraform apply` of 1.40.0 deletes all of them, and the Keycloak URL stops answering. The Aurora cluster `keycloak` and its data stay. Logins are unaffected, because they never went through Keycloak. To keep Keycloak running, switch the login provider to Keycloak before you apply. Run `terraform plan` first and look for `aws_ecs_service.keycloak` among the deletions.
+
+The steps below apply when Keycloak is the login provider. Setup runs only when you run `terraform/aws-ecs/scripts/init-keycloak.sh`. Terraform does not take these settings as variables. Export them in the shell that runs the script.
 
 1. Snapshot the Keycloak Aurora cluster:
 

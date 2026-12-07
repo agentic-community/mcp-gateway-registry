@@ -677,6 +677,40 @@ reconcile_registered_client_scopes() {
     [ "$needs_review" = 0 ] || return 1
 }
 
+# Keycloak 26 puts `sub` in tokens only through the `basic` scope's sub mapper.
+# Realms created before Keycloak 25, or edited by hand, can lack it. Without
+# `sub` the gateway cannot tell whose stored API keys to use and refuses every
+# per-user credential vend, so add the stock mapper when it is missing.
+ensure_basic_sub_mapper() {
+    local token=$1 scopes basic_id mappers_url mappers body status
+    scopes=$(_admin_get "$token" "/admin/realms/$REALM/client-scopes") || return 1
+    basic_id=$(jq -er 'if type == "array" then ([.[] | select(.name == "basic") | .id] | first // "")
+        else error("invalid client scopes") end' <<< "$scopes") || return 1
+    if [ -z "$basic_id" ]; then
+        echo "The 'basic' client scope is missing; cannot add the sub mapper." >&2
+        return 1
+    fi
+    mappers_url="/admin/realms/$REALM/client-scopes/$(jq -rn --arg id "$basic_id" '$id | @uri')/protocol-mappers/models"
+    mappers=$(_admin_get "$token" "$mappers_url") || return 1
+    if jq -e 'type == "array" and any(.[]; .protocolMapper == "oidc-sub-mapper")' <<< "$mappers" >/dev/null; then
+        echo "OK: the 'basic' client scope already has the sub mapper."
+        return 0
+    fi
+    body='{"name":"sub","protocol":"openid-connect","protocolMapper":"oidc-sub-mapper","consentRequired":false,"config":{"introspection.token.claim":"true","access.token.claim":"true"}}'
+    status=$(realm_curl -sS -o /dev/null -w '%{http_code}' -X POST "$KEYCLOAK_URL$mappers_url" \
+        -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -d "$body") || return 1
+    if [ "$status" != 201 ]; then
+        echo "Could not add the sub mapper to the 'basic' client scope: HTTP $status" >&2
+        return 1
+    fi
+    mappers=$(_admin_get "$token" "$mappers_url") || return 1
+    if ! jq -e 'type == "array" and any(.[]; .protocolMapper == "oidc-sub-mapper")' <<< "$mappers" >/dev/null; then
+        echo "The sub mapper did not read back on the 'basic' client scope." >&2
+        return 1
+    fi
+    echo "OK: added the sub mapper to the 'basic' client scope."
+}
+
 _configure_cimd_client_policy() {
     local token=$1 domains hosts profile policy
     _preflight_cimd_support "$KEYCLOAK_URL" "$token" || return 1

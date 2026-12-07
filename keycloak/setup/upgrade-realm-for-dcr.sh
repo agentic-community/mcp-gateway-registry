@@ -1419,6 +1419,7 @@ main() {
     setup_dcr_groups_mapper "$TOKEN"
     refresh_token
     setup_dcr_audience_mapper "$TOKEN"
+    ensure_basic_sub_mapper "$TOKEN"
 
     # Runs with DCR on or off, before the DCR steps: no client may hold the
     # clientId that equals the audience every user token carries.

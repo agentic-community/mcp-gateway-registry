@@ -105,6 +105,15 @@ elif path.startswith(base + "/clients/"):
             if scenario != "scope-readback-failed":
                 state["scopes"][parts[0]][key] = [scope for scope in state["scopes"][parts[0]][key] if scope["id"] != parts[2]]
         body = state["scopes"].get(parts[0], {}).get(key, [])
+elif path.startswith(base + "/client-scopes/") and path.endswith("/protocol-mappers/models"):
+    mappers = state.setdefault("basic_mappers", [])
+    if scenario == "sub-mapper-present" and not mappers:
+        mappers.append({"id": "sub", "name": "sub", "protocolMapper": "oidc-sub-mapper"})
+    if method == "POST":
+        status = 500 if scenario == "sub-mapper-write-failed" else 201
+        if status == 201:
+            mappers.append(dict(json.loads(body_arg), id="mapper-" + str(len(mappers))))
+    body = mappers
 elif path == base + "/components":
     if method == "POST":
         status = 201
@@ -998,3 +1007,46 @@ def test_scope_review_lists_every_client_in_one_run(tmp_path, monkeypatch, path)
     assert "first-legacy-bot" in result.stderr
     assert "second-legacy-bot" in result.stderr
     assert not any(r["method"] == "DELETE" for r in requests)
+
+
+def _mapper_posts(requests):
+    return [
+        r
+        for r in requests
+        if r["method"] == "POST" and r["path"].endswith("/protocol-mappers/models")
+    ]
+
+
+@pytest.mark.parametrize("path", PROVISIONERS)
+def test_missing_sub_mapper_is_added_to_basic_scope(tmp_path, monkeypatch, path):
+    result, requests, state = run(tmp_path, monkeypatch, path, 'ensure_basic_sub_mapper "$TOKEN"')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len(_mapper_posts(requests)) == 1
+    assert [m["protocolMapper"] for m in state["basic_mappers"]] == ["oidc-sub-mapper"]
+    assert state["basic_mappers"][0]["config"]["access.token.claim"] == "true"
+
+
+@pytest.mark.parametrize("path", PROVISIONERS)
+def test_present_sub_mapper_is_left_alone(tmp_path, monkeypatch, path):
+    result, requests, _ = run(
+        tmp_path,
+        monkeypatch,
+        path,
+        'ensure_basic_sub_mapper "$TOKEN"',
+        scenario="sub-mapper-present",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _mapper_posts(requests) == []
+
+
+@pytest.mark.parametrize("path", PROVISIONERS)
+def test_sub_mapper_write_failure_is_fatal(tmp_path, monkeypatch, path):
+    result, _, _ = run(
+        tmp_path,
+        monkeypatch,
+        path,
+        'ensure_basic_sub_mapper "$TOKEN"',
+        scenario="sub-mapper-write-failed",
+    )
+    assert result.returncode != 0
+    assert "Could not add the sub mapper" in result.stderr
