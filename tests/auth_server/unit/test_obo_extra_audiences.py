@@ -22,11 +22,18 @@ import pytest
 pytestmark = [pytest.mark.unit, pytest.mark.auth]
 
 
-def _settings(*, auth_provider: str, egress_enabled: bool, registry_url: str = "") -> MagicMock:
+def _settings(
+    *,
+    auth_provider: str,
+    egress_enabled: bool,
+    registry_url: str = "",
+    per_server_prm_all_providers: bool = False,
+) -> MagicMock:
     s = MagicMock()
     s.auth_provider = auth_provider
     s.egress_auth_enabled = egress_enabled
     s.registry_url = registry_url
+    s.per_server_prm_all_providers = per_server_prm_all_providers
     return s
 
 
@@ -57,6 +64,14 @@ class TestServerAdvertisesPerServerPrm:
     def test_non_entra_egress_disabled_false(self):
         """Plain server on a lenient IdP with egress off uses the global PRM."""
         assert self._call(_settings(auth_provider="keycloak", egress_enabled=False)) is False
+
+    def test_all_providers_setting_true_on_lenient_idp_with_egress_off(self):
+        """PER_SERVER_PRM_ALL_PROVIDERS: the registry advertises a per-server PRM
+        for every server, so its per-server aud must be accepted on any provider."""
+        s = _settings(
+            auth_provider="keycloak", egress_enabled=False, per_server_prm_all_providers=True
+        )
+        assert self._call(s) is True
 
     def test_auth_provider_env_override(self):
         # AUTH_PROVIDER env takes precedence over settings.auth_provider.
@@ -95,6 +110,19 @@ class TestOboExtraAudiences:
             "/plain/mcp", s, env={"AUTH_SERVER_EXTERNAL_URL": "https://gw.example.com"}
         )
         assert auds == []
+
+    def test_all_providers_setting_accepts_path_bound_audience(self):
+        """With PER_SERVER_PRM_ALL_PROVIDERS on, a lenient IdP that honors RFC 8707
+        `resource` issues aud=<server URL>; /validate must accept exactly that
+        server's audience and no other."""
+        s = _settings(
+            auth_provider="keycloak", egress_enabled=False, per_server_prm_all_providers=True
+        )
+        auds = self._call(
+            "/plain/mcp", s, env={"AUTH_SERVER_EXTERNAL_URL": "https://gw.example.com"}
+        )
+        assert "https://gw.example.com/plain/mcp" in auds
+        assert not any("/other" in aud for aud in auds)
 
     def test_empty_without_server_context(self):
         s = _settings(auth_provider="entra", egress_enabled=False)

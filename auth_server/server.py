@@ -4220,6 +4220,11 @@ def _server_advertises_per_server_prm() -> bool:
     - OR egress auth is enabled -- covering ``obo_exchange`` (any provider) and
       the ``oauth_user`` 3LO ingress leg, whose ingress tokens are audienced to
       the per-server resource.
+    - OR ``PER_SERVER_PRM_ALL_PROVIDERS`` is on -- the registry then advertises a
+      per-server PRM for every enabled server on every provider, so a client may
+      obtain a token audienced to the per-server resource on any IdP that honors
+      the RFC 8707 ``resource`` parameter. The registry and the auth server read
+      the same setting, so set it on both.
 
     When true, the per-server resource URL is a legitimate ingress ``aud`` for
     THIS request's path and must be accepted at ``/validate``; otherwise the
@@ -4234,6 +4239,8 @@ def _server_advertises_per_server_prm() -> bool:
 
     provider = os.environ.get("AUTH_PROVIDER", "") or getattr(settings, "auth_provider", "") or ""
     if entra_forces_per_server_prm(provider):
+        return True
+    if getattr(settings, "per_server_prm_all_providers", False):
         return True
     return bool(getattr(settings, "egress_auth_enabled", False))
 

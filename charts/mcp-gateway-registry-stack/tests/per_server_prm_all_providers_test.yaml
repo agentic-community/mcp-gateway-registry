@@ -28,3 +28,26 @@ tests:
           content:
             name: PER_SERVER_PRM_ALL_PROVIDERS
             value: "true"
+
+  - it: global.perServerPrmAllProviders reaches the auth-server deployment
+    templates:
+      - charts/auth-server/templates/deployment.yaml
+    set:
+      global:
+        perServerPrmAllProviders: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PER_SERVER_PRM_ALL_PROVIDERS
+            value: "true"
+
+  - it: the stack default renders no PER_SERVER_PRM_ALL_PROVIDERS in the auth-server
+    templates:
+      - charts/auth-server/templates/deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PER_SERVER_PRM_ALL_PROVIDERS
+            value: "true"

@@ -285,9 +285,9 @@ def server_needs_per_server_prm(egress_auth_mode: str | None) -> bool:
     ``resource_metadata`` of EVERY server then points at its per-server
     document, so clients that used to follow the gateway-wide document now
     use the per-server one and send ``resource=<server URL>`` to the IdP. The
-    auth server is unchanged: on non-Entra providers it validates only its
-    configured audiences, so the setting works only when the IdP ignores
-    ``resource`` or still issues a configured gateway audience in ``aud``.
+    auth server reads the same setting in ``_server_advertises_per_server_prm``
+    and then also accepts that server's path-bound per-server audience, so the
+    two rules stay in sync whether the IdP honors ``resource`` or ignores it.
     The gateway-wide document is unchanged and stays available. The enabled
     requirement in :func:`server_serves_per_server_prm` applies to every
     registered server while the setting is on, ``obo_exchange`` and Entra

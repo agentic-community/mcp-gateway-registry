@@ -198,8 +198,8 @@ services:
       - MCP_RESOURCE_DOCUMENTATION_URL=${MCP_RESOURCE_DOCUMENTATION_URL:-}
       - MCP_ADVERTISED_SCOPES=${MCP_ADVERTISED_SCOPES:-}
       # Serve a per-server RFC 9728 PRM for every enabled server on every
-      # provider (default off). Registry-only; see docs/oauth-discovery-endpoints.md
-      # before enabling it on a non-Entra provider.
+      # provider (default off). The auth-server reads the same setting, so both
+      # services get it; see docs/oauth-discovery-endpoints.md.
       - PER_SERVER_PRM_ALL_PROVIDERS=${PER_SERVER_PRM_ALL_PROVIDERS:-false}
       # A2A reverse-proxy gateway (opt-in; default off). When true, each enabled
       # A2A agent gets nginx location blocks proxying its card + JSON-RPC through
@@ -738,6 +738,10 @@ services:
       # the registry (added below).
       - EGRESS_AUTH_ENABLED=${EGRESS_AUTH_ENABLED:-false}
       - EGRESS_REGISTRY_INTERNAL_URL=${EGRESS_REGISTRY_INTERNAL_URL:-http://registry:8091}
+      # With PER_SERVER_PRM_ALL_PROVIDERS on, accept a token audienced to the
+      # per-server resource the registry advertises (path-bound). Keep it equal
+      # to the registry's value.
+      - PER_SERVER_PRM_ALL_PROVIDERS=${PER_SERVER_PRM_ALL_PROVIDERS:-false}
       # OBO (same-IdP) token exchange against a self-hosted IdP: allowlist its
       # private-resolving token endpoint. Must match the registry's value.
       - EGRESS_OAUTH_TRUSTED_IDP_HOSTS=${EGRESS_OAUTH_TRUSTED_IDP_HOSTS:-}
