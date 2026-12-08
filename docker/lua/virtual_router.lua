@@ -467,7 +467,7 @@ local function _initialize_backend(backend_location, allow_pre_consent)
     if type(protocol_version) ~= "string" or protocol_version == "" then
         protocol_version = nil
     end
-    return session_id, true, false, false, protocol_version 
+    return session_id, true, false, false, protocol_version
 end
 
 
@@ -513,7 +513,7 @@ local function _get_backend_session(client_session_id, backend_location, server_
                 and data.protocol_version or nil
             if data.stateless == true and data.backend_session_id == cjson.null then
                 session_cache:set(stateless_key, STATELESS_CACHE_VALUE, SESSION_CACHE_TTL)
-                if stored_pv then 
+                if stored_pv then
                     session_cache:set(pv_cache_key, stored_pv, SESSION_CACHE_TTL)
                 end
                 return nil, true, false, false, false, stored_pv
@@ -521,9 +521,9 @@ local function _get_backend_session(client_session_id, backend_location, server_
             if data.stateless == false and type(data.backend_session_id) == "string"
                 and data.backend_session_id ~= "" then
                 session_cache:set(cache_key, data.backend_session_id, SESSION_CACHE_TTL)
-                if stored_pv then 
+                if stored_pv then
                     session_cache:set(pv_cache_key, stored_pv, SESSION_CACHE_TTL)
-                end                
+                end
                 return data.backend_session_id, true, false, false, false, stored_pv
             end
         end
@@ -562,7 +562,7 @@ local function _get_backend_session(client_session_id, backend_location, server_
     else
         session_cache:set(stateless_key, STATELESS_CACHE_VALUE, SESSION_CACHE_TTL)
     end
-    if protocol_version then 
+    if protocol_version then
         session_cache:set(pv_cache_key, protocol_version, SESSION_CACHE_TTL)
     end
     return session_id, true, false, false, true, protocol_version
@@ -1160,8 +1160,8 @@ local function _call_backend(backend_loc, body, client_session_id, server_id, ba
     if outcome ~= AUTH_OK then
         return nil, outcome, false
     end
-    local session_id, pre_consent, fresh
-    session_id, outcome, pre_consent, fresh = resolve()
+    local session_id, pre_consent, fresh, protocol_version
+    session_id, outcome, pre_consent, fresh, protocol_version = resolve()
     if outcome ~= AUTH_OK then
         return nil, outcome, false
     end
