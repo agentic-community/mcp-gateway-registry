@@ -150,6 +150,15 @@ spec:
             {{- toYaml . | nindent 12 }}
             {{- end }}
           env:
+            # Per-server PRM for every provider (opt-in, matches the registry's
+            # setting). The auth-server then accepts the path-bound per-server
+            # audience the registry advertises. Rendered only when on, so the
+            # default pod spec is unchanged; compared as text so the string
+            # "false" (a quoted --set value) stays off.
+            {{- if or (eq (toString .Values.global.perServerPrmAllProviders) "true") (eq (toString .Values.app.perServerPrmAllProviders) "true") }}
+            - name: PER_SERVER_PRM_ALL_PROVIDERS
+              value: "true"
+            {{- end }}
             {{- if .Values.entra.clientSecretExistingSecret }}
             - name: ENTRA_CLIENT_SECRET
               valueFrom:

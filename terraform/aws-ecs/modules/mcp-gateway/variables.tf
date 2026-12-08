@@ -1722,16 +1722,15 @@ variable "mcp_advertised_scopes" {
 
 variable "per_server_prm_all_providers" {
   description = <<-EOT
-    Registry setting. Serve a per-server RFC 9728 protected-resource metadata
-    document for every enabled server on every auth provider, and point the 401
-    `resource_metadata` of every server at it. Default false keeps the
-    historical gating (obo_exchange servers on any provider, every server on
-    Entra). Clients then send resource=<server URL> to the IdP. The auth-server
-    is not changed: on every non-Entra provider the gateway still validates only
-    its configured audiences, so enable this only when your IdP ignores
-    `resource` or still issues a configured gateway audience in `aud` (Keycloak
-    does by default). Check that your IdP keeps the configured audience before
-    enabling it; nothing is promised for Okta, Auth0, Cognito or PingFederate.
+    Serve a per-server RFC 9728 protected-resource metadata document for every
+    enabled server on every auth provider, and point the 401 `resource_metadata`
+    of every server at it. Default false keeps the historical gating
+    (obo_exchange servers on any provider, every server on Entra). Clients then
+    send resource=<server URL> to the IdP. Both the registry and auth-server
+    tasks get the setting, and the auth server then also accepts a token whose
+    audience is that server's URL, so sign-in works whether the IdP honors
+    `resource` or ignores it. An IdP that rejects a `resource` value it does not
+    know fails the sign-in, so test with yours first.
   EOT
   type        = bool
   default     = false

@@ -121,16 +121,16 @@ By default the gateway serves a per-server document only where the IdP needs one
 
 ### `PER_SERVER_PRM_ALL_PROVIDERS` (optional, defaults to `false`)
 
-This is a registry setting.
 Set it to `true` when a spec-strict client, such as the Antigravity CLI, cannot sign in to a server on a non-Entra provider because the per-server URL returns 404.
 
 ```bash
 PER_SERVER_PRM_ALL_PROVIDERS=true
 ```
 
-Docker Compose and Terraform pass it to the registry, and the stack Helm chart sets it from `global.perServerPrmAllProviders` (a standalone registry chart uses `app.perServerPrmAllProviders`).
-The auth server does not read it.
-Restart the registry after changing it, so it regenerates the nginx configuration.
+Both the registry and the auth server read it, so set it on both.
+Docker Compose and Terraform pass it to both services, and the stack Helm chart sets it for both from `global.perServerPrmAllProviders`.
+Standalone registry and auth-server charts each use `app.perServerPrmAllProviders`.
+Restart the registry and the auth server after changing it: the registry regenerates the nginx configuration, and the auth server reloads its audience rules.
 See the [parameter reference](unified-parameter-reference.md) for the name on each deployment surface.
 
 With the setting on:
@@ -150,13 +150,12 @@ With the setting on:
   On Entra with the setting on, the list omits disabled servers.
   If you sync Entra `identifierUris` from it, a disabled server's URI is dropped until you re-enable the server and sync the list again.
 
-The setting does not change token validation.
-On every non-Entra provider the gateway still validates only the audiences you configured.
-The setting therefore works only when the IdP ignores the `resource` parameter, or still issues a configured gateway audience in `aud` when a client sends `resource=<server URL>`.
-Keycloak does this by default.
-Before you enable the setting on Okta, Auth0, Cognito or PingFederate, check that the IdP keeps the configured audience in tokens issued for such a request, and test every client you rely on.
+With the setting on, the auth server accepts two audiences for a server: the audiences you configured, and that server's own URL.
+The extra audience is built from the path of the request being validated, so a token issued for one server is never accepted on another.
+Sign-in therefore works whether the IdP honors the `resource` parameter and issues `aud=<server URL>`, or ignores it and keeps issuing the configured gateway audience, as Keycloak does by default.
+An IdP that rejects a `resource` value it does not recognize fails the sign-in, so test every client you rely on with your IdP before you enable the setting.
 
-Setting it back to `false` and restarting the registry restores the earlier behavior.
+Setting it back to `false` and restarting both services restores the earlier behavior.
 
 To check one server:
 

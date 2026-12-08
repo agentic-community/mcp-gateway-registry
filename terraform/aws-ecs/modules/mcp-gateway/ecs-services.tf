@@ -714,6 +714,16 @@ module "ecs_service_auth" {
           value = local.openapi_mcp_internal_url
         }
         ],
+        # Per-server PRM for every provider: the auth-server accepts the
+        # path-bound per-server audience the registry then advertises. Same
+        # value as the registry task. Only emitted when true, so a default
+        # deployment keeps its task definition unchanged.
+        var.per_server_prm_all_providers ? [
+          {
+            name  = "PER_SERVER_PRM_ALL_PROVIDERS"
+            value = "true"
+          }
+        ] : [],
         # Extra environment variables from user (Issue #1000)
         var.auth_server_extra_env
       )
@@ -2187,8 +2197,9 @@ module "ecs_service_registry" {
           }
         ] : [],
         # Serve a per-server RFC 9728 PRM for every enabled server on every auth
-        # provider (default off). Registry-only. Only emitted when true, so a
-        # default deployment keeps its task definition unchanged.
+        # provider (default off). The auth task gets the same value. Only
+        # emitted when true, so a default deployment keeps its task definition
+        # unchanged.
         var.per_server_prm_all_providers ? [
           {
             name  = "PER_SERVER_PRM_ALL_PROVIDERS"

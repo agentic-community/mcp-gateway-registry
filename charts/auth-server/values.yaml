@@ -110,6 +110,12 @@ app:
   # Internal JWT configuration for service-to-service tokens
   jwtIssuer: "mcp-auth-server" # Issuer claim for internal JWT tokens
   jwtAudience: "mcp-registry" # Audience claim for internal JWT tokens
+  # Accept the per-server audience when the registry serves a per-server RFC
+  # 9728 PRM for every server (PER_SERVER_PRM_ALL_PROVIDERS). Must match the
+  # registry chart's app.perServerPrmAllProviders. Under the stack chart,
+  # global.perServerPrmAllProviders turns it on for both. See
+  # docs/oauth-discovery-endpoints.md.
+  perServerPrmAllProviders: false
   # Static token authentication (alternative to IdP JWT for Registry API)
   registryStaticTokenAuthEnabled: false # Enable static API key auth for Registry API
   registryApiToken: "" # Static API key value (required when registryStaticTokenAuthEnabled is true)

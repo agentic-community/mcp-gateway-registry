@@ -1,0 +1,47 @@
+suite: per-server PRM for every provider (auth-server)
+templates:
+  - deployment.yaml
+release:
+  name: test
+  namespace: default
+tests:
+  - it: omits PER_SERVER_PRM_ALL_PROVIDERS by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PER_SERVER_PRM_ALL_PROVIDERS
+            value: "true"
+
+  - it: renders PER_SERVER_PRM_ALL_PROVIDERS when app.perServerPrmAllProviders is true
+    set:
+      app:
+        perServerPrmAllProviders: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PER_SERVER_PRM_ALL_PROVIDERS
+            value: "true"
+
+  - it: renders PER_SERVER_PRM_ALL_PROVIDERS when global.perServerPrmAllProviders is true
+    set:
+      global:
+        perServerPrmAllProviders: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PER_SERVER_PRM_ALL_PROVIDERS
+            value: "true"
+
+  - it: keeps the quoted string "false" off
+    set:
+      app:
+        perServerPrmAllProviders: "false"
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PER_SERVER_PRM_ALL_PROVIDERS
+            value: "true"
