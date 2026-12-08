@@ -1,0 +1,19 @@
+{
+  "server_name": "Floo",
+  "description": "Floo - build and run production web apps with your agent: hosting, Postgres, auth, scheduled jobs and storage, managed through MCP. Floo's remote MCP server exposes 40 tools (list_orgs, list_apps, create_app, plan_deploy, list_deploys, get_logs, set_env_var, plus sandbox tools). Authentication is a static Bearer token: the user's Floo API key, sent as the Authorization header below (set FLOO_KEY in the gateway's environment). OAuth is also supported by the Floo server. Set append_mcp_path=false: proxy_pass_url already ends in the /mcp transport segment.",
+  "path": "/floo",
+  "proxy_pass_url": "https://api.getfloo.com/mcp",
+  "tags": ["floo", "hosting", "deployment", "postgres", "apps"],
+  "auth_scheme": "bearer",
+  "headers": [
+    {
+      "Authorization": "Bearer $FLOO_KEY"
+    }
+  ],
+  "supported_transports": ["streamable-http"],
+  "append_mcp_path": false,
+  "status": "active",
+  "provider_organization": "Floo",
+  "provider_url": "https://getfloo.com/docs/guides/mcp",
+  "visibility": "public"
+}
