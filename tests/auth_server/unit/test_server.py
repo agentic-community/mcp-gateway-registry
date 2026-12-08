@@ -5145,8 +5145,9 @@ class TestMcpProxyEndpointHeaderPassthrough:
         [
             # Elicitation off (the default): every client keeps the isError result.
             (lambda: _modern_call(url_capable=True), False, "baseline"),
-            # A 2026-07-28 client that did not declare URL elicitation keeps -32042.
-            (lambda: _modern_call(url_capable=False), True, "-32042"),
+            # A 2026-07-28 client that did not declare URL elicitation gets the
+            # baseline: that version has no -32042, and the mode was not declared.
+            (lambda: _modern_call(url_capable=False), True, "baseline"),
             # A legacy request keeps -32042.
             (
                 lambda: {
@@ -5168,6 +5169,8 @@ class TestMcpProxyEndpointHeaderPassthrough:
             assert body["result"].get("resultType", "complete") == "complete"
         else:
             assert body["error"]["code"] == -32042
+            # A client that only shows the message still gets the connect URL.
+            assert _CONSENT_VEND["connect_url"] in body["error"]["message"]
 
     @pytest.mark.parametrize("answer", ["decline", "cancel"])
     def test_declined_retry_ends_with_the_baseline_result(self, answer):
