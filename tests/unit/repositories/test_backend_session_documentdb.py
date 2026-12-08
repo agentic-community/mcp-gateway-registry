@@ -132,7 +132,7 @@ class TestGetBackendSessionOwnership:
 
         result = await repo.get_backend_session("vs-abc", "/_vs_backend_x_", user_id="alice")
 
-        assert result == ("be-1", False)
+        assert result == ("be-1", False, None)
         query = collection.find_one_and_update.call_args[0][0]
         assert query["_id"] == "vs-abc:/_vs_backend_x_"
         assert query["user_id"] == "alice"
@@ -156,7 +156,7 @@ class TestGetBackendSessionOwnership:
 
         result = await repo.get_backend_session("vs-abc", "/_vs_backend_x_")
 
-        assert result == ("be-1", False)
+        assert result == ("be-1", False, None)
         query = collection.find_one_and_update.call_args[0][0]
         assert "user_id" not in query
 
@@ -167,7 +167,17 @@ class TestGetBackendSessionOwnership:
             "stateless": True,
         }
         result = await repo.get_backend_session("vs-abc", "/_vs_backend_x_", user_id="alice")
-        assert result == (None, True)
+        assert result == (None, True, None)
+
+    async def test_returns_stored_protocol_version(self, repo, collection):
+        """Stored protocol version is returned alongside session state."""
+        collection.find_one_and_update.return_value = {
+            "backend_session_id": "be-1",
+            "stateless": False,
+            "protocol_version": "2025-06-18",
+        }
+        result = await repo.get_backend_session("vs-abc", "/_vs_backend_x_", user_id="alice")
+        assert result == ("be-1", False, "2025-06-18")
 
     async def test_malformed_stateless_document_is_treated_as_missing(self, repo, collection):
         """A missing ID alone never establishes successful stateless state."""
