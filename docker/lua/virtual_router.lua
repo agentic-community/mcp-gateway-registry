@@ -462,7 +462,12 @@ local function _initialize_backend(backend_location, allow_pre_consent)
     if session_id == "" then
         session_id = nil
     end
-    return session_id, true
+
+    local protocol_version = data.result.protocolVersion
+    if type(protocol_version) ~= "string" or protocol_version == "" then
+        protocol_version = nil
+    end
+    return session_id, true, false, false, protocol_version 
 end
 
 
@@ -482,13 +487,18 @@ local function _get_backend_session(client_session_id, backend_location, server_
     end
     local owner_key = ":" .. #owner .. ":" .. owner
     local cache_key = "bsess:" .. session_key .. owner_key
+    local pv_cache_key = "bsess_pv:" .. session_key .. owner_key
     local stateless_key = "bsess_stateless:" .. session_key .. owner_key
+    local cached_pv = session_cache:get(pv_cache_key)
+    if type(cached_pv) ~= "string" or cached_pv == "" then
+        cached_pv = nil
+    end
     local session_id = session_cache:get(cache_key)
     if session_id then
-        return session_id, true
+        return session_id, true, false, false, false, cached_pv
     end
     if session_cache:get(stateless_key) == STATELESS_CACHE_VALUE then
-        return nil, true
+        return nil, true, false, false, false, cached_pv
     end
     local backend_path = ngx.escape_uri(client_session_id) .. ":" .. backend_location
         .. (version ~= "" and (":" .. #version .. ":" .. ngx.escape_uri(version)) or "")
@@ -499,14 +509,22 @@ local function _get_backend_session(client_session_id, backend_location, server_
     if res and res.status == 200 then
         local ok, data = pcall(cjson.decode, res.body)
         if ok and type(data) == "table" then
+            local stored_pv = type(data.protocol_version) == "string" and data.protocol_version ~= ""
+                and data.protocol_version or nil
             if data.stateless == true and data.backend_session_id == cjson.null then
                 session_cache:set(stateless_key, STATELESS_CACHE_VALUE, SESSION_CACHE_TTL)
-                return nil, true
+                if stored_pv then 
+                    session_cache:set(pv_cache_key, stored_pv, SESSION_CACHE_TTL)
+                end
+                return nil, true, false, false, false, stored_pv
             end
             if data.stateless == false and type(data.backend_session_id) == "string"
                 and data.backend_session_id ~= "" then
                 session_cache:set(cache_key, data.backend_session_id, SESSION_CACHE_TTL)
-                return data.backend_session_id, true
+                if stored_pv then 
+                    session_cache:set(pv_cache_key, stored_pv, SESSION_CACHE_TTL)
+                end                
+                return data.backend_session_id, true, false, false, false, stored_pv
             end
         end
         return nil, false
@@ -516,11 +534,11 @@ local function _get_backend_session(client_session_id, backend_location, server_
     end
 
     ngx.log(ngx.INFO, "Initializing backend session for ", session_key)
-    local initialized, denied, pre_consent
-    session_id, initialized, denied, pre_consent = _initialize_backend(
+    local initialized, denied, pre_consent, protocol_version
+    session_id, initialized, denied, pre_consent, protocol_version = _initialize_backend(
         backend_location, allow_pre_consent)
     if not initialized then
-        return nil, false, denied, pre_consent, true
+        return nil, false, denied, pre_consent, true, nil
     end
 
     local store_body = cjson.encode({
@@ -529,6 +547,7 @@ local function _get_backend_session(client_session_id, backend_location, server_
         client_session_id = client_session_id,
         user_id = owner,
         virtual_server_path = "/virtual/" .. server_id,
+        protocol_version = protocol_version or cjson.null,
     })
     local stored = ngx.location.capture("/_internal/sessions/backend/" .. backend_path, {
         method = ngx.HTTP_PUT,
@@ -543,7 +562,10 @@ local function _get_backend_session(client_session_id, backend_location, server_
     else
         session_cache:set(stateless_key, STATELESS_CACHE_VALUE, SESSION_CACHE_TTL)
     end
-    return session_id, true, false, false, true
+    if protocol_version then 
+        session_cache:set(pv_cache_key, protocol_version, SESSION_CACHE_TTL)
+    end
+    return session_id, true, false, false, true, protocol_version
 end
 
 
@@ -559,6 +581,7 @@ local function _invalidate_backend_session(client_session_id, backend_location, 
     local owner_key = ":" .. #owner .. ":" .. owner
     session_cache:delete("bsess:" .. session_key .. owner_key)
     session_cache:delete("bsess_stateless:" .. session_key .. owner_key)
+    session_cache:delete("bsess_pv:" .. session_key .. owner_key)
 
     -- Remove from L2, scoped to the authenticated owner (symmetric with the GET
     -- lookup). Escape the session-id segment in the subrequest URI for the same
@@ -1086,7 +1109,7 @@ local function _call_backend(backend_loc, body, client_session_id, server_id, ba
         if not client_session_id then
             return nil, AUTH_OK, false, false
         end
-        local session_id, initialized, denied, pre_consent, fresh = _get_backend_session(
+        local session_id, initialized, denied, pre_consent, fresh, protocol_version = _get_backend_session(
             client_session_id, backend_loc, server_id, backend_version, allow_pre_consent)
         if denied then
             return nil, AUTH_DENIED, false, false
@@ -1094,7 +1117,7 @@ local function _call_backend(backend_loc, body, client_session_id, server_id, ba
         if not initialized and not pre_consent then
             return nil, SESSION_FAILED, false, false
         end
-        return session_id, AUTH_OK, pre_consent == true, fresh == true
+        return session_id, AUTH_OK, pre_consent == true, fresh == true, protocol_version
     end
 
     local request_token, minted_at
@@ -1107,9 +1130,14 @@ local function _call_backend(backend_loc, body, client_session_id, server_id, ba
         return auth
     end
 
-    local function send(session_id, initialized)
+    local function send(session_id, initialized, protocol_version)
         -- Pre-consent is not a backend session: never send a synthetic ID.
         ngx.req.set_header("Mcp-Session-Id", session_id or "")
+        if protocol_version and protocol_version ~= "" then
+            ngx.req.set_header("MCP-Protocol-Version", protocol_version)
+        else
+            ngx.req.clear_header("MCP-Protocol-Version")
+        end
         if initialized then
             -- initialize authorized (and sent) its own body; restore this
             -- request's body and token, or authorize it again once stale.
@@ -1138,7 +1166,7 @@ local function _call_backend(backend_loc, body, client_session_id, server_id, ba
         return nil, outcome, false
     end
     local res
-    res, outcome = send(session_id, fresh)
+    res, outcome = send(session_id, fresh, protocol_version)
     if outcome ~= AUTH_OK then
         return nil, outcome, pre_consent
     end
@@ -1149,11 +1177,11 @@ local function _call_backend(backend_loc, body, client_session_id, server_id, ba
         ngx.log(ngx.WARN, "Backend session state rejected (", res.status, ") for ",
             backend_loc, " -- retrying with fresh state")
         _invalidate_backend_session(client_session_id, backend_loc, backend_version)
-        session_id, outcome, pre_consent, fresh = resolve()
+        session_id, outcome, pre_consent, fresh, protocol_version = resolve()
         if outcome ~= AUTH_OK then
             return nil, outcome, false
         end
-        res, outcome = send(session_id, fresh)
+        res, outcome = send(session_id, fresh, protocol_version)
         if outcome ~= AUTH_OK then
             return nil, outcome, pre_consent
         end

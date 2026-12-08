@@ -545,6 +545,7 @@ class TestBackendSessionInternalAPI:
                 user_id="admin",
                 virtual_server_path="/virtual/my-server",
                 stateless=False,
+                protocol_version=None,
             )
 
     @pytest.mark.asyncio
@@ -569,7 +570,52 @@ class TestBackendSessionInternalAPI:
             user_id="alice",
             virtual_server_path="",
             stateless=True,
+            protocol_version=None,
         )
+
+    @pytest.mark.asyncio
+    async def test_store_backend_session_forwards_protocol_version(self, mock_repo):
+        """MCP protocol version is persisted with stateful and stateless sessions."""
+        with patch(
+            "registry.api.internal_routes.get_backend_session_repository",
+            return_value=mock_repo,
+        ):
+            from registry.api.internal_routes import store_backend_session
+
+            request = StoreSessionRequest(
+                backend_session_id=None,
+                stateless=True,
+                client_session_id="vs-abc123",
+                user_id="alice",
+                virtual_server_path="/virtual/my-server",
+                protocol_version="2025-06-18",
+            )
+            result = await store_backend_session("vs-abc123:/_vs_backend_weather_", request)
+            assert result == {"status": "stored"}
+            mock_repo.store_backend_session.assert_awaited_once_with(
+                client_session_id="vs-abc123",
+                backend_key="/_vs_backend_weather_",
+                backend_session_id=None,
+                user_id="alice",
+                virtual_server_path="/virtual/my-server",
+                stateless=True,
+                protocol_version="2025-06-18",
+            )
+
+    @pytest.mark.asyncio
+    async def test_get_backend_session_returns_protocol_version(self, mock_repo):
+        """GET returns stored protocol_version for both stateful and stateless backends."""
+        mock_repo.get_backend_session.return_value = (None, True, "2025-06-18")
+        with patch(
+            "registry.api.internal_routes.get_backend_session_repository",
+            return_value=mock_repo,
+        ):
+            from registry.api.internal_routes import get_backend_session
+
+            result = await get_backend_session("vs-abc123:/_vs_backend_weather_", user_id="alice")
+        assert result.stateless is True
+        assert result.backend_session_id is None
+        assert result.protocol_version == "2025-06-18"
 
     @pytest.mark.asyncio
     async def test_store_rejects_mismatched_client_session_id(self, mock_repo):

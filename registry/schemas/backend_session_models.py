@@ -44,6 +44,10 @@ class BackendSessionDocument(BaseModel):
         ...,
         description="Virtual server path (e.g., '/virtual/my-server')",
     )
+    protocol_version: str | None = Field(
+        default=None,
+        description="MCP protocol version returned by backend initialize",
+    )
     created_at: datetime = Field(
         default_factory=_utc_now,
         description="When the backend session was first created",
@@ -107,6 +111,10 @@ class StoreSessionRequest(BaseModel):
         description="User identity from auth context (required)",
     )
     virtual_server_path: str = Field(default="", description="Virtual server path")
+    protocol_version: str | None = Field(
+        default=None,
+        description="MCP protocol version returned by backend initialize",
+    )
 
     @model_validator(mode="after")
     def _validate_state(self) -> "StoreSessionRequest":
@@ -149,6 +157,10 @@ class GetBackendSessionResponse(BaseModel):
 
     backend_session_id: str | None = Field(default=None, description="Stateful backend session ID")
     stateless: bool = Field(default=False, description="Successful sessionless initialize")
+    protocol_version: str | None = Field(
+        default=None,
+        description="MCP protocol version returned by backend initialize",
+    )
 
     @model_validator(mode="after")
     def _validate_state(self) -> "GetBackendSessionResponse":

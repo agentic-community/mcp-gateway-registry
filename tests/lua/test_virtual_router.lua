@@ -2778,6 +2778,111 @@ do
 end
 
 -- ---------------------------------------------------------------------------
+print("test: handshake backend receives its agreed MCP-Protocol-Version, overriding client header")
+do
+    local stored_payload = nil
+    local sent_versions = {}
+    capture_handler = function(loc, opts)
+        if loc == "/_vs_auth_pv_stateful" then
+            return { status = 200, header = { ["X-Internal-Token"] = "signed" } }
+        end
+        if loc:find("/_internal/sessions/backend/", 1, true) == 1 then
+            if opts.method == ngx.HTTP_GET then return { status = 404 } end
+            if opts.method == ngx.HTTP_PUT then
+                stored_payload = cjson.decode(opts.body)
+            end
+            return { status = 200 }
+        end
+        if loc == "/_vs_backend_pv_stateful" then
+            local req = cjson.decode(opts.body)
+            if req.method == "initialize" then
+                return {
+                    status = 200,
+                    header = { ["Mcp-Session-Id"] = "sid-pv-1" },
+                    body = '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}',
+                }
+            end
+            sent_versions[#sent_versions + 1] = ngx.req._headers["MCP-Protocol-Version"] or ""
+            return { status = 200, body = '{"jsonrpc":"2.0","id":1,"result":{"content":[]}}' }
+        end
+    end
+
+    -- Simulate a client sending a different protocol version header (e.g. 2025-03-26)
+    ngx.req._headers["MCP-Protocol-Version"] = "2025-03-26"
+    -- 1st call: cold L1/L2 -> initialize agrees on 2025-06-18
+    M._proxy_to_backend(1, "tools/call", { name = "t", arguments = {} },
+        "/_vs_backend_pv_stateful", "vs-pv-stateful", "srv")
+    -- 2nd call: warm L1 cache -> still sends 2025-06-18, overriding client's 2025-03-26
+    ngx.req._headers["MCP-Protocol-Version"] = "2025-03-26"
+    M._proxy_to_backend(2, "tools/call", { name = "t", arguments = {} },
+        "/_vs_backend_pv_stateful", "vs-pv-stateful", "srv")
+
+    check(stored_payload and stored_payload.protocol_version == "2025-06-18",
+        "L2 PUT stores negotiated protocol_version alongside stateful session ID")
+    check(#sent_versions == 2 and sent_versions[1] == "2025-06-18" and sent_versions[2] == "2025-06-18",
+        "both cold and L1-cached requests send the backend's agreed MCP-Protocol-Version")
+    ngx.req._headers["MCP-Protocol-Version"] = nil
+    capture_handler = nil
+end
+
+-- ---------------------------------------------------------------------------
+print("test: stateless backend stores protocolVersion with marker and survives L1 reload from L2")
+do
+    local stored_payload = nil
+    local sent_versions = {}
+    capture_handler = function(loc, opts)
+        if loc == "/_vs_auth_pv_stateless" then
+            return { status = 200, header = { ["X-Internal-Token"] = "signed" } }
+        end
+        if loc:find("/_internal/sessions/backend/", 1, true) == 1 then
+            if opts.method == ngx.HTTP_GET then
+                if stored_payload then
+                    return { status = 200, body = cjson.encode(stored_payload) }
+                end
+                return { status = 404 }
+            end
+            if opts.method == ngx.HTTP_PUT then
+                stored_payload = cjson.decode(opts.body)
+            end
+            return { status = 200 }
+        end
+        if loc == "/_vs_backend_pv_stateless" then
+            local req = cjson.decode(opts.body)
+            if req.method == "initialize" then
+                return {
+                    status = 200,
+                    body = '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}',
+                }
+            end
+            sent_versions[#sent_versions + 1] = ngx.req._headers["MCP-Protocol-Version"] or ""
+            return { status = 200, body = '{"jsonrpc":"2.0","id":1,"result":{"content":[]}}' }
+        end
+    end
+
+    -- 1st call: stateless initialize (no Mcp-Session-Id) agrees on 2025-06-18
+    M._proxy_to_backend(1, "tools/call", { name = "t", arguments = {} },
+        "/_vs_backend_pv_stateless", "vs-pv-stateless", "srv")
+    check(stored_payload and stored_payload.stateless == true
+        and stored_payload.protocol_version == "2025-06-18",
+        "stateless L2 record persists protocol_version with stateless marker")
+
+    -- Evict L1 cache to force L2 GET reload
+    for key in pairs(dict._store) do
+        if key:find("vs-pv-stateless", 1, true) then
+            dict._store[key] = nil
+        end
+    end
+    ngx.req._headers["MCP-Protocol-Version"] = "2025-03-26"
+    M._proxy_to_backend(2, "tools/call", { name = "t", arguments = {} },
+        "/_vs_backend_pv_stateless", "vs-pv-stateless", "srv")
+
+    check(#sent_versions == 2 and sent_versions[1] == "2025-06-18" and sent_versions[2] == "2025-06-18",
+        "stateless backend receives agreed MCP-Protocol-Version on initial call and after L2 reload")
+    ngx.req._headers["MCP-Protocol-Version"] = nil
+    capture_handler = nil
+end
+
+-- ---------------------------------------------------------------------------
 if failures > 0 then
     print(string.format("\n%d check(s) FAILED", failures))
     os.exit(1)
