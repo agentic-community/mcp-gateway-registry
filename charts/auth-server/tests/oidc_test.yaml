@@ -1,0 +1,120 @@
+suite: generic oidc provider
+templates:
+  - deployment.yaml
+release:
+  name: test
+  namespace: default
+tests:
+  - it: emits no OIDC_* env entries for another provider
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OIDC_ENABLED
+            value: "true"
+
+  - it: emits the OIDC settings when the provider is oidc
+    set:
+      authProvider.type: oidc
+      oidc.issuer: https://idp.example.com
+      oidc.clientId: gateway-web
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OIDC_ENABLED
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OIDC_ISSUER
+            value: https://idp.example.com
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OIDC_CLIENT_ID
+            value: gateway-web
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OIDC_ALLOWED_ALGS
+            value: RS256 ES256 PS256
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OIDC_ALLOWED_AUDIENCES
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OIDC_M2M_CLIENT_ID
+          any: true
+
+  - it: emits optional audiences and M2M client only when set
+    set:
+      authProvider.type: oidc
+      oidc.issuer: https://idp.example.com
+      oidc.clientId: gateway-web
+      oidc.allowedAudiences: "https://gateway.example.com api-gateway"
+      oidc.m2mClientId: gateway-m2m
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OIDC_ALLOWED_AUDIENCES
+            value: "https://gateway.example.com api-gateway"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OIDC_M2M_CLIENT_ID
+            value: gateway-m2m
+
+  - it: requires the issuer
+    set:
+      authProvider.type: oidc
+      oidc.clientId: gateway-web
+    asserts:
+      - failedTemplate:
+          errorPattern: "oidc.issuer is required"
+
+  - it: requires the client id
+    set:
+      authProvider.type: oidc
+      oidc.issuer: https://idp.example.com
+    asserts:
+      - failedTemplate:
+          errorPattern: "oidc.clientId is required"
+
+  - it: sources the client secret from an existing secret
+    set:
+      authProvider.type: oidc
+      oidc.issuer: https://idp.example.com
+      oidc.clientId: gateway-web
+      oidc.clientSecretExistingSecret: idp-secrets
+      oidc.m2mClientSecretExistingSecret: idp-secrets
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OIDC_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: idp-secrets
+                key: OIDC_CLIENT_SECRET
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OIDC_M2M_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: idp-secrets
+                key: OIDC_M2M_CLIENT_SECRET
+
+  - it: rejects OIDC_ISSUER via extraEnv (reserved name)
+    set:
+      extraEnv:
+        - name: OIDC_ISSUER
+          value: https://evil.example.com
+    asserts:
+      - failedTemplate:
+          errorPattern: "OIDC_ISSUER.*reserved"
