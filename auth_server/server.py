@@ -7394,7 +7394,7 @@ async def _map_oidc_login(
         HTTPException: 401 when the id_token is missing or fails verification,
             UserInfo names another subject, or the groups claim is malformed.
     """
-    from providers.base import normalize_groups_claim
+    from providers.oidc import normalize_oidc_groups
 
     id_token = token_data.get("id_token")
     if not id_token:
@@ -7419,7 +7419,7 @@ async def _map_oidc_login(
         source = user_info
 
     try:
-        groups = normalize_groups_claim(source.get(groups_claim), source="oidc login groups")
+        groups = normalize_oidc_groups(source.get(groups_claim), source="oidc login groups")
     except ValueError as e:
         raise HTTPException(status_code=401, detail="Invalid OIDC groups claim") from e
 

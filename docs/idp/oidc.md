@@ -11,7 +11,7 @@ Use a dedicated provider (Keycloak, Entra ID, Okta, Auth0, Cognito, PingFederate
 - Token endpoint client authentication with `client_secret_basic` or `client_secret_post`. If `token_endpoint_auth_methods_supported` is absent, `client_secret_basic` is used, as RFC 8414 specifies. `private_key_jwt` and mutual TLS are not supported.
 - Asymmetric token signatures (RS256, ES256 or PS256 by default).
 - Access tokens as JWTs whose `aud` names the gateway (see [Audiences](#audiences)). Opaque access tokens cannot be validated.
-- A groups claim that is a JSON array of strings, in the id_token, the UserInfo response, or the access token for API callers.
+- A groups claim that is a JSON array of strings (or one string for a single group), in the id_token, the UserInfo response, or the access token for API callers.
 - For `obo_exchange`: the RFC 8693 token exchange grant at the token endpoint.
 
 ## Variable reference
@@ -61,7 +61,7 @@ Keep this list to values that mean "this gateway". A token whose audience is a d
 
 Groups reach the registry only through the token. On browser login, the groups come from the verified id_token. If the id_token does not carry `OIDC_GROUPS_CLAIM`, the auth server reads it from the UserInfo response, and only when UserInfo's `sub` equals the id_token's. For API callers, the groups come from the access token.
 
-The claim must be a JSON array of strings. Some IdPs emit a claim with one value as a plain string and only use an array when there are several. The registry rejects the string form (and denies the login), so configure the IdP to always emit an array.
+The claim is a JSON array of strings. Many IdPs emit a claim with one value as a plain string and only use an array when there are several, so a plain string is accepted as one group name. It is never split on spaces or commas. Any other shape (a number, an object, an array holding something other than strings) denies the login.
 
 Map group names to registry permissions in **IAM > Groups** by creating each group with "Create in identity provider" unchecked (a local-only group), named exactly as the IdP emits it. Creating a group "in the identity provider" fails with HTTP 501 because this provider does not manage the IdP.
 

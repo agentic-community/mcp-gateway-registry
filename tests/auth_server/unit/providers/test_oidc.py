@@ -334,9 +334,18 @@ class TestValidateToken:
         with pytest.raises(ValueError):
             provider.validate_token(_sign(keys["rsa"], _claims(sub=None)))
 
-    def test_rejects_string_groups_claim(self, provider, keys):
+    def test_single_string_groups_claim_is_one_group(self, provider, keys):
+        result = provider.validate_token(_sign(keys["rsa"], _claims(groups="mcp-users")))
+        assert result["groups"] == ["mcp-users"]
+
+    def test_single_string_groups_claim_is_not_split(self, provider, keys):
+        result = provider.validate_token(_sign(keys["rsa"], _claims(groups="mcp users,admins")))
+        assert result["groups"] == ["mcp users,admins"]
+
+    @pytest.mark.parametrize("bad", [42, {"g": "admins"}, ["ok", 7]])
+    def test_rejects_malformed_groups_claim(self, provider, keys, bad):
         with pytest.raises(ValueError, match="groups"):
-            provider.validate_token(_sign(keys["rsa"], _claims(groups="mcp-users")))
+            provider.validate_token(_sign(keys["rsa"], _claims(groups=bad)))
 
     def test_rejects_malformed_token(self, provider):
         with pytest.raises(ValueError):

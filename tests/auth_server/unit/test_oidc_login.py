@@ -70,6 +70,12 @@ class TestMapOidcLogin:
         verify.assert_called_once_with("oidc", "idt", expected_nonce="n-1")
         get_info.assert_not_called()
 
+    def test_single_string_groups_claim_is_one_group(self, monkeypatch):
+        monkeypatch.delenv("OIDC_GROUPS_CLAIM", raising=False)
+        claims = {**ID_CLAIMS, "groups": "mcp-users"}
+        result, _verify, _get_info = _map({"id_token": "idt", "access_token": "at"}, claims)
+        assert result["groups"] == ["mcp-users"]
+
     def test_missing_id_token_denies(self):
         with pytest.raises(HTTPException) as exc:
             _map({"access_token": "at"}, ID_CLAIMS)
@@ -104,8 +110,8 @@ class TestMapOidcLogin:
             )
         assert exc.value.status_code == 401
 
-    def test_string_groups_claim_denies(self):
-        claims = {**ID_CLAIMS, "groups": "mcp-users"}
+    def test_malformed_groups_claim_denies(self):
+        claims = {**ID_CLAIMS, "groups": {"name": "mcp-users"}}
         with pytest.raises(HTTPException) as exc:
             _map({"id_token": "idt", "access_token": "at"}, claims)
         assert exc.value.status_code == 401

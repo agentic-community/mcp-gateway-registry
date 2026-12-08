@@ -68,6 +68,25 @@ _EXCHANGED_TOKEN_LEEWAY_SECONDS: int = 5
 _HTTP_TIMEOUT_SECONDS: int = 10
 
 
+def normalize_oidc_groups(value: Any, *, source: str) -> list[str]:
+    """Read a generic OIDC groups claim, allowing a lone string for one group.
+
+    Many OIDC issuers serialise a claim with one value as a plain string and
+    only use an array when there are several. A user in exactly one group would
+    otherwise be denied outright. The string is taken as that one group name,
+    never split on spaces or commas, so it cannot become more groups than the
+    issuer sent. Everything else goes through the shared fail-closed rule: a
+    JSON array of strings, or absent.
+
+    Raises:
+        ValueError: The claim is present but is neither a string nor a JSON
+            array of strings.
+    """
+    if isinstance(value, str):
+        value = [value]
+    return normalize_groups_claim(value, source=source)
+
+
 def parse_allowed_algorithms(raw: str | None) -> tuple[str, ...]:
     """Parse ``OIDC_ALLOWED_ALGS`` into an algorithm allowlist.
 
@@ -220,7 +239,7 @@ class OidcProvider(AuthProvider):
             client_secret: The gateway's OAuth client secret.
             allowed_audiences: ``aud`` values that make an access token valid at
                 this gateway. Must not be empty.
-            groups_claim: Claim holding the user's groups (a JSON array of strings).
+            groups_claim: Claim holding the user's groups (a JSON array of strings, or one string for a single group).
             username_claim: Claim used as the username; ``sub`` when absent.
             email_claim: Claim holding the email address.
             scopes: Scopes requested on browser login.
@@ -445,7 +464,7 @@ class OidcProvider(AuthProvider):
             logger.warning("OIDC token validation failed: %s", type(exc).__name__)
             raise ValueError(f"Invalid token: {exc}") from exc
 
-        groups = normalize_groups_claim(claims.get(self.groups_claim), source="oidc groups")
+        groups = normalize_oidc_groups(claims.get(self.groups_claim), source="oidc groups")
         logger.debug("OIDC token verified with %d group(s)", len(groups))
         username = claims.get(self.username_claim)
         if not isinstance(username, str) or not username:
