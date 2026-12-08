@@ -10,6 +10,7 @@ from .base import AuthProvider
 from .cognito import CognitoProvider
 from .entra import EntraIdProvider
 from .keycloak import KeycloakProvider
+from .oidc import DEFAULT_SCOPES, OidcProvider, parse_allowed_algorithms
 from .okta import OktaProvider
 from .pingfederate import PingFederateProvider
 
@@ -163,7 +164,8 @@ def get_auth_provider(provider_type: str | None = None) -> AuthProvider:
     """Factory function to get the appropriate auth provider.
 
     Args:
-        provider_type: Type of provider to create ('cognito', 'keycloak', or 'entra').
+        provider_type: Type of provider to create ('cognito', 'keycloak', 'entra',
+            'okta', 'auth0', 'pingfederate' or 'oidc').
                       If None, uses AUTH_PROVIDER environment variable.
 
     Returns:
@@ -188,6 +190,8 @@ def get_auth_provider(provider_type: str | None = None) -> AuthProvider:
         return _create_auth0_provider()
     elif provider_type == "pingfederate":
         return _create_pingfederate_provider()
+    elif provider_type == "oidc":
+        return _create_oidc_provider()
     else:
         raise ValueError(f"Unknown auth provider: {provider_type}")
 
@@ -442,6 +446,77 @@ def _create_pingfederate_provider() -> PingFederateProvider:
         application_id_uri=application_id_uri,
         groups_claim=groups_claim,
         m2m_allowed_audiences=m2m_allowed_audiences,
+    )
+
+
+def _default_oidc_audiences() -> list[str]:
+    """The gateway's canonical resource URL, as advertised in its RFC 9728 metadata.
+
+    Uses the public gateway URL (``AUTH_SERVER_EXTERNAL_URL``, then
+    ``REGISTRY_URL``), the same URL the registry puts in the ``resource`` field
+    of ``/.well-known/oauth-protected-resource``.
+
+    Returns:
+        A one-element list, or an empty list when no gateway URL is set.
+    """
+    from registry.auth.oauth_metadata import build_canonical_resource_url
+
+    for env_name in ("AUTH_SERVER_EXTERNAL_URL", "REGISTRY_URL"):
+        value = os.environ.get(env_name, "").strip()
+        if value:
+            try:
+                return [build_canonical_resource_url(value)]
+            except ValueError:
+                continue
+    return []
+
+
+def _create_oidc_provider() -> OidcProvider:
+    """Create and configure the generic OpenID Connect provider."""
+    issuer = os.environ.get("OIDC_ISSUER", "").strip()
+    client_id = os.environ.get("OIDC_CLIENT_ID", "").strip()
+    client_secret = os.environ.get("OIDC_CLIENT_SECRET", "")
+
+    missing_vars = []
+    if not issuer:
+        missing_vars.append("OIDC_ISSUER")
+    if not client_id:
+        missing_vars.append("OIDC_CLIENT_ID")
+    if not client_secret:
+        missing_vars.append("OIDC_CLIENT_SECRET")
+    if missing_vars:
+        raise ValueError(
+            f"Missing required OIDC configuration: {', '.join(missing_vars)}. "
+            "Please set these environment variables."
+        )
+
+    allowed_audiences = _parse_allowed_audiences("OIDC_ALLOWED_AUDIENCES")
+    if not allowed_audiences:
+        allowed_audiences = _default_oidc_audiences()
+    if not allowed_audiences:
+        raise ValueError(
+            "OIDC_ALLOWED_AUDIENCES is empty and no gateway URL is set to derive it "
+            "from; set OIDC_ALLOWED_AUDIENCES or REGISTRY_URL"
+        )
+
+    scopes = os.environ.get("OIDC_SCOPES", "").split() or list(DEFAULT_SCOPES)
+    if "openid" not in scopes:
+        raise ValueError("OIDC_SCOPES must include 'openid'")
+
+    logger.info("Initializing generic OIDC provider for issuer '%s'", issuer)
+
+    return OidcProvider(
+        issuer=issuer,
+        client_id=client_id,
+        client_secret=client_secret,
+        allowed_audiences=allowed_audiences,
+        groups_claim=os.environ.get("OIDC_GROUPS_CLAIM", "").strip() or "groups",
+        username_claim=os.environ.get("OIDC_USERNAME_CLAIM", "").strip() or "preferred_username",
+        email_claim=os.environ.get("OIDC_EMAIL_CLAIM", "").strip() or "email",
+        scopes=scopes,
+        allowed_algorithms=parse_allowed_algorithms(os.environ.get("OIDC_ALLOWED_ALGS")),
+        m2m_client_id=os.environ.get("OIDC_M2M_CLIENT_ID", "").strip() or None,
+        m2m_client_secret=os.environ.get("OIDC_M2M_CLIENT_SECRET") or None,
     )
 
 

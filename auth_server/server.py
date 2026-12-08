@@ -307,7 +307,7 @@ def _read_mcp_filter_enabled() -> bool:
 # Validator ``method`` values for a bearer JWT that /validate verified with an
 # IdP that has an OBO exchange path. Only these sign ``obo_subject_sha256`` into
 # the hop token, so only these may be served from the OBO token cache.
-_OBO_SUBJECT_VERIFIED_METHODS: frozenset[str] = frozenset({"entra", "keycloak"})
+_OBO_SUBJECT_VERIFIED_METHODS: frozenset[str] = frozenset({"entra", "keycloak", "oidc"})
 
 # Validator ``method`` an Okta bearer reports. An Okta user access token puts the
 # user's editable login in ``sub`` and the immutable user id in ``uid``, so the
@@ -327,6 +327,7 @@ _OIDC_LOGIN_PROVIDERS: frozenset[str] = frozenset(
         "okta",
         "auth0",
         "pingfederate",
+        "oidc",
     }
 )
 
@@ -5131,7 +5132,8 @@ async def validate_request(request: Request):
         existing_scopes = validation_result.get("scopes", []) or []
         if entra_graph_groups_resolved or (
             user_groups
-            and auth_method in ["keycloak", "entra", "cognito", "okta", "auth0", "pingfederate"]
+            and auth_method
+            in ["keycloak", "entra", "cognito", "okta", "auth0", "pingfederate", "oidc"]
         ):
             # Map IdP groups to scopes using the group mappings (query DocumentDB)
             user_scopes = await map_groups_to_scopes(user_groups) if user_groups else []
@@ -6802,6 +6804,46 @@ def _resolve_okta_endpoints(
             okta[field] = Template(okta[field]).safe_substitute(OKTA_OAUTH2_BASE_URL=base)
 
 
+def _oidc_enabled() -> bool:
+    """Whether the generic OIDC browser login is enabled (``OIDC_ENABLED``)."""
+    return os.environ.get("OIDC_ENABLED", "false").strip().lower() == "true"
+
+
+def _resolve_oidc_endpoints(
+    config: dict,
+) -> None:
+    """Fill the generic OIDC login entry from the issuer's discovery document.
+
+    Runs only when ``OIDC_ENABLED`` is true, and then fails loud: a login that
+    cannot reach discovery, or a discovery document whose ``issuer`` differs
+    from ``OIDC_ISSUER``, stops startup instead of producing a login page
+    whose button fails. Also sets the requested scopes from ``OIDC_SCOPES``
+    and the token endpoint client authentication method.
+
+    Args:
+        config: The parsed ``oauth2_providers.yml``; its ``oidc`` entry is updated in place.
+
+    Raises:
+        ValueError: OIDC is enabled but its configuration or discovery is unusable.
+    """
+    oidc = config.get("providers", {}).get("oidc")
+    if not oidc or not _oidc_enabled():
+        return
+    from providers.factory import _create_oidc_provider
+
+    provider = _create_oidc_provider()
+    oidc["auth_url"] = provider.auth_url
+    oidc["token_url"] = provider.token_url
+    oidc["user_info_url"] = provider.userinfo_url
+    try:
+        oidc["logout_url"] = provider.logout_url
+    except ValueError:
+        # RP-initiated logout is optional; without it logout is local only.
+        oidc["logout_url"] = ""
+    oidc["token_endpoint_auth_method"] = provider.token_endpoint_auth_method()
+    oidc["scopes"] = list(provider.scopes)
+
+
 # The one session key oauth2_providers.yml ships, as shipped. It expands to
 # SESSION_COOKIE_DOMAIN, so it cannot disagree with the domain the login uses.
 _SESSION_DOMAIN_PLACEHOLDER: str = "${SESSION_COOKIE_DOMAIN}"
@@ -6912,6 +6954,7 @@ def load_oauth2_config():
             )
 
     _resolve_okta_endpoints(config)
+    _resolve_oidc_endpoints(config)
     resolved = substitute_env_vars(config)
     # substitute_env_vars turns only "true"/"false" into booleans, so a value
     # such as "0" would stay a truthy string and enable Entra. Use the parsed
@@ -7324,6 +7367,74 @@ def _verify_id_token_or_deny(
         # id_token can never silently fall through to an unverified source.
         logger.warning(f"ID token verification failed for {provider}: {e}")
         raise HTTPException(status_code=401, detail="ID token verification failed") from e
+
+
+async def _map_oidc_login(
+    token_data: dict,
+    provider_config: dict,
+    expected_nonce: str | None,
+) -> dict:
+    """Map a generic OIDC login to a session user, from the verified id_token.
+
+    The id_token is required and must verify (signature, issuer, audience,
+    expiry, nonce). When it does not carry the groups claim, groups come from
+    the UserInfo response instead, and only if UserInfo's ``sub`` equals the
+    id_token's (OpenID Connect Core 1.0, section 5.3.2). A groups claim that is
+    not a JSON array of strings denies the login.
+
+    Args:
+        token_data: The token endpoint response.
+        provider_config: The ``oidc`` entry of ``oauth2_providers.yml``.
+        expected_nonce: The nonce bound to this login.
+
+    Returns:
+        The mapped user (username, email, name, subject, groups).
+
+    Raises:
+        HTTPException: 401 when the id_token is missing or fails verification,
+            UserInfo names another subject, or the groups claim is malformed.
+    """
+    from providers.base import normalize_groups_claim
+
+    id_token = token_data.get("id_token")
+    if not id_token:
+        logger.warning("OIDC login returned no id_token; denying")
+        raise HTTPException(status_code=401, detail="ID token missing")
+    claims = _verify_id_token_or_deny("oidc", id_token, expected_nonce=expected_nonce)
+
+    groups_claim = os.environ.get("OIDC_GROUPS_CLAIM", "").strip() or "groups"
+    username_claim = os.environ.get("OIDC_USERNAME_CLAIM", "").strip() or "preferred_username"
+    email_claim = os.environ.get("OIDC_EMAIL_CLAIM", "").strip() or "email"
+
+    source: dict = claims
+    if groups_claim not in claims:
+        try:
+            user_info = await get_user_info(token_data["access_token"], provider_config)
+        except Exception as e:
+            logger.warning("OIDC userinfo request failed; type=%s", type(e).__name__)
+            raise HTTPException(status_code=401, detail="User info unavailable") from e
+        if not isinstance(user_info, dict) or user_info.get("sub") != claims.get("sub"):
+            logger.warning("OIDC userinfo subject does not match the id_token; denying")
+            raise HTTPException(status_code=401, detail="User info subject mismatch")
+        source = user_info
+
+    try:
+        groups = normalize_groups_claim(source.get(groups_claim), source="oidc login groups")
+    except ValueError as e:
+        raise HTTPException(status_code=401, detail="Invalid OIDC groups claim") from e
+
+    mapped_user = {
+        "username": source.get(username_claim)
+        or claims.get(username_claim)
+        or claims.get(email_claim)
+        or claims.get("sub"),
+        "email": source.get(email_claim) or claims.get(email_claim),
+        "name": source.get("name") or claims.get("name") or claims.get("given_name"),
+        "subject": claims.get("sub"),
+        "groups": groups,
+    }
+    logger.info("User mapped from OIDC login: %s", safe_identity_summary(mapped_user))
+    return mapped_user
 
 
 def _require_login_subject(
@@ -7846,6 +7957,8 @@ async def oauth2_callback(
                     provider,
                     safe_identity_summary(mapped_user),
                 )
+        elif provider == "oidc":
+            mapped_user = await _map_oidc_login(token_data, provider_config, expected_nonce)
         else:
             # For other providers (e.g. GitHub, which is OAuth2, not OIDC, and
             # never returns an id_token), use the userInfo endpoint: the
@@ -8081,6 +8194,18 @@ async def exchange_code_for_token(
     headers = {"Accept": "application/json"}
     if provider == "github":
         headers["Accept"] = "application/json"
+    if provider == "oidc":
+        # Authenticate the way the IdP's discovery document asks for.
+        from providers.oidc import client_auth_request_parts
+
+        del token_data["client_id"], token_data["client_secret"]
+        auth_fields, auth_headers = client_auth_request_parts(
+            provider_config["client_id"],
+            provider_config["client_secret"],
+            provider_config.get("token_endpoint_auth_method") or "client_secret_basic",
+        )
+        token_data.update(auth_fields)
+        headers.update(auth_headers)
 
     response = await client.post(
         provider_config["token_url"],
@@ -8225,7 +8350,21 @@ async def oauth2_logout(
         logout_hostname = parsed_logout_url.hostname or ""
         logout_path = parsed_logout_url.path or ""
 
-        if "keycloak" in provider.lower() or "/realms/" in logout_path:
+        if provider == "oidc":
+            # OpenID Connect RP-Initiated Logout 1.0 parameters
+            logout_params = {
+                "client_id": provider_config["client_id"],
+                "post_logout_redirect_uri": full_redirect_uri,
+            }
+            if id_token_hint:
+                candidate_params = {**logout_params, "id_token_hint": id_token_hint}
+                candidate_url_len = len(f"{logout_url}?{urllib.parse.urlencode(candidate_params)}")
+                if candidate_url_len <= MAX_LOGOUT_URL_LENGTH:
+                    logout_params["id_token_hint"] = id_token_hint
+            logger.debug(
+                f"OIDC logout params built: has_id_token_hint={'id_token_hint' in logout_params}"
+            )
+        elif "keycloak" in provider.lower() or "/realms/" in logout_path:
             # Keycloak logout parameters
             logout_params = {
                 "client_id": provider_config["client_id"],

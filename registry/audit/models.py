@@ -200,7 +200,7 @@ class Identity(BaseModel):
     auth_method: str = Field(description="Authentication method: oauth2, jwt_bearer, anonymous")
     provider: str | None = Field(
         default=None,
-        description="Identity provider: cognito, entra_id, keycloak, okta, auth0, pingfederate",
+        description="Identity provider: cognito, entra_id, keycloak, okta, auth0, pingfederate, oidc",
     )
     groups: list[str] = Field(default_factory=list, description="Groups the user belongs to")
     scopes: list[str] = Field(default_factory=list, description="OAuth scopes granted to the user")
