@@ -9,13 +9,15 @@ Simplified design:
 
 import asyncio
 import hashlib
+import json
 import logging
 import re
+from collections import deque
 from datetime import UTC, datetime
 from typing import (
     Any,
 )
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, quote, unquote, urlparse
 
 import httpx
 
@@ -79,9 +81,10 @@ logger = logging.getLogger(__name__)
 # Constants
 URL_VALIDATION_TIMEOUT: int = 10
 
-# Upper bound on GitLab tree-API pages fetched during resource discovery, so a
-# server that keeps echoing the x-next-page header cannot loop indefinitely.
-MAX_GITLAB_TREE_PAGES: int = 100
+# Bound resource discovery across recursive directories and pagination.
+MAX_RESOURCE_TREE_PAGES: int = 100
+MAX_RESOURCE_ENTRIES: int = 10000
+MAX_RESOURCE_PAGE_BYTES: int = 2 * 1024 * 1024
 
 # Statuses meaning the server does not support HEAD on this URL. The health
 # check retries these with a GET whose body it never reads.
@@ -303,6 +306,22 @@ def _resolve_tree_api(
         - ``skill_dir``: directory portion of the path leading up to
           ``SKILL.md`` (``""`` when SKILL.md is at the repo root).
     """
+    # Bitbucket source API URLs also work through compatible reverse proxies.
+    parsed = urlparse(skill_md_url)
+    bitbucket = re.fullmatch(
+        r"(/2[.]0/repositories/([^/]+/[^/]+)/src/([^/]+)/)(?:(.+)/)?SKILL[.]md", parsed.path
+    )
+    if bitbucket and parsed.hostname and not parsed.query and not parsed.fragment:
+        prefix, project, ref, skill_dir = bitbucket.groups()
+        skill_dir = unquote(skill_dir or "")
+        directory = quote(skill_dir, safe="/") + "/" if skill_dir else ""
+        return (
+            f"{parsed.scheme}://{parsed.netloc}{prefix}{directory}?pagelen=100",
+            project,
+            ref,
+            skill_dir,
+        )
+
     # Try GitLab translation first (Meraki: defensive import so removing
     # gitlab_url_utils leaves upstream features fully functional for GitHub).
     try:
@@ -359,8 +378,8 @@ def _classify_resource(
     """Classify a file's resource type given its repo-relative path.
 
     Two-tier classification:
-      1. Subfolder convention (Anthropic style): if the immediate parent
-         directory is one of references/scripts/agents/assets, use that.
+      1. Subfolder convention (Anthropic style): use the first directory below the skill root
+         when it is references/scripts/agents/assets.
       2. Flat-skill fallback: when the file lives directly under
          ``skill_dir`` (no recognised subfolder), classify by extension:
          ``.py``/``.sh``/``.bash``/``.js``/``.ts`` -> script,
@@ -373,9 +392,13 @@ def _classify_resource(
     """
     parts = path.split("/")
 
-    # Subfolder convention -- works regardless of nesting depth.
-    if len(parts) >= 2:
-        subdir = parts[-2]
+    prefix = skill_dir + "/" if skill_dir else ""
+    if prefix and not path.startswith(prefix):
+        return None
+    relative = path[len(prefix) :].split("/")
+    # Classify by the directory below the skill root, including deeper descendants.
+    if len(relative) >= 2:
+        subdir = relative[0]
         resource_type = _RESOURCE_TYPE_MAP.get(subdir)
         if resource_type:
             return resource_type
@@ -407,6 +430,136 @@ def _bucket_for_type(
     return getattr(manifest, attr, None)
 
 
+def _next_directory_page(value: str, directory_url: str) -> str:
+    """Keep Bitbucket pagination on the caller's original source or proxy."""
+    if not isinstance(value, str) or not value:
+        raise ValueError("Invalid pagination URL")
+    current, following = urlparse(directory_url), urlparse(value)
+    if (
+        (following.scheme, following.netloc)
+        not in {(current.scheme, current.netloc), ("https", "api.bitbucket.org")}
+        or following.path != current.path
+        or following.fragment
+        or following.params
+    ):
+        raise ValueError("Pagination escaped source directory")
+    query = parse_qsl(following.query, keep_blank_values=True, strict_parsing=True)
+    if (
+        not query
+        or len(dict(query)) != len(query)
+        or any(
+            key not in {"page", "pagelen"}
+            or not val.isascii()
+            or not val.isdigit()
+            or int(val) < 1
+            or (key == "pagelen" and int(val) > 100)
+            for key, val in query
+        )
+    ):
+        raise ValueError("Invalid pagination parameters")
+    return f"{current.scheme}://{current.netloc}{current.path}?{following.query}"
+
+
+async def _fetch_resource_tree(
+    client: httpx.AsyncClient, tree_url: str, skill_dir: str, headers: dict[str, str]
+) -> list[dict]:
+    """Normalize complete GitHub, GitLab and Bitbucket listings for classification."""
+    pending = deque([(tree_url, skill_dir)])
+    visited: set[str] = set()
+    paths: set[str] = set()
+    files = []
+    entries = 0
+    while pending:
+        directory_url, directory = pending.popleft()
+        url, total, count = directory_url, None, 0
+        while url:
+            if url in visited or len(visited) >= MAX_RESOURCE_TREE_PAGES:
+                raise ValueError("Resource listing cycle or page limit")
+            visited.add(url)
+            async with client.stream(
+                "GET", url, headers=headers, follow_redirects=False
+            ) as response:
+                if response.status_code != 200:
+                    raise ValueError("Resource listing failed")
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > MAX_RESOURCE_PAGE_BYTES:
+                        raise ValueError("Resource listing exceeded size limit")
+            payload = json.loads(body)
+            directory_listing = isinstance(payload, dict) and "values" in payload
+            if isinstance(payload, dict):
+                if payload.get("truncated"):
+                    raise ValueError("Resource listing is truncated")
+                items = payload.get("values") if directory_listing else payload.get("tree")
+                following = (
+                    _next_directory_page(payload["next"], directory_url)
+                    if "next" in payload
+                    else ""
+                )
+                if "size" in payload:
+                    size = payload["size"]
+                    if type(size) is not int or size < 0 or (total is not None and total != size):
+                        raise ValueError("Inconsistent resource count")
+                    total = size
+            else:
+                items = payload
+                page = response.headers.get("x-next-page", "")
+                if page and (not page.isascii() or not page.isdigit() or int(page) < 1):
+                    raise ValueError("Invalid resource page")
+                following = _append_page_param(directory_url, page) if page else ""
+            if not isinstance(items, list):
+                raise ValueError("Malformed resource listing")
+            count += len(items)
+            for item in items:
+                if not isinstance(item, dict):
+                    raise ValueError("Malformed resource entry")
+                path = item.get("path")
+                if not isinstance(path, str):
+                    raise ValueError("Invalid resource path")
+                # A recursive repository tree lists the whole repository, so unrelated
+                # paths must be dropped before any per-entry check; only a listing
+                # scoped to the skill root escaping it is a failure.
+                if skill_dir and not path.startswith(skill_dir + "/"):
+                    if directory_listing:
+                        raise ValueError("Resource escaped skill directory")
+                    continue
+                entries += 1
+                if entries > MAX_RESOURCE_ENTRIES:
+                    raise ValueError("Excessive resources")
+                if (
+                    any(p in {"", ".", ".."} for p in path.split("/"))
+                    or any(c in path for c in "\\%?#")
+                    or any(ord(c) < 32 or ord(c) == 127 for c in path)
+                ):
+                    raise ValueError("Invalid resource path")
+                if directory_listing and path.rpartition("/")[0] != directory:
+                    raise ValueError("Resource escaped listed directory")
+                kind, size = item.get("type"), item.get("size", 0)
+                if (
+                    path in paths
+                    or kind not in {"tree", "blob", "commit_directory", "commit_file"}
+                    or type(size) is not int
+                    or size < 0
+                    or item.get("mode") in {"120000", "160000"}
+                    or not isinstance(item.get("attributes", []), list)
+                    or "link" in item.get("attributes", [])
+                ):
+                    raise ValueError("Invalid, linked or duplicate resource")
+                paths.add(path)
+                if directory_listing and kind == "commit_directory":
+                    base = directory_url.split("?", 1)[0].rstrip("/")
+                    pending.append(
+                        (f"{base}/{quote(path.rsplit('/', 1)[-1], safe='')}/?pagelen=100", path)
+                    )
+                elif kind in {"blob", "commit_file"}:
+                    files.append({"type": "blob", "path": path, "size": size})
+            url = following
+        if total is not None and count != total:
+            raise ValueError("Incomplete resource listing")
+    return files
+
+
 async def _discover_skill_resources(
     skill_md_url: str,
     auth_scheme: str = "none",
@@ -416,18 +569,16 @@ async def _discover_skill_resources(
     """Discover companion resource files in the skill directory.
 
     Calls the hosting platform's tree/directory listing API (currently
-    GitHub / GHES via :func:`_resolve_tree_api`) to find files alongside
+    GitHub / GHES, GitLab and Bitbucket source APIs) to find files alongside
     SKILL.md and classifies them into the resource manifest.
 
     Classification falls back to extension-based heuristics for skills
     that keep all files at the skill root (no references/ scripts/ etc.
     subfolders).  See :func:`_classify_resource`.
 
-    Returns None when the platform is not recognised, the tree fetch
-    fails, or no files classify as resources.
+    Returns None for unsupported sources or no classified resources.
+    Incomplete listings raise SkillUrlValidationError; partial manifests are never returned.
     """
-    from ..schemas.skill_models import SkillResource, SkillResourceManifest
-
     tree_info = _resolve_tree_api(skill_md_url)
     if not tree_info:
         logger.debug(
@@ -441,7 +592,7 @@ async def _discover_skill_resources(
     _, headers = _build_fetch_headers(tree_url, auth_scheme, auth_credential, auth_header_name)
 
     try:
-        async with guarded_async_client(timeout=15.0) as client:
+        async with asyncio.timeout(30), guarded_async_client(timeout=15.0) as client:
             # Merge global GitHub auth headers (PAT / GitHub App) so private
             # repos and rate-limited public repos work -- but only when the
             # caller is authorized to use the shared identity (global_credentials).
@@ -450,57 +601,11 @@ async def _discover_skill_resources(
                 allow_global_credentials=(auth_scheme == "global_credentials"),
             )
             merged_headers = {**github_headers, **headers}
-            resp = await client.get(tree_url, headers=merged_headers)
-            if resp.status_code >= 400:
-                logger.warning(
-                    "Resource discovery failed: HTTP %s for %s",
-                    resp.status_code,
-                    redact_url(tree_url),
-                )
-                return None
-            payload = resp.json()
-
-            # GitLab tree API returns a bare JSON array and paginates via
-            # the x-next-page response header. Fetch remaining pages.
-            if isinstance(payload, list):
-                next_page = resp.headers.get("x-next-page", "")
-                pages_fetched = 0
-                while next_page and pages_fetched < MAX_GITLAB_TREE_PAGES:
-                    page_url = _append_page_param(tree_url, next_page)
-                    resp = await client.get(page_url, headers=merged_headers)
-                    if resp.status_code >= 400:
-                        break
-                    page_payload = resp.json()
-                    if not isinstance(page_payload, list):
-                        break
-                    payload.extend(page_payload)
-                    pages_fetched += 1
-                    next_page = resp.headers.get("x-next-page", "")
-                if next_page:
-                    logger.warning(
-                        "GitLab tree pagination hit %s-page cap for %s; results may be incomplete",
-                        MAX_GITLAB_TREE_PAGES,
-                        tree_url,
-                    )
-    except Exception as e:
-        logger.warning("Resource discovery error for %s: %s", redact_url(tree_url), e)
-        return None
-
-    # GitHub's Trees API returns {"sha": ..., "url": ..., "tree": [...], "truncated": bool}.
-    # Extract the file list from the "tree" key; fall back to top-level list
-    # so a future hosting-platform provider that returns a bare array still works.
-    if isinstance(payload, dict):
-        items = payload.get("tree")
-        if payload.get("truncated"):
-            logger.warning(
-                "Trees API response truncated for %s; manifest may be incomplete",
-                tree_url,
-            )
-    else:
-        items = payload
-
-    if not isinstance(items, list):
-        return None
+            items = await _fetch_resource_tree(client, tree_url, skill_dir, merged_headers)
+    except (ValueError, TypeError, TimeoutError, httpx.HTTPError, UrlValidationError) as e:
+        raise SkillUrlValidationError(
+            skill_md_url, "Resource discovery failed or incomplete"
+        ) from e
 
     manifest = SkillResourceManifest()
     for item in items:
@@ -893,7 +998,7 @@ async def _compute_content_integrity(
     """Compute SHA-256 hashes for SKILL.md and all companion resources.
 
     Returns a ContentIntegrity record with per-file hashes and a composite
-    hash, or None if the SKILL.md cannot be fetched.
+    hash, or None if any required file cannot be fetched.
     """
     file_hashes: list[FileHash] = []
 
@@ -957,8 +1062,9 @@ async def _compute_content_integrity(
             for res in all_resources:
                 res_url = derive_resource_url(skill_md_url, res.path)
                 fh = await _hash_url(client, res_url, res.path)
-                if fh:
-                    file_hashes.append(fh)
+                if fh is None:
+                    return None
+                file_hashes.append(fh)
 
     sorted_entries = sorted(file_hashes, key=lambda h: h.path)
     composite_input = "".join(f"{h.path}:{h.sha256}" for h in sorted_entries)
@@ -983,6 +1089,8 @@ async def _refresh_skill_content(
     auth_scheme, credential, header_name = _decrypt_skill_auth(merged)
     try:
         manifest = await _discover_skill_resources(raw_url, auth_scheme, credential, header_name)
+    except SkillUrlValidationError:
+        raise
     except Exception as e:
         logger.warning("Resource discovery error for %s: %s", redact_url(raw_url), type(e).__name__)
         manifest = None
@@ -1397,6 +1505,8 @@ class SkillService:
                 auth_credential=getattr(request, "auth_credential", None),
                 auth_header_name=getattr(request, "auth_header_name", None),
             )
+        except SkillUrlValidationError:
+            raise
         except Exception as e:
             logger.warning("Resource discovery failed for %s: %s", request.name, e)
 
@@ -1412,6 +1522,9 @@ class SkillService:
             )
         except Exception as e:
             logger.warning("Content integrity computation failed for %s: %s", request.name, e)
+
+        if resource_manifest is not None and content_integrity is None:
+            raise SkillUrlValidationError(raw_url, "Could not compute complete resource integrity")
 
         # Build SkillCard. _build_skill_card validates custom_headers against the
         # gateway header policy (reserved-name block + count cap) and raises
