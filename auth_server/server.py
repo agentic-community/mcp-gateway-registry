@@ -61,6 +61,10 @@ from mcp_apps_domain import RESOURCES_READ_METHOD as MCP_APPS_RESOURCES_READ_MET
 from mcp_apps_domain import claude_ui_domain as mcp_apps_claude_ui_domain
 from mcp_apps_domain import rewrite_ui_domains as mcp_apps_rewrite_ui_domains
 from mcp_apps_domain import trusted_connector_url as mcp_apps_trusted_connector_url
+from mcp_private_results import (
+    mark_results_private,
+    should_mark_private,
+)
 from metrics_middleware import add_auth_metrics_middleware
 from starlette.background import BackgroundTask
 
@@ -8484,9 +8488,7 @@ async def _read_bounded(
             if size > max_bytes:
                 raise HTTPException(
                     status_code=413,
-                    detail=(
-                        f"Upstream tools/list response exceeded {max_bytes} bytes; refusing to buffer."
-                    ),
+                    detail=(f"Upstream response exceeded {max_bytes} bytes; refusing to buffer."),
                 )
             chunks.append(chunk)
     except httpx.RemoteProtocolError as exc:
@@ -10767,6 +10769,10 @@ async def mcp_proxy(
             is_sse_response,
             claims.get("connector_url", ""),
         )
+
+    if should_mark_private(incoming_method, status_code):
+        # skills/list and skills/get list one caller's skills: never shareable.
+        body_bytes = mark_results_private(body_bytes, is_sse_response)
 
     if not should_filter:
         # Forward the upstream body and content_type unchanged. Many MCP

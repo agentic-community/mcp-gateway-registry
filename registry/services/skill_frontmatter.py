@@ -45,6 +45,16 @@ MAX_SKILL_MD_DISPLAY_CHARS: int = 512 * 1024
 FRONTMATTER_CACHE_SIZE: int = 64
 MAX_BODY_DESCRIPTION_CHARS: int = 500
 METADATA_STRING_FIELDS: tuple[str, ...] = ("name", "description", "version")
+# Largest frontmatter the MCP Skills extension serves, measured as compact JSON.
+# Smaller than MAX_SKILL_FRONTMATTER_CHARS so a page of skills/list stays well
+# under the MCP proxy's response cap.
+MCP_SKILL_FRONTMATTER_MAX_BYTES: int = 8 * 1024
+MCP_AMBIGUOUS_DETAIL_MAX_CHARS: int = 60
+# MCP frontmatter problem keys (see SkillMcpStatus reasons in skill_service).
+MCP_PROBLEM_NO_FRONTMATTER: str = "no_frontmatter"
+MCP_PROBLEM_UNPARSABLE: str = "frontmatter_unparsable"
+MCP_PROBLEM_AMBIGUOUS: str = "frontmatter_ambiguous"
+MCP_PROBLEM_TOO_LARGE: str = "frontmatter_too_large"
 
 # The opening line of a leading block: an optional BOM, then ``---`` and
 # horizontal whitespace only. ``[^\S\n]`` also absorbs the ``\r`` of CRLF.
@@ -56,6 +66,18 @@ _YAML_FENCE_OPEN = re.compile(r"```ya?ml[^\S\n]*\n", re.IGNORECASE)
 _YAML_FENCE_CLOSE: str = "\n```"
 _FENCE_MARKERS = re.compile(r"^---[^\S\n]*\n|\n---[^\S\n]*$")
 _H1_HEADING = re.compile(r"^#\s+(.+)$", re.MULTILINE)
+# YAML 1.2 core schema resolution for plain scalars
+# (https://yaml.org/spec/1.2.2/#1023-core-schema). PyYAML follows YAML 1.1, so
+# a plain scalar these resolve differently would parse differently in a 1.2
+# client, and the client would refuse the skill.
+_YAML12_NULL = re.compile(r"^(?:null|Null|NULL|~|)$")
+_YAML12_BOOL = re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$")
+_YAML12_INT10 = re.compile(r"^[-+]?[0-9]+$")
+_YAML12_INT8 = re.compile(r"^0o[0-7]+$")
+_YAML12_INT16 = re.compile(r"^0x[0-9a-fA-F]+$")
+_YAML12_FLOAT = re.compile(r"^[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?$")
+_YAML12_INF = re.compile(r"^[-+]?\.(?:inf|Inf|INF)$")
+_YAML12_NAN = re.compile(r"^\.(?:nan|NaN|NAN)$")
 
 
 class SkillMdParts(BaseModel):
@@ -68,6 +90,23 @@ class SkillMdParts(BaseModel):
     body: str = Field(
         ...,
         description="Text after the closing marker, or the whole document when there is no block",
+    )
+
+
+class McpFrontmatter(BaseModel):
+    """SKILL.md frontmatter parsed for the MCP Skills extension."""
+
+    frontmatter: dict[str, Any] | None = Field(
+        None,
+        description="JSON-compatible frontmatter, or None when it cannot be served",
+    )
+    problem: str | None = Field(
+        None,
+        description="Reason key when frontmatter is None",
+    )
+    detail: str | None = Field(
+        None,
+        description="Optional detail for the problem, for example the ambiguous value",
     )
 
 
@@ -358,6 +397,95 @@ def _name_slug(
     return slug.strip("-")
 
 
+def _yaml12_value(
+    text: str,
+) -> Any:
+    """Resolve a plain scalar the way a YAML 1.2 core-schema parser would."""
+    if _YAML12_NULL.match(text):
+        return None
+    if _YAML12_BOOL.match(text):
+        return text.lower() == "true"
+    if _YAML12_INT10.match(text):
+        return int(text, 10)
+    if _YAML12_INT8.match(text):
+        return int(text[2:], 8)
+    if _YAML12_INT16.match(text):
+        return int(text[2:], 16)
+    if _YAML12_INF.match(text):
+        return float("-inf") if text.startswith("-") else float("inf")
+    if _YAML12_NAN.match(text):
+        return float("nan")
+    if _YAML12_FLOAT.match(text):
+        return float(text)
+    return text
+
+
+def _yaml11_value(
+    text: str,
+) -> Any:
+    """Resolve a plain scalar the way PyYAML's safe loader does (YAML 1.1)."""
+    resolver = yaml.SafeLoader("")
+    try:
+        tag = resolver.resolve(yaml.ScalarNode, text, (True, False))
+    finally:
+        resolver.dispose()
+    if tag == "tag:yaml.org,2002:str":
+        return text
+    return yaml.safe_load(text)
+
+
+def _same_scalar(
+    first: Any,
+    second: Any,
+) -> bool:
+    """Compare two resolved scalars, treating NaN as equal to NaN and bool as distinct from int."""
+    if type(first) is not type(second):
+        return False
+    if isinstance(first, float) and first != first:
+        return second != second
+    return first == second
+
+
+def _first_ambiguous_scalar(
+    source: str,
+) -> str | None:
+    """Return the first plain scalar that YAML 1.1 and YAML 1.2 read differently.
+
+    Checks keys and values. Quoted and block scalars are always strings in
+    both versions, so only plain scalars without an explicit tag are checked.
+
+    Args:
+        source: Frontmatter YAML that already passed ``_build_plain_data``.
+
+    Returns:
+        The scalar text, shortened for display, or None when every plain
+        scalar resolves the same way in both versions.
+    """
+    for event in yaml.parse(source, Loader=yaml.BaseLoader):
+        if not isinstance(event, yaml.ScalarEvent):
+            continue
+        if event.style is not None or event.tag is not None:
+            continue
+        if not _same_scalar(_yaml11_value(event.value), _yaml12_value(event.value)):
+            return event.value[:MCP_AMBIGUOUS_DETAIL_MAX_CHARS]
+    return None
+
+
+def _is_json_compatible(
+    value: Any,
+) -> bool:
+    """True when the value holds only JSON types: str-keyed dicts, lists, str, int, finite float, bool, None."""
+    if value is None or isinstance(value, bool | int | str):
+        return True
+    if isinstance(value, float):
+        return value == value and value not in (float("inf"), float("-inf"))
+    if isinstance(value, list):
+        return all(_is_json_compatible(item) for item in value)
+    if isinstance(value, dict):
+        return all(isinstance(k, str) and _is_json_compatible(v) for k, v in value.items())
+    return False
+
+
 def load_skill_frontmatter(
     frontmatter: str,
 ) -> dict[str, Any] | None:
@@ -505,3 +633,46 @@ def extract_skill_md_metadata(
     if result["name"]:
         result["name_slug"] = _name_slug(result["name"])
     return result
+
+
+def parse_frontmatter_for_mcp(
+    skill_md: bytes,
+) -> McpFrontmatter:
+    """Parse SKILL.md frontmatter into the values an MCP Skills extension client parses.
+
+    The client compares the listed frontmatter with what it parses from the
+    served SKILL.md, field by field, so this reads only the leading ``---``
+    block (never the registration-only fenced fallback), types scalars, and
+    refuses any value a YAML 1.2 client would read differently.
+
+    Args:
+        skill_md: The exact SKILL.md bytes that were hashed.
+
+    Returns:
+        The frontmatter, or a problem key saying why it cannot be served.
+    """
+    try:
+        text = skill_md.decode("utf-8")
+    except UnicodeDecodeError:
+        return McpFrontmatter(problem=MCP_PROBLEM_UNPARSABLE)
+    block = split_skill_md(text).frontmatter
+    if not block or not block.strip():
+        return McpFrontmatter(problem=MCP_PROBLEM_NO_FRONTMATTER)
+    try:
+        # Rejects aliases, tags, deep nesting and multiple documents first, so
+        # safe_load below cannot expand an alias.
+        _build_plain_data(block)
+        ambiguous = _first_ambiguous_scalar(block)
+        if ambiguous is not None:
+            return McpFrontmatter(problem=MCP_PROBLEM_AMBIGUOUS, detail=ambiguous)
+        data = yaml.safe_load(block)
+    except (yaml.YAMLError, ValueError) as e:
+        # Class and position only: the message and mark quote the frontmatter.
+        logger.debug(f"MCP frontmatter rejected: {type(e).__name__} at {_error_location(e)}")
+        return McpFrontmatter(problem=MCP_PROBLEM_UNPARSABLE)
+    if not isinstance(data, dict) or not _is_json_compatible(data):
+        return McpFrontmatter(problem=MCP_PROBLEM_UNPARSABLE)
+    encoded = json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    if len(encoded) > MCP_SKILL_FRONTMATTER_MAX_BYTES:
+        return McpFrontmatter(problem=MCP_PROBLEM_TOO_LARGE)
+    return McpFrontmatter(frontmatter=data)

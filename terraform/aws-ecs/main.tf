@@ -190,6 +190,9 @@ module "mcp_gateway" {
   # Search query logging (debug only)
   search_log_query_text = var.search_log_query_text
 
+  # MCP Skills extension on the mcpgw server (skills/list, skills/get, skill://)
+  mcpgw_skills_extension_enabled = var.mcpgw_skills_extension_enabled
+
   # Security scanning configuration
   security_scan_enabled          = var.security_scan_enabled
   security_scan_on_registration  = var.security_scan_on_registration

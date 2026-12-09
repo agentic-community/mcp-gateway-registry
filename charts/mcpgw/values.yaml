@@ -53,6 +53,11 @@ app:
   # typed and can carry PII, so this stays false outside of debugging. The server
   # logs a startup warning while it is on.
   searchLogQueryText: false
+  # Serve the MCP Skills extension (SEP-2640): skills/list, skills/get, and
+  # skill:// resources. Off by default. Run scripts/backfill-skills-mcp-methods.py
+  # and scripts/backfill-skill-mcp-baselines.py before turning it on, and leave it
+  # off with REGISTRY_MODE=MCP_SERVERS_ONLY. See docs/skills-over-mcp.md.
+  skillsExtensionEnabled: false
   # GitHub private repo auth (SKILL.md fetching)
   githubPat: ""
   githubPatExistingSecret: "" # If set, read GITHUB_PAT from this K8s secret

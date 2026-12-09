@@ -1,0 +1,25 @@
+suite: mcpgw MCP Skills extension flag (issue #1989)
+templates:
+  - secret.yaml
+release:
+  name: test
+  namespace: default
+tests:
+  - it: renders MCPGW_SKILLS_EXTENSION_ENABLED as false by default
+    set:
+      app.secretKey: test-key
+    asserts:
+      - equal:
+          path: data.MCPGW_SKILLS_EXTENSION_ENABLED
+          value: "false"
+          decodeBase64: true
+
+  - it: renders MCPGW_SKILLS_EXTENSION_ENABLED as true when app.skillsExtensionEnabled is true
+    set:
+      app.secretKey: test-key
+      app.skillsExtensionEnabled: true
+    asserts:
+      - equal:
+          path: data.MCPGW_SKILLS_EXTENSION_ENABLED
+          value: "true"
+          decodeBase64: true

@@ -2803,6 +2803,12 @@ module "ecs_service_mcpgw" {
           name  = "SEARCH_LOG_QUERY_TEXT"
           value = tostring(var.search_log_query_text)
         },
+        {
+          # Serve the MCP Skills extension (skills/list, skills/get, skill://).
+          # Off by default. See docs/skills-over-mcp.md. Issue #1989.
+          name  = "MCPGW_SKILLS_EXTENSION_ENABLED"
+          value = tostring(var.mcpgw_skills_extension_enabled)
+        },
         # Egress httpx client connection pooling (mcpgw registry API + Keycloak
         # M2M hops). Keep the keepalive expiry below the shortest upstream/LB idle timeout.
         {

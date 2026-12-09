@@ -1,0 +1,46 @@
+name: mcpgw tests
+
+# servers/mcpgw is its own uv project with its own lock, so the root test
+# suite does not collect servers/mcpgw/tests. Those tests need the real
+# fastmcp (the root suite stubs it), so this runs them in the server's own
+# environment, installed the way docker/Dockerfile.mcp-server installs it.
+
+on:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - 'servers/mcpgw/**'
+      - '.github/workflows/mcpgw-test.yml'
+  push:
+    branches: [main, develop]
+    paths:
+      - 'servers/mcpgw/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: mcpgw unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Run tests
+        working-directory: servers/mcpgw
+        run: |
+          # --frozen matches the image build (docker/Dockerfile.mcp-server).
+          uv sync --frozen --python 3.14
+          uv run --no-sync --with pytest python -m pytest tests -q

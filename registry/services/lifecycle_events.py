@@ -17,6 +17,7 @@ from ..schemas.security import SecurityScanResult
 # reads (is_safe, critical_issues, high/medium/low_severity).
 _ScanResult = SecurityScanResult | AgentSecurityScanResult
 from ..utils.credential_encryption import strip_credentials_from_dict
+from .skill_mcp import strip_mcp_frontmatter
 from .webhook_service import send_registration_webhook
 
 logging.basicConfig(
@@ -217,7 +218,7 @@ def fire_scan_complete_event(
             send_registration_webhook(
                 event_type="scan_complete",
                 registration_type=registration_type,
-                card_data=strip_credentials_from_dict(dict(asset_entry)),
+                card_data=strip_mcp_frontmatter(strip_credentials_from_dict(dict(asset_entry))),
                 performed_by=asset_entry.get("registered_by"),
                 extra_fields={"scan": scan_fields},
             )

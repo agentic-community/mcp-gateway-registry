@@ -839,6 +839,11 @@ mcpgw:
     httpPoolMaxKeepalive: "20" # Max idle keep-alive connections retained
     httpPoolKeepaliveExpirySeconds: "30" # Idle keep-alive lifetime (s); below LB idle timeout
     httpPoolConnectRetries: "1" # Transport-level connect retries
+    # Serve the MCP Skills extension (SEP-2640): skills/list, skills/get, and
+    # skill:// resources. Off by default. Run the skills backfill scripts first
+    # and leave it off with REGISTRY_MODE=MCP_SERVERS_ONLY. See
+    # docs/skills-over-mcp.md.
+    skillsExtensionEnabled: false
   nodeSelector: {}
   # Extra env vars / envFrom sources appended to the mcpgw container.
   # See charts/mcpgw/values.yaml for validation rules, reserved names,
