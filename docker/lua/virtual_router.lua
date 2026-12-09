@@ -9,6 +9,13 @@ local cjson = require "cjson"
 -- Ensure empty Lua tables serialize as JSON arrays [] not objects {}
 local empty_array_mt = cjson.empty_array_mt
 
+-- A cjson instance that decodes JSON arrays with the array metatable, so a
+-- decoded then re-encoded message keeps [] as [] (plain cjson writes an empty
+-- table as {}). Used for every message the router forwards after decoding it:
+-- client requests (tool arguments such as {"tags": []}) and backend results.
+local cjson_keep_arrays = cjson.new()
+cjson_keep_arrays.decode_array_with_array_mt(true)
+
 -- Extract JSON from an SSE-formatted response body.
 -- SSE format: "event: message\ndata: {json}\n\n"
 -- If the body is already raw JSON, return it as-is.
@@ -851,7 +858,7 @@ end
 -- param_headers maps Mcp-Param-* header names to encoded values (tools/call).
 -- Returns (res, outcome, pre_consent) like _call_backend.
 local function _call_modern_backend(backend_loc, body, param_headers)
-    local ok, request = pcall(cjson.decode, body)
+    local ok, request = pcall(cjson_keep_arrays.decode, body)
     if not ok or type(request) ~= "table" then
         return nil, AUTH_FAILED, false
     end
@@ -1021,7 +1028,7 @@ local function _legacy_backend_body(body)
     if type(body) ~= "string" or not body:find(MODERN_META_TEXT, 1, true) then
         return body
     end
-    local ok, request = pcall(cjson.decode, body)
+    local ok, request = pcall(cjson_keep_arrays.decode, body)
     if not ok or type(request) ~= "table" or type(request.params) ~= "table" then
         return body
     end
@@ -1788,11 +1795,6 @@ end
 
 -- Proxy a single request to a specific backend with session management and stale retry.
 -- Returns the response body directly. Used for tools/call, resources/read, prompts/get.
--- A cjson instance that decodes JSON arrays with the array metatable, so a
--- re-encoded backend result keeps [] as [] (plain cjson writes an empty table
--- as {}). Used only to add the 2026-07-28 fields to forwarded results.
-local cjson_keep_arrays = cjson.new()
-cjson_keep_arrays.decode_array_with_array_mt(true)
 
 
 -- Add the 2026-07-28 result fields to one JSON-RPC message, if it is a result
@@ -2565,7 +2567,7 @@ function _M.route()
     end
 
     -- Parse JSON-RPC message
-    local ok, request = pcall(cjson.decode, body)
+    local ok, request = pcall(cjson_keep_arrays.decode, body)
     if not ok then
         ngx.status = 400
         ngx.header["Content-Type"] = "application/json"
