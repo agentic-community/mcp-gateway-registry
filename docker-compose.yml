@@ -1044,6 +1044,9 @@ services:
       - OTEL_SERVICE_NAME=mcp-mcpgw
       # Debug only: log the raw user search query. Off by default (queries can carry PII).
       - SEARCH_LOG_QUERY_TEXT=${SEARCH_LOG_QUERY_TEXT:-false}
+      # Serve the MCP Skills extension (skills/list, skills/get, skill://). Off by
+      # default. See docs/skills-over-mcp.md before turning it on.
+      - MCPGW_SKILLS_EXTENSION_ENABLED=${MCPGW_SKILLS_EXTENSION_ENABLED:-false}
       # Egress httpx client connection pooling (mcpgw registry API + Keycloak
       # M2M hops). Keep keepalive_expiry below the shortest upstream/LB idle
       # timeout. Set identically to the registry/auth-server values.

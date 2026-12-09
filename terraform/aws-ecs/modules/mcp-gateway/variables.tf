@@ -555,6 +555,14 @@ variable "search_log_query_text" {
   default     = false
 }
 
+# Serve the MCP Skills extension (SEP-2640) from mcpgw: skills/list, skills/get,
+# and skill:// resources. Off by default. See docs/skills-over-mcp.md.
+variable "mcpgw_skills_extension_enabled" {
+  description = "Serve the MCP Skills extension (skills/list, skills/get, skill:// resources) from the mcpgw server"
+  type        = bool
+  default     = false
+}
+
 # Security Scanning Configuration
 variable "security_scan_enabled" {
   description = "Enable/disable security scanning for MCP servers during registration"

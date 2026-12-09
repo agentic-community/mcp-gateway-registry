@@ -45,6 +45,9 @@ from ..schemas.skill_models import (
     FileHash,
     SkillCard,
     SkillInfo,
+    SkillMcpManifest,
+    SkillMcpManifestList,
+    SkillMcpStatus,
     SkillMetadata,
     SkillRegistrationRequest,
     SkillResource,
@@ -65,7 +68,17 @@ from ..utils.url_utils import (
 )
 from ._asset_id import resolve_asset_id
 from .github_auth import github_auth_provider as _github_auth
-from .skill_frontmatter import extract_skill_md_metadata
+from .skill_frontmatter import (
+    extract_skill_md_metadata,
+    parse_frontmatter_for_mcp,
+)
+from .skill_mcp import (
+    baseline_gaps,
+    mcp_manifest_from_doc,
+    mcp_skip_reason_key,
+    mcp_skip_reason_text,
+)
+from .skill_mcp import problem_text as _problem_text
 from .visibility import can_skip_read_visibility
 
 # Configure logging
@@ -74,6 +87,17 @@ logging.basicConfig(
     format="%(asctime)s,p%(process)s,{%(filename)s:%(lineno)d},%(levelname)s,%(message)s",
 )
 logger = logging.getLogger(__name__)
+
+
+# Fields the MCP manifests list and status read from each skill document.
+MCP_MANIFEST_FIELDS: list[str] = [
+    "name",
+    "tags",
+    "is_enabled",
+    "resource_manifest",
+    "content_integrity",
+    "skill_md_content",
+]
 
 
 # Constants
@@ -883,6 +907,120 @@ async def _check_skill_health(
         }
 
 
+async def _fetch_bytes_for_hash(
+    client: httpx.AsyncClient,
+    url: str,
+    rel_path: str,
+    auth_scheme: str,
+    auth_credential: str | None,
+    auth_header_name: str | None,
+) -> bytes | None:
+    """Fetch one skill file through the SSRF guard for hashing.
+
+    Returns:
+        The exact response bytes, or None when the URL is unsafe, a redirect
+        hop is unsafe, or the fetch fails.
+    """
+    if not _is_safe_url(url):
+        return None
+    fetch_url, fetch_headers = _build_fetch_headers(
+        url,
+        auth_scheme,
+        auth_credential,
+        auth_header_name,
+    )
+    try:
+        if auth_scheme == "global_credentials":
+            fetch_headers = await _github_auth.get_auth_headers(
+                fetch_url, allow_global_credentials=True
+            )
+        resp = await client.get(
+            fetch_url,
+            headers=fetch_headers,
+            follow_redirects=True,
+            timeout=URL_VALIDATION_TIMEOUT,
+        )
+        unsafe_hop = _unsafe_redirect_target(resp)
+        if unsafe_hop is not None:
+            logger.warning("Integrity fetch blocked unsafe redirect to %s", redact_url(unsafe_hop))
+            return None
+        if resp.status_code >= 400:
+            logger.warning("Integrity fetch failed for %s: HTTP %s", rel_path, resp.status_code)
+            return None
+        return resp.content
+    except UrlValidationError as e:
+        logger.warning("Integrity fetch blocked by SSRF guard for %s: %s", rel_path, e)
+        return None
+    except httpx.RequestError as e:
+        logger.warning("Integrity fetch error for %s: %s", rel_path, e)
+        return None
+
+
+def _file_hash(
+    rel_path: str,
+    content: bytes,
+) -> FileHash:
+    """Build the baseline entry for one file's exact bytes."""
+    return FileHash(
+        path=rel_path,
+        sha256=hashlib.sha256(content).hexdigest(),
+        size_bytes=len(content),
+    )
+
+
+def _composite_hash(
+    file_hashes: list[FileHash],
+) -> str:
+    """SHA-256 of the sorted path:hash pairs, the baseline's single fingerprint."""
+    sorted_entries = sorted(file_hashes, key=lambda h: h.path)
+    composite_input = "".join(f"{h.path}:{h.sha256}" for h in sorted_entries)
+    return hashlib.sha256(composite_input.encode()).hexdigest()
+
+
+def _manifest_paths(
+    resource_manifest: "SkillResourceManifest | None",
+) -> list[str]:
+    """Every companion file path in a manifest, across all four buckets."""
+    if not resource_manifest:
+        return []
+    all_resources = (
+        resource_manifest.references
+        + resource_manifest.scripts
+        + resource_manifest.agents
+        + resource_manifest.assets
+    )
+    return [res.path for res in all_resources]
+
+
+async def _hash_resource_files(
+    client: httpx.AsyncClient,
+    skill_md_url: str,
+    paths: list[str],
+    auth_scheme: str,
+    auth_credential: str | None,
+    auth_header_name: str | None,
+) -> tuple[list[FileHash], list[str]]:
+    """Hash companion files one at a time.
+
+    Returns:
+        (hashes for files that were fetched, paths that could not be fetched)
+    """
+    from ..utils.url_utils import derive_resource_url
+
+    hashed: list[FileHash] = []
+    failed: list[str] = []
+    for rel_path in paths:
+        res_url = derive_resource_url(skill_md_url, rel_path)
+        content = await _fetch_bytes_for_hash(
+            client, res_url, rel_path, auth_scheme, auth_credential, auth_header_name
+        )
+        if content is None:
+            failed.append(rel_path)
+            continue
+        hashed.append(_file_hash(rel_path, content))
+    return hashed, failed
+
+
 async def _compute_content_integrity(
     skill_md_url: str,
     resource_manifest: "SkillResourceManifest | None",
@@ -892,82 +1030,35 @@ async def _compute_content_integrity(
 ) -> ContentIntegrity | None:
     """Compute SHA-256 hashes for SKILL.md and all companion resources.
 
+    Also parses the SKILL.md frontmatter from the same bytes it hashes, for
+    the MCP Skills extension.
+
     Returns a ContentIntegrity record with per-file hashes and a composite
     hash, or None if the SKILL.md cannot be fetched.
     """
-    file_hashes: list[FileHash] = []
-
-    async def _hash_url(
-        client: httpx.AsyncClient,
-        url: str,
-        rel_path: str,
-    ) -> FileHash | None:
-        if not _is_safe_url(url):
+    async with guarded_async_client() as client:
+        skill_md_bytes = await _fetch_bytes_for_hash(
+            client, skill_md_url, "SKILL.md", auth_scheme, auth_credential, auth_header_name
+        )
+        if skill_md_bytes is None:
             return None
-        fetch_url, fetch_headers = _build_fetch_headers(
-            url,
+        resource_hashes, _failed = await _hash_resource_files(
+            client,
+            skill_md_url,
+            _manifest_paths(resource_manifest),
             auth_scheme,
             auth_credential,
             auth_header_name,
         )
-        try:
-            if auth_scheme == "global_credentials":
-                fetch_headers = await _github_auth.get_auth_headers(
-                    fetch_url, allow_global_credentials=True
-                )
-            resp = await client.get(
-                fetch_url,
-                headers=fetch_headers,
-                follow_redirects=True,
-                timeout=URL_VALIDATION_TIMEOUT,
-            )
-            unsafe_hop = _unsafe_redirect_target(resp)
-            if unsafe_hop is not None:
-                logger.warning(
-                    "Integrity fetch blocked unsafe redirect to %s", redact_url(unsafe_hop)
-                )
-                return None
-            if resp.status_code >= 400:
-                logger.warning("Integrity fetch failed for %s: HTTP %s", rel_path, resp.status_code)
-                return None
-            digest = hashlib.sha256(resp.content).hexdigest()
-            return FileHash(path=rel_path, sha256=digest, size_bytes=len(resp.content))
-        except UrlValidationError as e:
-            logger.warning("Integrity fetch blocked by SSRF guard for %s: %s", rel_path, e)
-            return None
-        except httpx.RequestError as e:
-            logger.warning("Integrity fetch error for %s: %s", rel_path, e)
-            return None
 
-    async with guarded_async_client() as client:
-        skill_md_hash = await _hash_url(client, skill_md_url, "SKILL.md")
-        if not skill_md_hash:
-            return None
-        file_hashes.append(skill_md_hash)
-
-        if resource_manifest:
-            from ..utils.url_utils import derive_resource_url
-
-            all_resources = (
-                resource_manifest.references
-                + resource_manifest.scripts
-                + resource_manifest.agents
-                + resource_manifest.assets
-            )
-            for res in all_resources:
-                res_url = derive_resource_url(skill_md_url, res.path)
-                fh = await _hash_url(client, res_url, res.path)
-                if fh:
-                    file_hashes.append(fh)
-
-    sorted_entries = sorted(file_hashes, key=lambda h: h.path)
-    composite_input = "".join(f"{h.path}:{h.sha256}" for h in sorted_entries)
-    composite_hash = hashlib.sha256(composite_input.encode()).hexdigest()
-
+    file_hashes = [_file_hash("SKILL.md", skill_md_bytes)] + resource_hashes
+    parsed = await asyncio.to_thread(parse_frontmatter_for_mcp, skill_md_bytes)
     return ContentIntegrity(
-        composite_hash=composite_hash,
+        composite_hash=_composite_hash(file_hashes),
         file_hashes=file_hashes,
         computed_at=datetime.now(UTC),
+        skill_md_frontmatter=parsed.frontmatter,
+        skill_md_frontmatter_problem=_problem_text(parsed.problem, parsed.detail),
     )
 
 
@@ -1542,6 +1633,7 @@ class SkillService:
         user_context: dict[str, Any] | None,
         include_disabled: bool = False,
         tag: str | None = None,
+        apply_view_all: bool = True,
     ) -> list[SkillInfo]:
         """List skills filtered by user's visibility access.
 
@@ -1549,6 +1641,10 @@ class SkillService:
             user_context: User context with groups and username
             include_disabled: Whether to include disabled skills
             tag: Filter by tag
+            apply_view_all: Let read-only admins (view_all) see every skill. The
+                MCP manifests list passes False: it leads into a content read,
+                and the content endpoint never honors view_all. Admins still
+                see every skill either way.
 
         Returns:
             List of SkillInfo visible to user
@@ -1566,7 +1662,9 @@ class SkillService:
 
         # Admins and holders of the read-only view_all permission (issue #2099)
         # see every skill. This method serves read paths only.
-        if can_skip_read_visibility(user_context):
+        if apply_view_all and can_skip_read_visibility(user_context):
+            return all_skills
+        if (user_context or {}).get("is_admin"):
             return all_skills
 
         # Discovery gate (list_skills). accessible_skills is derived at auth time
@@ -1598,6 +1696,134 @@ class SkillService:
                     filtered.append(skill)
 
         return filtered
+
+    async def list_mcp_manifests_for_user(
+        self,
+        user_context: dict[str, Any] | None,
+    ) -> SkillMcpManifestList:
+        """List the caller's skills in the shape the MCP Skills extension needs.
+
+        The candidates are exactly the skills the caller could read through the
+        content endpoint: the list_skills discovery grant, then visibility, with
+        no view_all widening. Each candidate is listed only when an MCP client
+        can verify it (see ``skill_mcp.mcp_skip_reason_key``).
+
+        Two database reads whatever the skill count: the visibility-filtered
+        list, then one bulk fetch of the integrity records.
+
+        Raises:
+            RuntimeError: The bulk fetch returned nothing for a non-empty
+                candidate list, which means the read failed. Raising keeps a
+                storage failure from looking like "no skills".
+        """
+        readable = await self.list_skills_for_user(
+            user_context,
+            include_disabled=False,
+            apply_view_all=False,
+        )
+        if not readable:
+            return SkillMcpManifestList()
+        docs = await self._get_repo().list_by_paths(
+            [skill.path for skill in readable],
+            fields=MCP_MANIFEST_FIELDS,
+        )
+        if not docs:
+            raise RuntimeError(
+                f"Could not read integrity records for {len(readable)} skills; "
+                "check the skills collection and registry logs"
+            )
+        manifests: list[SkillMcpManifest] = []
+        skipped = 0
+        for skill in readable:
+            doc = docs.get(skill.path)
+            reason_key = mcp_skip_reason_key(doc)
+            if reason_key is not None:
+                logger.debug(f"MCP manifests: skipping {skill.path}: {reason_key}")
+                skipped += 1
+                continue
+            manifests.append(mcp_manifest_from_doc(doc))
+        logger.info(f"MCP manifests: {len(manifests)} listed, {skipped} skipped")
+        return SkillMcpManifestList(skills=manifests, skipped_count=skipped)
+
+    async def get_mcp_status(
+        self,
+        path: str,
+        include_detail: bool,
+    ) -> SkillMcpStatus:
+        """Say whether one skill is served over MCP, and why not.
+
+        The caller has already checked that the user may read the skill.
+
+        Args:
+            path: Normalized skill path.
+            include_detail: Include file paths, the ambiguous value or names in
+                the reason. Pass False for callers who cannot read the content.
+
+        Returns:
+            The status. A skill that does not exist reads as not served.
+        """
+        docs = await self._get_repo().list_by_paths([path], fields=MCP_MANIFEST_FIELDS)
+        doc = docs.get(path)
+        reason_key = mcp_skip_reason_key(doc)
+        if reason_key is None:
+            return SkillMcpStatus(path=path, served=True)
+        return SkillMcpStatus(
+            path=path,
+            served=False,
+            reason=mcp_skip_reason_text(doc, reason_key, include_detail),
+        )
+
+    async def sync_baseline_with_manifest(
+        self,
+        skill: SkillCard,
+    ) -> tuple[list[str], list[str]]:
+        """Hash files new to the manifest and drop hashes of removed files.
+
+        Called after refresh-resources stores a new manifest. Existing hashes
+        and the drift flag are left alone, so drift detection on existing files
+        keeps working. A new file gets the same trust-on-first-use as at
+        registration. A skill with no baseline is left for the baseline
+        backfill.
+
+        Returns:
+            (new files that were hashed, new files that could not be fetched)
+        """
+        raw_url = skill.skill_md_raw_url or skill.skill_md_url
+        if skill.content_integrity is None or not raw_url or skill.skill_md_content:
+            return [], []
+        doc = {
+            "resource_manifest": (
+                skill.resource_manifest.model_dump() if skill.resource_manifest else None
+            ),
+            "content_integrity": skill.content_integrity.model_dump(),
+        }
+        missing, extra = baseline_gaps(doc)
+        if not missing and not extra:
+            return [], []
+        auth_scheme, auth_credential, auth_header_name = _decrypt_skill_auth(skill)
+        async with guarded_async_client() as client:
+            hashed, failed = await _hash_resource_files(
+                client,
+                str(raw_url),
+                missing,
+                auth_scheme,
+                auth_credential,
+                auth_header_name,
+            )
+        removed = set(extra)
+        kept = [h for h in skill.content_integrity.file_hashes if h.path not in removed]
+        file_hashes = kept + hashed
+        integrity = skill.content_integrity.model_copy(
+            update={"file_hashes": file_hashes, "composite_hash": _composite_hash(file_hashes)}
+        )
+        await self.update_skill(
+            skill.path, {"content_integrity": integrity.model_dump(mode="json")}
+        )
+        logger.info(
+            f"Baseline synced for {skill.path}: {len(hashed)} hashed, "
+            f"{len(failed)} unreachable, {len(extra)} removed"
+        )
+        return [h.path for h in hashed], failed
 
     async def get_skills_paginated(
         self,

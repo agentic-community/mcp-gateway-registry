@@ -78,6 +78,9 @@ _SKILL_SENSITIVE_FIELDS = _PUBLIC_PROXY_INTERNAL_FIELDS | frozenset(
         "owner",
         "_identity_url_normalized",
         "rating_details",
+        # SKILL.md frontmatter stored for the MCP Skills extension.
+        "skill_md_frontmatter",
+        "skill_md_frontmatter_problem",
     }
 )
 

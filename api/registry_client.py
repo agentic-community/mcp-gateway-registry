@@ -1800,6 +1800,47 @@ class SkillContentResponse(BaseModel):
     url: str = Field(..., description="URL content was fetched from")
 
 
+class SkillMcpManifestFile(BaseModel):
+    """One file of a skill as the MCP Skills extension lists it."""
+
+    path: str = Field(..., description="Path relative to the skill root")
+    sha256: str = Field(..., description="Hex SHA-256 of the file's exact bytes")
+    size_bytes: int = Field(..., description="Length of the file's exact bytes")
+
+
+class SkillMcpManifest(BaseModel):
+    """A skill the caller may read, as the MCP Skills extension lists it."""
+
+    name: str = Field(..., description="Skill name")
+    path: str = Field(..., description="Registry path")
+    frontmatter: dict[str, Any] = Field(..., description="Parsed SKILL.md frontmatter")
+    files: list[SkillMcpManifestFile] = Field(..., description="Every file, SKILL.md included")
+
+
+class SkillMcpManifestListResponse(BaseModel):
+    """Response model for GET /api/skills/mcp-manifests."""
+
+    skills: list[SkillMcpManifest] = Field(default_factory=list)
+    skipped_count: int = Field(0, description="Readable skills left out")
+
+
+class SkillMcpStatusResponse(BaseModel):
+    """Response model for GET /api/skills/{path}/mcp-status."""
+
+    path: str = Field(..., description="Skill path")
+    served: bool = Field(..., description="Whether skills/list includes the skill")
+    reason: str | None = Field(None, description="Why it is left out, when it is")
+
+
+class SkillContentBytesResponse(BaseModel):
+    """Response model for a skill content read with encoding=base64."""
+
+    content_base64: str = Field(..., description="The exact file bytes, base64-encoded")
+    encoding: str = Field(..., description="Always 'base64'")
+    size_bytes: int = Field(..., description="Length of the decoded bytes")
+    path: str = Field(..., description="'SKILL.md' or the resource path")
+
+
 class SkillSearchResponse(BaseModel):
     """Response model for skill search."""
 
@@ -5431,6 +5472,68 @@ class RegistryClient:
         content_len = len(result.get("content", ""))
         logger.info(f"Retrieved skill content: {content_len} characters")
         return SkillContentResponse(**result)
+
+    def get_skill_content_bytes(
+        self,
+        path: str,
+        resource: str | None = None,
+    ) -> SkillContentBytesResponse:
+        """
+        Get the exact bytes of SKILL.md or a companion file (encoding=base64).
+
+        Args:
+            path: Skill path or name
+            resource: Companion file path, or None for SKILL.md
+
+        Returns:
+            SkillContentBytesResponse with base64 content and size
+
+        Raises:
+            requests.HTTPError: If the skill or file is not found, or access is denied
+        """
+        api_path = path.replace("/skills/", "/") if path.startswith("/skills/") else f"/{path}"
+        params: dict[str, str] = {"encoding": "base64"}
+        if resource:
+            params["resource"] = resource
+        response = self._make_request(
+            method="GET", endpoint=f"/api/skills{api_path}/content", params=params
+        )
+        return SkillContentBytesResponse(**response.json())
+
+    def list_skill_mcp_manifests(self) -> SkillMcpManifestListResponse:
+        """
+        List the caller's skills as the MCP Skills extension serves them.
+
+        Returns:
+            SkillMcpManifestListResponse with listed skills and the skipped count
+
+        Raises:
+            requests.HTTPError: If the request fails
+        """
+        response = self._make_request(method="GET", endpoint="/api/skills/mcp-manifests")
+        result = SkillMcpManifestListResponse(**response.json())
+        logger.info(f"MCP manifests: {len(result.skills)} listed, {result.skipped_count} skipped")
+        return result
+
+    def get_skill_mcp_status(
+        self,
+        path: str,
+    ) -> SkillMcpStatusResponse:
+        """
+        Say whether a skill is served over the MCP Skills extension, and why not.
+
+        Args:
+            path: Skill path or name
+
+        Returns:
+            SkillMcpStatusResponse
+
+        Raises:
+            requests.HTTPError: 404 if the skill is not found or not readable
+        """
+        api_path = path.replace("/skills/", "/") if path.startswith("/skills/") else f"/{path}"
+        response = self._make_request(method="GET", endpoint=f"/api/skills{api_path}/mcp-status")
+        return SkillMcpStatusResponse(**response.json())
 
     def search_skills(
         self,

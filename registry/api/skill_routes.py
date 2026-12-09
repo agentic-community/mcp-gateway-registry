@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from typing import (
     Annotated,
     Any,
+    Literal,
 )
 
 from fastapi import (
@@ -60,6 +61,8 @@ from ..schemas.skill_models import (
     DiscoveryResponse,
     SkillCard,
     SkillInfo,
+    SkillMcpManifestList,
+    SkillMcpStatus,
     SkillMetadata,
     SkillRegistrationRequest,
     SkillTier1_Metadata,
@@ -77,6 +80,10 @@ from ..services.lifecycle_events import (
 from ..services.registration_gate_service import check_registration_gate
 from ..services.security_pending import tags_after_passing_scan
 from ..services.skill_frontmatter import parse_skill_md_for_display
+from ..services.skill_mcp import (
+    MCP_FRONTMATTER_FIELDS,
+    strip_mcp_frontmatter,
+)
 from ..services.skill_service import (
     SKILL_MD_GONE_STATUSES,
     SkillService,
@@ -129,7 +136,15 @@ class UpstreamHeadersUpdateRequest(BaseModel):
 
 router = APIRouter(prefix="/skills", tags=["skills"])
 
-_SKILL_CARD_EXCLUDE = {"auth_credential_encrypted", "custom_headers_encrypted"}
+# Fields never returned by skill routes. The two content_integrity fields hold
+# SKILL.md frontmatter for the MCP Skills extension; read routes let view_all
+# holders through while the content route does not, so only the MCP manifests
+# and status routes use them.
+_SKILL_CARD_EXCLUDE: dict[str, Any] = {
+    "auth_credential_encrypted": True,
+    "custom_headers_encrypted": True,
+    "content_integrity": dict.fromkeys(MCP_FRONTMATTER_FIELDS, True),
+}
 
 # Strong references to fire-and-forget tasks. The event loop holds only weak
 # references, so an unreferenced task can be collected before it finishes.
@@ -546,6 +561,68 @@ async def search_skills(
     }
 
 
+@router.get(
+    "/mcp-manifests",
+    response_model=SkillMcpManifestList,
+    summary="List the caller's skills for the MCP Skills extension",
+)
+async def list_mcp_manifests(
+    user_context: Annotated[dict, Depends(nginx_proxied_auth)],
+) -> SkillMcpManifestList:
+    """Return the caller's skills in the shape the MCP Skills extension (SEP-2640) needs.
+
+    The AI Registry tools server calls this with each caller's own token to
+    answer ``skills/list``, ``skills/get`` and ``resources/read`` on
+    ``skill://`` URIs. A skill is included when the caller could read it
+    through ``GET /api/skills/{path}/content`` (read-only ``view_all`` does
+    not widen this list), it is enabled, it is not tagged
+    ``security-pending``, and its integrity baseline gives a SHA-256 and a
+    size for every file. Every other readable skill counts in
+    ``skipped_count``; ``GET /api/skills/{path}/mcp-status`` says why.
+
+    Declared before every ``/{skill_path:path}`` route so ``mcp-manifests``
+    is never read as a skill path (the name is also reserved).
+    """
+    service = get_skill_service()
+    try:
+        return await service.list_mcp_manifests_for_user(user_context)
+    except RuntimeError as e:
+        logger.error(f"MCP manifests failed: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not read skill integrity records; try again",
+        ) from e
+
+
+@router.get(
+    "/{skill_path:path}/mcp-status",
+    response_model=SkillMcpStatus,
+    summary="Say whether a skill is served over the MCP Skills extension",
+)
+async def get_mcp_status(
+    user_context: Annotated[dict, Depends(nginx_proxied_auth)],
+    skill_path: str = Path(..., description="Skill path or name"),
+) -> SkillMcpStatus:
+    """Return whether ``skills/list`` includes this skill for readers, and why not.
+
+    Returns 404 both when the skill does not exist and when the caller cannot
+    read it, so this route cannot be used to find private skills. The reason
+    includes details (file paths, the ambiguous value, the frontmatter name)
+    only for callers who may read the skill's content; a read-only
+    ``view_all`` caller who may not gets the reason without them.
+    """
+    normalized_path = normalize_skill_path(skill_path)
+    service = get_skill_service()
+    skill = await service.get_skill(normalized_path)
+    if not skill or not _user_can_read_skill(skill, user_context):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Skill not found: {normalized_path}",
+        )
+    include_detail = _user_can_access_skill(skill, user_context)
+    return await service.get_mcp_status(normalized_path, include_detail=include_detail)
+
+
 @router.get("/{skill_path:path}/integrity", summary="Get content integrity status")
 async def get_integrity_status(
     user_context: Annotated[dict, Depends(nginx_proxied_auth)],
@@ -663,6 +740,25 @@ def _decode_text_asset(
         return None
 
 
+def _base64_content_response(
+    path: str,
+    content: bytes,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return a file's exact bytes as base64, for ``encoding=base64`` reads.
+
+    The MCP Skills extension serves these bytes to clients that check them
+    against a SHA-256, so they must not pass through any text decoding.
+    """
+    return {
+        "content_base64": base64.b64encode(content).decode("ascii"),
+        "encoding": "base64",
+        "size_bytes": len(content),
+        "path": path,
+        **(extra or {}),
+    }
+
+
 async def _skill_md_display_fields(
     content: str,
     include_frontmatter: bool,
@@ -702,8 +798,18 @@ async def get_skill_content(
         description="For a SKILL.md read, also return the parsed frontmatter "
         "(frontmatter, frontmatter_block) for display. Ignored with resource.",
     ),
+    encoding: Literal["text", "base64"] = Query(
+        "text",
+        description="'base64' returns the exact fetched bytes of SKILL.md or the "
+        "resource in content_base64, with no text decoding. Used by the MCP Skills "
+        "extension, which checks the bytes against a SHA-256.",
+    ),
 ) -> dict:
     """Fetch skill content.
+
+    With ``encoding=base64`` every read (SKILL.md or a resource) returns
+    ``content_base64``, ``encoding``, ``size_bytes`` and ``path`` holding the
+    exact bytes, after the same access, drift, manifest and size checks.
 
     Without ``resource``: returns SKILL.md markdown and the resource manifest.
     With ``include_frontmatter=true`` the SKILL.md response also carries two
@@ -765,8 +871,18 @@ async def get_skill_content(
     # For federated skills with inline content, serve directly from DB. Serving
     # it is a successful SKILL.md read, so record that as health too.
     if skill.skill_md_content:
+        if resource is not None:
+            # Inline skills store SKILL.md only; there is no companion file to serve.
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Resource '{resource}' not found: this skill has no companion files",
+            )
         if skill.health_status != "healthy":
             _run_in_background(service.record_skill_health(normalized_path, healthy=True))
+        if encoding == "base64":
+            return _base64_content_response(
+                "SKILL.md", skill.skill_md_content.encode("utf-8"), {"source": "inline"}
+            )
         return {
             "content": skill.skill_md_content,
             "source": "inline",
@@ -811,6 +927,10 @@ async def get_skill_content(
             _run_in_background(
                 _check_drift_inline(service, normalized_path, skill, resource, response.content)
             )
+            if encoding == "base64":
+                return _base64_content_response(
+                    resource, response.content, {"type": matched[0].type}
+                )
 
             # Every branch returns JSON. Returning a raw Response would let the
             # registrant's file extension choose the content type (for example
@@ -863,6 +983,8 @@ async def get_skill_content(
         # the hot read path does not write on every call.
         if skill.health_status != "healthy":
             _run_in_background(service.record_skill_health(normalized_path, healthy=True))
+        if encoding == "base64":
+            return _base64_content_response("SKILL.md", response.content)
 
         text = response.text
         result: dict[str, Any] = {
@@ -1116,7 +1238,14 @@ async def refresh_skill_resources(
     )
 
     updates = {"resource_manifest": manifest.model_dump() if manifest else None}
-    await service.update_skill(normalized_path, updates)
+    updated = await service.update_skill(normalized_path, updates)
+
+    # Keep the integrity baseline in step with the new manifest, so the skill
+    # stays verifiable for the MCP Skills extension.
+    hashed_files: list[str] = []
+    unhashed_files: list[str] = []
+    if updated is not None:
+        hashed_files, unhashed_files = await service.sync_baseline_with_manifest(updated)
 
     total = 0
     if manifest:
@@ -1131,6 +1260,8 @@ async def refresh_skill_resources(
         "path": normalized_path,
         "resources_discovered": total,
         "resource_manifest": manifest.model_dump() if manifest else None,
+        "hashed_files": hashed_files,
+        "unhashed_files": unhashed_files,
     }
 
 
@@ -1315,7 +1446,7 @@ async def register_skill(
             send_registration_webhook(
                 event_type="registration",
                 registration_type="skill",
-                card_data=skill.model_dump(mode="json"),
+                card_data=strip_mcp_frontmatter(skill.model_dump(mode="json")),
                 performed_by=owner,
             )
         )
@@ -1598,7 +1729,7 @@ async def delete_skill(
         send_registration_webhook(
             event_type="deletion",
             registration_type="skill",
-            card_data=existing.model_dump(mode="json"),
+            card_data=strip_mcp_frontmatter(existing.model_dump(mode="json")),
             performed_by=user_context.get("username"),
         )
     )

@@ -46,6 +46,9 @@ const MCP_OPERATION_OPTIONS = [
   { value: 'tools/call', label: 'Tools Call' },
   { value: 'resources/list', label: 'Resources List' },
   { value: 'resources/templates/list', label: 'Resource Templates' },
+  { value: 'resources/read', label: 'Resources Read' },
+  { value: 'skills/list', label: 'Skills List' },
+  { value: 'skills/get', label: 'Skills Get' },
   { value: 'notifications/initialized', label: 'Notifications' },
 ];
 

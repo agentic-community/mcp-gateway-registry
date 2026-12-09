@@ -232,6 +232,10 @@ Response example:
 }
 ```
 
+## Serving Skills to MCP Apps
+
+The AI Registry tools server can list skills to apps that support the MCP Skills extension (SEP-2640), such as Claude Code, so the model sees relevant skills without searching. See [Skills over MCP](skills-over-mcp.md) for how to turn it on and which apps work.
+
 ## Viewing Skill Content
 
 ### View SKILL.md Content

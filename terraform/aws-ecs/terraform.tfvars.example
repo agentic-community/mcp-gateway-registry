@@ -1497,6 +1497,13 @@ aws_registry_federation_enabled = true
 # if it was already registered in a previous run.
 # disable_ai_registry_tools_server = "false"
 
+# Serve the MCP Skills extension (SEP-2640) from the AI Registry tools server
+# (mcpgw): skills/list, skills/get, and skill:// resources. Default: false.
+# Run scripts/backfill-skills-mcp-methods.py and
+# scripts/backfill-skill-mcp-baselines.py before turning it on, and leave it off
+# with REGISTRY_MODE=MCP_SERVERS_ONLY. See docs/skills-over-mcp.md.
+# mcpgw_skills_extension_enabled = false
+
 # ============================================================================
 # GITHUB PRIVATE REPO AUTH (Issue #814)
 # ============================================================================

@@ -50,6 +50,10 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+# Skill names that would collide with a fixed route under /api/skills/.
+RESERVED_SKILL_NAMES: frozenset[str] = frozenset({"mcp-manifests"})
+
+
 class VisibilityEnum(str, Enum):
     """Visibility options for skills."""
 
@@ -137,6 +141,21 @@ class ContentIntegrity(BaseModel):
     last_drift_check: datetime | None = Field(None, description="When drift was last checked")
     drifted_files: list[str] = Field(
         default_factory=list, description="Paths of files that changed since baseline"
+    )
+    skill_md_frontmatter: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "SKILL.md frontmatter parsed from the same bytes as the SKILL.md hash, "
+            "for the MCP Skills extension. None when the frontmatter is missing, "
+            "invalid, ambiguous or too large. Never returned by skill read endpoints."
+        ),
+    )
+    skill_md_frontmatter_problem: str | None = Field(
+        default=None,
+        description=(
+            "Why skill_md_frontmatter is None: a reason key, optionally followed by "
+            "': ' and a detail. None when parsing succeeded or was never attempted."
+        ),
     )
 
 
@@ -511,6 +530,8 @@ class SkillRegistrationRequest(ProxyableMixin):
                 "Name must be lowercase alphanumeric with single hyphens, "
                 "not starting or ending with hyphen"
             )
+        if v in RESERVED_SKILL_NAMES:
+            raise ValueError(f"Name '{v}' is reserved by the skills API; choose another name")
         return v
 
     @field_validator("proxy_target_url")
@@ -651,3 +672,87 @@ class DiscoveryResponse(BaseModel):
     total_count: int
     page: int = 0
     page_size: int = 100
+
+
+class SkillMcpManifestFile(BaseModel):
+    """One file of a skill as the MCP Skills extension lists it."""
+
+    path: str = Field(
+        ...,
+        description="Path relative to the skill root, for example 'SKILL.md' or 'scripts/run.py'",
+    )
+    sha256: str = Field(
+        ...,
+        pattern=r"^[0-9a-f]{64}$",
+        description="Lowercase hex SHA-256 of the file's exact bytes",
+    )
+    size_bytes: int = Field(..., ge=0, description="Length of the file's exact bytes")
+
+
+class SkillMcpManifest(BaseModel):
+    """A skill the caller may read, with everything the Skills extension lists."""
+
+    name: str = Field(..., description="Registry skill name; also the skill:// path")
+    path: str = Field(..., description="Registry path, for example '/skills/pdf-tools'")
+    frontmatter: dict[str, Any] = Field(
+        ...,
+        description="SKILL.md frontmatter parsed from the hashed bytes, JSON-compatible",
+    )
+    files: list[SkillMcpManifestFile] = Field(
+        ...,
+        description="Every file of the skill, SKILL.md included",
+    )
+
+
+class SkillMcpManifestList(BaseModel):
+    """Response for GET /api/skills/mcp-manifests."""
+
+    skills: list[SkillMcpManifest] = Field(default_factory=list)
+    skipped_count: int = Field(
+        default=0,
+        ge=0,
+        description="Readable skills left out, for example for a missing or incomplete baseline",
+    )
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "skills": [
+                    {
+                        "name": "pdf-tools",
+                        "path": "/skills/pdf-tools",
+                        "frontmatter": {
+                            "name": "pdf-tools",
+                            "description": "Fill and extract PDF forms.",
+                        },
+                        "files": [
+                            {"path": "SKILL.md", "sha256": "a" * 64, "size_bytes": 2314},
+                            {"path": "scripts/extract.py", "sha256": "b" * 64, "size_bytes": 812},
+                        ],
+                    }
+                ],
+                "skipped_count": 1,
+            }
+        }
+    )
+
+
+class SkillMcpStatus(BaseModel):
+    """Whether one skill is served over the MCP Skills extension, and why not."""
+
+    path: str = Field(..., description="Registry path, for example '/skills/pdf-tools'")
+    served: bool = Field(..., description="True when skills/list includes the skill for readers")
+    reason: str | None = Field(
+        default=None,
+        description="Why the skill is left out, in words an owner can act on. None when served",
+    )
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "path": "/skills/pdf-tools",
+                "served": False,
+                "reason": "The skill has no integrity baseline; run the baseline backfill",
+            }
+        }
+    )

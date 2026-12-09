@@ -820,6 +820,16 @@ variable "search_log_query_text" {
 }
 
 # =============================================================================
+# MCP SKILLS EXTENSION (mcpgw)
+# =============================================================================
+
+variable "mcpgw_skills_extension_enabled" {
+  description = "Serve the MCP Skills extension (SEP-2640) from the AI Registry tools server (mcpgw): skills/list, skills/get, and skill:// resources. Run scripts/backfill-skills-mcp-methods.py and scripts/backfill-skill-mcp-baselines.py before turning it on, and leave it off with REGISTRY_MODE=MCP_SERVERS_ONLY. See docs/skills-over-mcp.md."
+  type        = bool
+  default     = false
+}
+
+# =============================================================================
 # SECURITY SCANNING CONFIGURATION
 # =============================================================================
 
@@ -2426,10 +2436,10 @@ variable "mcpgw_extra_env" {
   validation {
     condition = alltrue([
       for entry in var.mcpgw_extra_env : (
-        !contains(["SEARCH_LOG_QUERY_TEXT", "SSRF_ALLOWED_CIDRS"], upper(trimspace(entry.name)))
+        !contains(["SEARCH_LOG_QUERY_TEXT", "SSRF_ALLOWED_CIDRS", "MCPGW_SKILLS_EXTENSION_ENABLED"], upper(trimspace(entry.name)))
       )
     ])
-    error_message = "mcpgw_extra_env must not override Terraform-managed variables (SEARCH_LOG_QUERY_TEXT, SSRF_ALLOWED_CIDRS; use the search_log_query_text / ssrf_allowed_cidrs variables instead)."
+    error_message = "mcpgw_extra_env must not override Terraform-managed variables (SEARCH_LOG_QUERY_TEXT, SSRF_ALLOWED_CIDRS, MCPGW_SKILLS_EXTENSION_ENABLED; use the search_log_query_text / ssrf_allowed_cidrs / mcpgw_skills_extension_enabled variables instead)."
   }
 }
 
