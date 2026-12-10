@@ -381,7 +381,9 @@ _configure_public_pkce_policy() {
 # Self-registered clients must use the authorization code flow. The profile rejects
 # the implicit/hybrid flow and the resource owner password grant at registration, at
 # update and at the authorization and token endpoints, including for a client that
-# already holds either flag. Admin API writes are excluded: the executors throw a
+# already holds either flag. Bearer-token writes (the Admin API, and an authenticated
+# registration, which Keycloak also reports as ByAuthenticatedUser) are excluded at
+# registration and update; the sign-in check still refuses them. The executors throw a
 # NullPointerException when an Admin API create leaves implicitFlowEnabled unset,
 # which the registry's service-account creation does. Leave `mode` unset. STRICT
 # skips a policy whose condition abstains, and the updater-context condition abstains

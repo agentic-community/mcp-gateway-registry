@@ -1087,3 +1087,137 @@ def test_cimd_late_persisted_client_stays_denied_after_disable(keycloak):
         for record in records:
             _admin(client, password, "DELETE", f"/clients/{record['id']}")
         _configure(client, password)
+
+
+# The mcp-reject-implicit-ropc policy: self-registered clients use the authorization
+# code flow only, and no client in the realm can use the implicit flow or the password
+# grant at sign-in, including a client that already holds the flag.
+@pytest.mark.parametrize(
+    "registration,refused",
+    [
+        ({"grant_types": ["authorization_code"], "response_types": ["code"]}, False),
+        ({"grant_types": ["implicit"], "response_types": ["token"]}, True),
+        (
+            {
+                "grant_types": ["authorization_code", "implicit"],
+                "response_types": ["code id_token"],
+            },
+            True,
+        ),
+        ({"grant_types": ["authorization_code", "password"], "response_types": ["code"]}, True),
+    ],
+    ids=["code-control", "implicit", "hybrid", "password"],
+)
+def test_dcr_refuses_implicit_hybrid_and_password_grants(keycloak, registration, refused):
+    client, password = keycloak
+    _configure(client, password, dcr=True, cimd=False)
+    try:
+        response = client.post(
+            f"/realms/{REALM}/clients-registrations/openid-connect",
+            json={
+                "redirect_uris": [CALLBACK],
+                "token_endpoint_auth_method": "none",
+                **registration,
+            },
+        )
+        if refused:
+            # Keycloak answers a client-policy refusal at registration with 403; the
+            # description is the reject-implicit-grant / reject-ropc-grant error.
+            assert response.status_code == 403, response.text
+            assert "invalid_client_metadata" in response.text
+        else:
+            # The same body with only the code flow registers, so the refusals above
+            # come from the implicit/ROPC policy and not from another guard.
+            assert response.status_code == 201, response.text
+    finally:
+        _configure(client, password)
+
+
+def _admin_created_client(
+    client: httpx.Client,
+    password: str,
+    **flags: bool,
+) -> tuple[str, str]:
+    """Create a confidential client through the Admin API, which the policy does not
+    evaluate at write time, and return its client id and secret."""
+    client_id = "policy-flag-holder-" + uuid.uuid4().hex[:8]
+    _admin(
+        client,
+        password,
+        "POST",
+        "/clients",
+        {
+            "clientId": client_id,
+            "protocol": "openid-connect",
+            "enabled": True,
+            "publicClient": False,
+            "redirectUris": [CALLBACK],
+            **flags,
+        },
+    )
+    record = _client_record(client, password, client_id)
+    secret = _admin(client, password, "GET", f"/clients/{record['id']}/client-secret").json()
+    return client_id, secret["value"]
+
+
+def test_password_grant_is_refused_for_a_client_that_holds_the_flag(keycloak):
+    client, password = keycloak
+    client_id, secret = _admin_created_client(
+        client, password, directAccessGrantsEnabled=True, standardFlowEnabled=False
+    )
+    assert _client_record(client, password, client_id)["directAccessGrantsEnabled"] is True
+    response = client.post(
+        f"/realms/{REALM}/protocol/openid-connect/token",
+        data={
+            "grant_type": "password",
+            "client_id": client_id,
+            "client_secret": secret,
+            "username": "policy-user",
+            "password": password,
+            "scope": "openid",
+        },
+    )
+    assert response.status_code == 400, response.text
+    assert "access_token" not in response.text
+
+
+def test_implicit_flow_is_refused_for_a_client_that_holds_the_flag(keycloak):
+    client, password = keycloak
+    client_id, _ = _admin_created_client(client, password, implicitFlowEnabled=True)
+    assert _client_record(client, password, client_id)["implicitFlowEnabled"] is True
+    response = client.get(
+        f"/realms/{REALM}/protocol/openid-connect/auth",
+        params={
+            "client_id": client_id,
+            "redirect_uri": CALLBACK,
+            "response_type": "token",
+            "scope": "openid",
+            "state": "implicit-test",
+            "nonce": "implicit-test",
+        },
+    )
+    location = response.headers.get("location", "")
+    assert "access_token" not in location
+    assert response.status_code == 400 or "error=" in location, (response.status_code, location)
+
+
+def test_admin_api_create_without_flow_flags_still_succeeds(keycloak):
+    # The executors throw on an Admin API create that leaves implicitFlowEnabled unset,
+    # which is how the registry creates service accounts. The policy must skip it, so
+    # the create returns 201 rather than 500.
+    client, password = keycloak
+    client_id = "policy-service-account-" + uuid.uuid4().hex[:8]
+    response = client.post(
+        f"/admin/realms/{REALM}/clients",
+        headers={"Authorization": f"Bearer {_admin_token(client, password)}"},
+        json={
+            "clientId": client_id,
+            "protocol": "openid-connect",
+            "publicClient": False,
+            "serviceAccountsEnabled": True,
+        },
+    )
+    assert response.status_code == 201, response.text
+    record = _client_record(client, password, client_id)
+    assert record["serviceAccountsEnabled"] is True
+    assert record.get("implicitFlowEnabled") is not True

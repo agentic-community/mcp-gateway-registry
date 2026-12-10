@@ -19,7 +19,7 @@ If you use Cognito, Entra ID, Okta, Auth0 or PingFederate, only the [group-claim
 | Setup adds the `sub` mapper to the `basic` scope when it is missing | The next setup run | Realms created before Keycloak 25 can lack it. Without `sub` in tokens, the gateway cannot find a user's saved API keys, and per-user tools fail with "No API key". Users signed in before the fix must sign in again. |
 | Password login on `mcp-gateway-web` is turned off | The next setup run | Scripts that log in with a username and password through `mcp-gateway-web` fail. |
 | Public clients must use PKCE with `S256` | The next setup run | Clients that send no PKCE challenge, or a plain one, are refused. |
-| The implicit flow, hybrid flows and the password grant are refused for every client in the realm | The next setup run | A client registered with those flows can no longer use them, and a custom client that signs in users with the password grant fails. |
+| The implicit flow, hybrid flows and the password grant are refused for every client in the realm | The next setup run | A client registered with those flows can no longer use them, and a custom client that signs in users with the password grant fails. Move user sign-in to the authorization code flow and scripts to a service account with client credentials. For a one-off user token, sign in to the registry UI and use **Get JWT Token**. |
 | Client ID Metadata Documents (CIMD) are available, off by default | When you turn them on | MCP clients from trusted hosts can sign in without registering. |
 | DocumentDB group lookup on Keycloak covers only service-account tokens | As soon as the new auth server starts | A user token never receives the groups of an `idp_m2m_clients` record. |
 
