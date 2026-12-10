@@ -9395,8 +9395,24 @@ def _obo_subject_matches_principal(subject_token: str, internal_claims: dict) ->
         str(subject_claims.get("preferred_username") or ""),
         str(subject_claims.get("sub") or ""),
     }
+    # The generic OIDC provider names its user from OIDC_USERNAME_CLAIM (for
+    # example `email`), so /validate mints the internal token over that claim.
+    # Accept it too, or every exchange is refused for an IdP that sends no
+    # preferred_username.
+    oidc_username_claim = _oidc_username_claim()
+    if oidc_username_claim:
+        value = subject_claims.get(oidc_username_claim)
+        if isinstance(value, str):
+            candidates.add(value)
     candidates.discard("")
     return principal in candidates
+
+
+def _oidc_username_claim() -> str | None:
+    """The username claim of the generic OIDC provider, or None for other providers."""
+    if os.environ.get("AUTH_PROVIDER", "").strip().lower() != "oidc":
+        return None
+    return os.environ.get("OIDC_USERNAME_CLAIM", "").strip() or "preferred_username"
 
 
 def _obo_subject_digest(subject_token: str) -> str:

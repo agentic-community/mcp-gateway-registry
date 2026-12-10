@@ -340,3 +340,49 @@ class TestRealOidcProviderEndToEnd:
         ):
             with pytest.raises(OboExchangeError, match="failed verification"):
                 await obo_exchange(provider, subject_token=subject, target_audience=TARGET_URL)
+
+
+class TestOboSubjectPrincipalWithOidcUsernameClaim:
+    """The OBO subject binding accepts the generic OIDC provider's username claim.
+
+    /validate mints the internal token over OIDC_USERNAME_CLAIM. An IdP that sends
+    no preferred_username (and a GUID sub) must still match on that claim.
+    """
+
+    @staticmethod
+    def _subject(claims: dict) -> str:
+        import jwt as _jwt
+
+        return _jwt.encode(claims, "test-secret", algorithm="HS256")
+
+    def test_matches_on_configured_claim(self, monkeypatch):
+        from auth_server.server import _obo_subject_matches_principal
+
+        monkeypatch.setenv("AUTH_PROVIDER", "oidc")
+        monkeypatch.setenv("OIDC_USERNAME_CLAIM", "email")
+        token = self._subject({"sub": "5f0c-guid", "email": "user@example.com"})
+        assert _obo_subject_matches_principal(token, {"sub": "user@example.com"})
+
+    def test_other_user_still_refused(self, monkeypatch):
+        from auth_server.server import _obo_subject_matches_principal
+
+        monkeypatch.setenv("AUTH_PROVIDER", "oidc")
+        monkeypatch.setenv("OIDC_USERNAME_CLAIM", "email")
+        token = self._subject({"sub": "5f0c-guid", "email": "other@example.com"})
+        assert not _obo_subject_matches_principal(token, {"sub": "user@example.com"})
+
+    def test_claim_ignored_for_other_providers(self, monkeypatch):
+        from auth_server.server import _obo_subject_matches_principal
+
+        monkeypatch.setenv("AUTH_PROVIDER", "keycloak")
+        monkeypatch.setenv("OIDC_USERNAME_CLAIM", "email")
+        token = self._subject({"sub": "5f0c-guid", "email": "user@example.com"})
+        assert not _obo_subject_matches_principal(token, {"sub": "user@example.com"})
+
+    def test_non_string_claim_ignored(self, monkeypatch):
+        from auth_server.server import _obo_subject_matches_principal
+
+        monkeypatch.setenv("AUTH_PROVIDER", "oidc")
+        monkeypatch.setenv("OIDC_USERNAME_CLAIM", "email")
+        token = self._subject({"sub": "5f0c-guid", "email": ["user@example.com"]})
+        assert not _obo_subject_matches_principal(token, {"sub": "user@example.com"})
