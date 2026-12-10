@@ -76,6 +76,22 @@ class TestSkipReason:
     def test_no_baseline(self):
         assert mcp_skip_reason_key(_doc(content_integrity=None)) == skill_mcp.REASON_NO_BASELINE
 
+    def test_drift_reported_before_disabled(self):
+        """The registry disables a drifted skill; the reason must still say drift."""
+        doc = _doc(is_enabled=False, tags=["content-drifted"])
+        _integrity(doc)["drift_detected"] = True
+        assert mcp_skip_reason_key(doc) == skill_mcp.REASON_DRIFTED
+
+    def test_security_pending_reported_before_disabled(self):
+        """block_unsafe_skills disables an unsafe skill; the reason must still say why."""
+        doc = _doc(is_enabled=False, tags=["security-pending"])
+        assert mcp_skip_reason_key(doc) == skill_mcp.REASON_SECURITY_PENDING
+
+    def test_disabled_without_baseline_reports_disabled(self):
+        assert mcp_skip_reason_key(_doc(is_enabled=False, content_integrity=None)) == (
+            skill_mcp.REASON_DISABLED
+        )
+
     def test_drifted(self):
         doc = _doc()
         _integrity(doc)["drift_detected"] = True

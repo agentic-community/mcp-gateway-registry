@@ -55,10 +55,10 @@ MCP_FRONTMATTER_FIELDS: tuple[str, ...] = (
 )
 
 # Reason keys, in the order the listing checks them.
-REASON_DISABLED: str = "disabled"
-REASON_SECURITY_PENDING: str = "security_pending"
-REASON_NO_BASELINE: str = "no_baseline"
 REASON_DRIFTED: str = "drifted"
+REASON_SECURITY_PENDING: str = "security_pending"
+REASON_DISABLED: str = "disabled"
+REASON_NO_BASELINE: str = "no_baseline"
 REASON_FRONTMATTER_NOT_PARSED: str = "frontmatter_not_parsed"
 REASON_NAME_MISMATCH: str = "name_mismatch"
 REASON_FRONTMATTER_INVALID: str = "frontmatter_invalid"
@@ -252,21 +252,27 @@ def mcp_skip_reason_key(
     The caller has already decided the user may read the skill. This only
     applies the serving rules, in a fixed order, and returns the first key.
 
+    Drift and a failed security scan are checked before the enabled flag,
+    because the registry disables a skill for either one. Reporting
+    "disabled" would hide the cause and what the owner should do about it.
+
     Args:
         doc: Raw skill document, or None when it vanished between reads.
 
     Returns:
         A key of ``MCP_REASON_TEXTS``, or None when the skill is served.
     """
-    if doc is None or doc.get("is_enabled") is False:
+    if doc is None:
         return REASON_DISABLED
+    integrity = _integrity(doc)
+    if integrity is not None and integrity.get("drift_detected"):
+        return REASON_DRIFTED
     if SECURITY_PENDING_TAG in (doc.get("tags") or []):
         return REASON_SECURITY_PENDING
-    integrity = _integrity(doc)
+    if doc.get("is_enabled") is False:
+        return REASON_DISABLED
     if integrity is None:
         return REASON_NO_BASELINE
-    if integrity.get("drift_detected"):
-        return REASON_DRIFTED
     return _frontmatter_reason(doc) or _files_reason(doc)
 
 
