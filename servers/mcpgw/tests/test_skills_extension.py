@@ -140,7 +140,9 @@ class TestModernClient:
             async with _modern_client(_server()) as client:
                 await client.read_skill(SKILL_URI)
 
-        with pytest.raises((MCPError, ValueError), match="changed since it was listed|does not match"):
+        with pytest.raises(
+            (MCPError, ValueError), match="changed since it was listed|does not match"
+        ):
             _run(go())
 
     def test_unlisted_skill_is_not_readable(self, registry):

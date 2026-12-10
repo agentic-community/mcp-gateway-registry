@@ -100,8 +100,8 @@ class TestManifests:
         assert list(manifests) == ["pdf-tools"]
 
     def test_validation_log_carries_no_frontmatter_text(self, caplog):
-        secret_text = "do-not-log-this-description" * 50
-        bad = _entry(frontmatter={"name": "pdf-tools", "description": secret_text})
+        private_text = "do-not-log-this-description" * 50
+        bad = _entry(frontmatter={"name": "pdf-tools", "description": private_text})
         with caplog.at_level(logging.WARNING, logger="skills_provider"):
             skills_provider._manifests_from_response({"skills": [bad]})
         assert "Skipping skill" in caplog.text
