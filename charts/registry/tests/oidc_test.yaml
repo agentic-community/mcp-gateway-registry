@@ -90,8 +90,8 @@ tests:
       global.authProvider.type: oidc
       oidc.issuer: https://idp.example.com
       oidc.clientId: gateway-web
-      oidc.clientSecretExistingSecret: idp-secrets
-      oidc.m2mClientSecretExistingSecret: idp-secrets
+      oidc.clientSecretExistingSecret: idp-secrets # pragma: allowlist secret
+      oidc.m2mClientSecretExistingSecret: idp-secrets # pragma: allowlist secret
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env

@@ -768,11 +768,11 @@ oidc:
   clientId: ""
   clientSecret: "" # (secret) Prefer clientSecretExistingSecret
   clientSecretExistingSecret: ""
-  clientSecretExistingSecretKey: "OIDC_CLIENT_SECRET"
+  clientSecretExistingSecretKey: "OIDC_CLIENT_SECRET" # pragma: allowlist secret
   m2mClientId: "" # Optional: client-credentials client; no fallback to clientId
   m2mClientSecret: "" # (secret)
   m2mClientSecretExistingSecret: ""
-  m2mClientSecretExistingSecretKey: "OIDC_M2M_CLIENT_SECRET"
+  m2mClientSecretExistingSecretKey: "OIDC_M2M_CLIENT_SECRET" # pragma: allowlist secret
   allowedAudiences: "" # Optional: comma/space-separated aud allowlist; empty = the gateway's canonical resource URL
   groupsClaim: "groups" # Must be a JSON array of strings in the token
   usernameClaim: "preferred_username"

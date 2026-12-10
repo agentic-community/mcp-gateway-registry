@@ -8,28 +8,27 @@ import pytest
 
 from registry.utils import iam_manager
 from registry.utils.iam_errors import IdPNotFoundError
-from registry.utils.iam_manager import OidcIAMManager
 
 pytestmark = [pytest.mark.unit]
 
 
 def test_factory_returns_oidc_manager(monkeypatch):
     monkeypatch.setattr(iam_manager, "AUTH_PROVIDER", "oidc")
-    assert isinstance(iam_manager.get_iam_manager(), OidcIAMManager)
+    assert isinstance(iam_manager.get_iam_manager(), iam_manager.OidcIAMManager)
 
 
 def test_satisfies_the_protocol():
-    assert isinstance(OidcIAMManager(), iam_manager.IAMManager)
+    assert isinstance(iam_manager.OidcIAMManager(), iam_manager.IAMManager)
 
 
 @pytest.mark.asyncio
 async def test_list_groups_is_empty():
-    assert await OidcIAMManager().list_groups() == []
+    assert await iam_manager.OidcIAMManager().list_groups() == []
 
 
 @pytest.mark.asyncio
 async def test_group_exists_is_false():
-    assert await OidcIAMManager().group_exists("mcp-users") is False
+    assert await iam_manager.OidcIAMManager().group_exists("mcp-users") is False
 
 
 @pytest.mark.asyncio
@@ -55,7 +54,7 @@ async def test_group_exists_is_false():
 )
 async def test_writes_and_user_listing_raise_not_implemented(method, kwargs):
     with pytest.raises(NotImplementedError, match="does not manage"):
-        await getattr(OidcIAMManager(), method)(**kwargs)
+        await getattr(iam_manager.OidcIAMManager(), method)(**kwargs)
 
 
 @pytest.mark.asyncio
@@ -65,7 +64,7 @@ async def test_writes_and_user_listing_raise_not_implemented(method, kwargs):
 )
 async def test_group_delete_and_update_report_not_in_idp(method, kwargs):
     with pytest.raises(IdPNotFoundError):
-        await getattr(OidcIAMManager(), method)(**kwargs)
+        await getattr(iam_manager.OidcIAMManager(), method)(**kwargs)
 
 
 def test_not_implemented_translates_to_501():
