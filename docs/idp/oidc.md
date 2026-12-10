@@ -2,7 +2,7 @@
 
 `AUTH_PROVIDER=oidc` connects the registry to any identity provider that implements [OpenID Connect Discovery 1.0](https://openid.net/specs/openid-connect-discovery-1_0.html) and has no dedicated provider here. You give it an issuer and a client; every endpoint, the signing keys and the token endpoint client authentication method come from the issuer's discovery document.
 
-Use a dedicated provider (Keycloak, Entra ID, Okta, Auth0, Cognito, PingFederate) when there is one for your IdP. They manage users and groups from the IAM pages and know each IdP's quirks. The generic provider does neither: it signs people in, validates their tokens and maps their groups to registry scopes. Users and groups are managed in the IdP itself.
+Use a dedicated provider (Keycloak, Entra ID, Okta, Auth0, Cognito, PingFederate) when there is one for your IdP. They manage users and groups from the IAM pages and know each IdP's quirks. The generic provider does neither: it signs people in, validates their tokens, maps their groups to registry scopes and performs `obo_exchange` token exchange. Users and groups are managed in the IdP itself.
 
 ## What the IdP must provide
 
@@ -12,6 +12,7 @@ Use a dedicated provider (Keycloak, Entra ID, Okta, Auth0, Cognito, PingFederate
 - Asymmetric token signatures (RS256, ES256 or PS256 by default).
 - Access tokens as JWTs whose `aud` names the gateway (see [Audiences](#audiences)). Opaque access tokens cannot be validated.
 - A groups claim that is a JSON array of strings (or one string for a single group), in the id_token, the UserInfo response, or the access token for API callers.
+- For `obo_exchange`: the RFC 8693 token exchange grant at the token endpoint.
 
 ## Variable reference
 
@@ -44,6 +45,7 @@ Register one confidential client for the gateway:
 - Post-logout redirect URI: `https://<gateway-host>/login` (only if the IdP supports RP-initiated logout).
 - Scopes: those in `OIDC_SCOPES`, plus whatever your IdP needs to emit the groups claim.
 - Access token format: JWT, with the gateway's audience in `aud`.
+- If you use `obo_exchange`, allow this client the token exchange grant, and allow it to request tokens for each MCP server's resource or audience.
 
 For headless callers (agents, CI), register a separate client-credentials client and set `OIDC_M2M_CLIENT_ID` and `OIDC_M2M_CLIENT_SECRET`. The web client's credentials are never used for client credentials.
 
@@ -53,11 +55,11 @@ The gateway accepts an access token only when its `aud` contains one of `OIDC_AL
 
 The trailing-slash form of that URL is accepted too. The gateway-wide resource is a bare origin, and a client that parses it as a URL (the MCP TypeScript SDK, used by Claude Code, among them) sends `resource=https://gateway.example.com/`. An IdP that matches resource names exactly needs an API registered under the name the client sends; register both forms if you are not sure which your clients use.
 
-Every server uses the gateway-wide resource under this provider, `obo_exchange` servers included. Other providers give an `obo_exchange` server its own protected resource metadata with a per-server resource, but this provider accepts only the gateway's own audience, so the user signs in once for the gateway. `PER_SERVER_PRM_ALL_PROVIDERS` is not supported with this provider.
+Every server uses the gateway-wide resource under this provider, `obo_exchange` servers included. Other providers give an `obo_exchange` server its own protected resource metadata with a per-server resource, but this provider accepts only the gateway's own audience, so the user signs in once for the gateway and the exchange names the backend. `PER_SERVER_PRM_ALL_PROVIDERS` is not supported with this provider.
 
 If your IdP names APIs by an identifier instead (an API name, a client id), configure the IdP to put the gateway's identifier in `aud`, and list that identifier in `OIDC_ALLOWED_AUDIENCES`.
 
-Keep this list to values that mean "this gateway". A token whose audience is a different API at the same IdP is refused.
+Keep this list to values that mean "this gateway". A token whose audience is a different API at the same IdP is refused, and `obo_exchange` refuses to forward a token that carries any of these audiences.
 
 ## Groups and scopes
 
@@ -77,6 +79,24 @@ The generic provider has no admin API to call, so it fails closed:
 - Deleting or editing a group changes the registry's copy only; the IdP never held it.
 - The last-admin safety check counts admins from the registry's own records, as it does for PingFederate.
 
+## Token exchange for MCP servers (`obo_exchange`)
+
+With `egress_auth_mode: obo_exchange`, the gateway exchanges the caller's access token at the IdP for a token audienced to the MCP server, and forwards that token instead. The request is RFC 8693:
+
+- `grant_type=urn:ietf:params:oauth:grant-type:token-exchange`
+- `subject_token` is the caller's access token, `subject_token_type` and `requested_token_type` are `urn:ietf:params:oauth:token-type:access_token`.
+- When `egress_oauth.target_audience` is an https URL, it is sent as `resource` (RFC 8707). Use the MCP server's own resource URL, the `resource` from its protected resource metadata. When the target is a bare identifier, it is sent as `audience`.
+- `scope` is sent only when `egress_oauth.scopes` is set. With this provider, plain scope names such as `orders.read` are allowed, because the target is carried in `resource` or `audience`.
+- The gateway authenticates with `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`, using the method from discovery.
+
+Before forwarding, the gateway verifies the returned token against the IdP's JWKS (allowed algorithms, exact issuer, expiry) and requires that:
+
+- its `aud` contains the target;
+- its `sub` equals the caller's `sub`, so a token for another user is refused;
+- its `aud` contains none of `OIDC_ALLOWED_AUDIENCES`, so the MCP server cannot replay it against the gateway.
+
+Registration rejects a target that is the gateway's own client id, the registry URL or one of `OIDC_ALLOWED_AUDIENCES`, an `http://` URL, or an https URL with a query, fragment or user info. Microsoft Graph, ARM and Key Vault are always rejected. `EGRESS_OBO_ALLOWED_AUDIENCES`, when set, is the complete list of allowed targets.
+
 ## Security properties
 
 - The signature is verified before any claim is read. `none` and HMAC algorithms are refused even if listed in `OIDC_ALLOWED_ALGS`, since the key comes from a public JWKS.
@@ -92,3 +112,5 @@ The generic provider has no admin API to call, so it fails closed:
 | Auth server exits at startup with `OIDC discovery issuer does not match OIDC_ISSUER` | `OIDC_ISSUER` differs from the discovery document's `issuer`, often by a trailing slash. |
 | Login fails with "Invalid OIDC groups claim" | The groups claim is neither a string nor a JSON array of strings (a number, an object, or an array holding something else). |
 | API calls get 401 with a valid token | The token's `aud` is not in `OIDC_ALLOWED_AUDIENCES`, or the token is signed with an algorithm outside `OIDC_ALLOWED_ALGS`. |
+| `obo_exchange` fails with "client authentication method is not supported" | The IdP lists only methods other than `client_secret_basic` and `client_secret_post`. |
+| `obo_exchange` fails with "this gateway itself would accept" | The IdP added a gateway audience to the exchanged token. Restrict the token exchange so it issues only the requested resource. |

@@ -278,7 +278,7 @@ The flow described throughout this document. `egress_auth_mode = "oauth_user"` o
 
 `egress_auth_mode = "obo_exchange"`. When the gateway IdP and the backend share a trust domain (e.g. M365 in the same Entra tenant), the gateway exchanges the user's verified ingress token for a token scoped to the backend's audience and injects that. `sub` is carried cryptographically across the exchange; **no vault, no refresh loop, nothing stored per user.** It fails closed: the ingress token is stripped and, on exchange failure, an error is returned — the ingress token is never relayed and there is no app-only (client-credentials) fallback that would drop the user identity. Its reach is limited to same-trust-domain backends — public SaaS (GitHub/Slack) does not federate with the gateway IdP, so those use `vault-oauth` instead.
 
-Provider support: **Microsoft Entra `jwt-bearer`** (the ingress token is the assertion, requesting the backend app audience) and **Keycloak RFC 8693 token exchange** (the ingress token is the subject token, the backend client is the audience) are both implemented. The exchange reuses the auth-server's configured IdP token endpoint and client credentials, runs on the async egress path, and logs no token material. Implementation: `auth_server/egress_obo.py` (`obo_exchange`) and the `mcp_proxy` egress hop in `auth_server/server.py`.
+Provider support: **Microsoft Entra `jwt-bearer`** (the ingress token is the assertion, requesting the backend app audience), **Keycloak RFC 8693 token exchange** (the ingress token is the subject token, the backend client is the audience) and **RFC 8693 token exchange at a generic OIDC provider** (`AUTH_PROVIDER=oidc`; see below) are implemented. The exchange reuses the auth-server's configured IdP token endpoint and client credentials, runs on the async egress path, and logs no token material. Implementation: `auth_server/egress_obo.py` (`obo_exchange`) and the `mcp_proxy` egress hop in `auth_server/server.py`.
 
 #### Keycloak (self-hosted) as the OBO identity provider
 
@@ -315,6 +315,12 @@ The gateway maps Keycloak's token-exchange error codes as follows:
 | `invalid_grant` | Keycloak does not send it for token exchange | Re-auth required (shared with Entra) |
 
 Entra uses `access_denied` and `unsupported_grant_type` for different situations, so those two keep the generic exchange-failure mapping on the Entra path.
+
+#### Generic OIDC provider as the OBO identity provider
+
+With `AUTH_PROVIDER=oidc` the gateway sends an RFC 8693 request to the token endpoint from the IdP's discovery document: `subject_token` is the user's ingress token, `subject_token_type` and `requested_token_type` are `…:access_token`, and the target goes in `resource` (RFC 8707) when `target_audience` is an https URL, or in `audience` when it is a bare identifier. `scope` is sent only when the server entry configures scopes; plain scope names are accepted at registration because the target travels in `resource` or `audience`. The gateway authenticates with `client_secret_basic` or `client_secret_post`, whichever discovery lists (basic first, and basic when the list is absent). Nothing is sent if neither is listed.
+
+Nothing about a generic IdP guarantees how it narrows `aud`, so the returned token gets the same check as Keycloak's: JWKS signature with the configured algorithm allowlist, exact issuer, expiry, target audience, `sub` equal to the subject token's, and no audience from `OIDC_ALLOWED_AUDIENCES`. At registration, an https target must have no query, fragment or user info, must not be the registry URL or one of `OIDC_ALLOWED_AUDIENCES`, and is still subject to the first-party floor and `EGRESS_OBO_ALLOWED_AUDIENCES`. The token endpoint and JWKS URL go through `CREDENTIALED_OAUTH_PROFILE`, so the Keycloak prerequisites on TLS and `EGRESS_OAUTH_TRUSTED_IDP_HOSTS` apply to a private-address IdP as well. Setup: [docs/idp/oidc.md](../idp/oidc.md#token-exchange-for-mcp-servers-obo_exchange).
 
 ### `vault-pat` (PAT) — implemented
 
