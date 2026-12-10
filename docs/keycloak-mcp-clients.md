@@ -76,11 +76,13 @@ downgrade their code flows. Confidential M2M client-credentials grants are uncha
 A self-registered client must use the authorization code flow. The `mcp-reject-implicit-ropc` profile rejects the
 implicit and hybrid flows (any response type other than `code`) and the resource owner password grant for every
 OpenID Connect client in the realm. It applies when a client registers or updates, and again at the authorization and
-token endpoints, so a client that already holds either flag cannot use it. Writes through the Admin API are not
-evaluated, because the executors fail on an Admin API create that leaves the flag fields unset, as the registry's
-service-account creation does. A client created through the Admin API can therefore still store either flag. It is
-refused at the authorization and token endpoints, which depends on the policy having no `mode`. Setup fails if the
-server stores one. A custom client that signs in users with the password grant stops working after the next setup
+token endpoints, so a client that already holds either flag cannot use it. Writes made with a bearer access token are
+not evaluated at registration and update: that covers the Admin API and an authenticated registration, which Keycloak
+both reports as `ByAuthenticatedUser`. The executors fail on an Admin API create that leaves the flag fields unset, as
+the registry's service-account creation does. Such a client can therefore still store either flag. It is refused at
+the authorization and token endpoints, which depends on the policy having no `mode`. Setup fails if the server stores
+one. Anonymous registrations, and registrations with an initial or registration access token, are refused at
+registration time as well. A custom client that signs in users with the password grant stops working after the next setup
 run. Move it to the authorization code flow, or use a service account. Admin API sign-in to the `master` realm is
 unaffected.
 
