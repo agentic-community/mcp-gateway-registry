@@ -7,7 +7,7 @@ release:
 tests:
   - it: renders MCPGW_SKILLS_EXTENSION_ENABLED as false by default
     set:
-      app.secretKey: test-key
+      app.secretKey: test-key # pragma: allowlist secret
     asserts:
       - equal:
           path: data.MCPGW_SKILLS_EXTENSION_ENABLED
@@ -16,7 +16,7 @@ tests:
 
   - it: renders MCPGW_SKILLS_EXTENSION_ENABLED as true when app.skillsExtensionEnabled is true
     set:
-      app.secretKey: test-key
+      app.secretKey: test-key # pragma: allowlist secret
       app.skillsExtensionEnabled: true
     asserts:
       - equal:
