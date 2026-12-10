@@ -381,6 +381,14 @@ class TestServerNeedsPerServerPrm:
         """obo_exchange always needs the per-server PRM regardless of IdP."""
         assert self._gate("obo_exchange", "keycloak") is True
 
+    def test_oidc_obo_exchange_keeps_the_gateway_wide_prm(self):
+        """The generic oidc provider accepts only the gateway-wide audience, so a
+        per-server resource would get a token the gateway refuses."""
+        assert self._gate("obo_exchange", "oidc") is False
+
+    def test_oidc_obo_exchange_with_all_providers_opt_in(self):
+        assert self._gate("obo_exchange", "oidc", per_server_all=True) is True
+
     def test_auth_provider_case_insensitive(self):
         assert self._gate("none", "Entra") is True
 

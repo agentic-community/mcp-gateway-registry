@@ -4219,9 +4219,10 @@ def _server_advertises_per_server_prm() -> bool:
     - the provider is Entra -- for EVERY server (issue #990): the bare-origin
       gateway-wide PRM is unmatchable to an Entra App ID URI, so plain servers
       also get a per-server resource. This holds regardless of egress being on.
-    - OR egress auth is enabled -- covering ``obo_exchange`` (any provider) and
-      the ``oauth_user`` 3LO ingress leg, whose ingress tokens are audienced to
-      the per-server resource.
+    - OR egress auth is enabled -- covering ``obo_exchange`` (any provider but
+      the generic ``oidc`` one, which accepts only the gateway-wide audience)
+      and the ``oauth_user`` 3LO ingress leg, whose ingress tokens are
+      audienced to the per-server resource.
     - OR ``PER_SERVER_PRM_ALL_PROVIDERS`` is on -- the registry then advertises a
       per-server PRM for every enabled server on every provider, so a client may
       obtain a token audienced to the per-server resource on any IdP that honors
@@ -4237,13 +4238,19 @@ def _server_advertises_per_server_prm() -> bool:
     """
     # `entra_forces_per_server_prm` is the shared source of truth mirrored by the
     # registry's `server_needs_per_server_prm` (keep the two in sync).
-    from registry.auth.oauth_metadata import entra_forces_per_server_prm
+    from registry.auth.oauth_metadata import (
+        entra_forces_per_server_prm,
+        provider_uses_gateway_wide_audience,
+    )
 
     provider = os.environ.get("AUTH_PROVIDER", "") or getattr(settings, "auth_provider", "") or ""
     if entra_forces_per_server_prm(provider):
         return True
     if getattr(settings, "per_server_prm_all_providers", False):
         return True
+    if provider_uses_gateway_wide_audience(provider):
+        # The registry keeps the gateway-wide PRM for oidc obo_exchange servers.
+        return False
     return bool(getattr(settings, "egress_auth_enabled", False))
 
 

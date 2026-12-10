@@ -53,6 +53,10 @@ For headless callers (agents, CI), register a separate client-credentials client
 
 The gateway accepts an access token only when its `aud` contains one of `OIDC_ALLOWED_AUDIENCES`. When that is empty it accepts the gateway's canonical resource URL: the `resource` the registry publishes at `/.well-known/oauth-protected-resource`, built from `AUTH_SERVER_EXTERNAL_URL` or `REGISTRY_URL` with no trailing slash. An MCP client that follows the MCP authorization spec requests a token for that resource (RFC 8707), so an IdP that honours the `resource` parameter issues a token the gateway accepts with no extra configuration.
 
+The trailing-slash form of that URL is accepted too. The gateway-wide resource is a bare origin, and a client that parses it as a URL (the MCP TypeScript SDK, used by Claude Code, among them) sends `resource=https://gateway.example.com/`. An IdP that matches resource names exactly needs an API registered under the name the client sends; register both forms if you are not sure which your clients use.
+
+Every server uses the gateway-wide resource under this provider, `obo_exchange` servers included. Other providers give an `obo_exchange` server its own protected resource metadata with a per-server resource, but this provider accepts only the gateway's own audience, so the user signs in once for the gateway and the exchange names the backend. `PER_SERVER_PRM_ALL_PROVIDERS` is not supported with this provider.
+
 If your IdP names APIs by an identifier instead (an API name, a client id), configure the IdP to put the gateway's identifier in `aud`, and list that identifier in `OIDC_ALLOWED_AUDIENCES`.
 
 Keep this list to values that mean "this gateway". A token whose audience is a different API at the same IdP is refused, and `obo_exchange` refuses to forward a token that carries any of these audiences.
@@ -106,7 +110,7 @@ Registration rejects a target that is the gateway's own client id, the registry 
 | Symptom | Likely cause |
 |---|---|
 | Auth server exits at startup with `OIDC discovery issuer does not match OIDC_ISSUER` | `OIDC_ISSUER` differs from the discovery document's `issuer`, often by a trailing slash. |
-| Login fails with "Invalid OIDC groups claim" | The IdP sent the groups claim as a string. Configure it to emit an array. |
+| Login fails with "Invalid OIDC groups claim" | The groups claim is neither a string nor a JSON array of strings (a number, an object, or an array holding something else). |
 | API calls get 401 with a valid token | The token's `aud` is not in `OIDC_ALLOWED_AUDIENCES`, or the token is signed with an algorithm outside `OIDC_ALLOWED_ALGS`. |
 | `obo_exchange` fails with "client authentication method is not supported" | The IdP lists only methods other than `client_secret_basic` and `client_secret_post`. |
 | `obo_exchange` fails with "this gateway itself would accept" | The IdP added a gateway audience to the exchanged token. Restrict the token exchange so it issues only the requested resource. |

@@ -695,7 +695,7 @@ class TestFactory:
 
         instance = get_auth_provider("oidc")
         assert type(instance).__name__ == "OidcProvider"
-        assert instance.allowed_audiences == [GATEWAY_AUDIENCE]
+        assert instance.allowed_audiences == [GATEWAY_AUDIENCE, f"{GATEWAY_AUDIENCE}/"]
         assert instance.scopes == ["openid", "profile", "email"]
         assert instance.allowed_algorithms == DEFAULT_ALLOWED_ALGORITHMS
         assert instance.groups_claim == "groups"
@@ -705,7 +705,19 @@ class TestFactory:
         from auth_server.providers.factory import get_auth_provider
 
         env.setenv("AUTH_SERVER_EXTERNAL_URL", "https://public.example.com")
-        assert get_auth_provider("oidc").allowed_audiences == ["https://public.example.com"]
+        assert get_auth_provider("oidc").allowed_audiences == [
+            "https://public.example.com",
+            "https://public.example.com/",
+        ]
+
+    def test_default_accepts_the_trailing_slash_form(self, env):
+        """A client that parses the bare-origin resource as a URL sends it with a
+        trailing slash, and an exact-match IdP puts that in aud."""
+        from auth_server.providers.factory import get_auth_provider
+
+        audiences = get_auth_provider("oidc").allowed_audiences
+        assert "https://gateway.example.com/" in audiences
+        assert all(a.startswith("https://gateway.example.com") for a in audiences)
 
     def test_explicit_audiences(self, env):
         from auth_server.providers.factory import get_auth_provider

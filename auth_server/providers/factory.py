@@ -456,8 +456,16 @@ def _default_oidc_audiences() -> list[str]:
     ``REGISTRY_URL``), the same URL the registry puts in the ``resource`` field
     of ``/.well-known/oauth-protected-resource``.
 
+    The same URL with a trailing slash is accepted too. A bare origin has no
+    path, and a client that parses it as a URL (the MCP TypeScript SDK sends
+    ``new URL(resource).href``) puts ``https://gw.example.com/`` on the wire as
+    the RFC 8707 ``resource``. An IdP that names its API exactly as requested
+    then issues a token with the slash in ``aud``. Both forms name this gateway
+    and nothing else.
+
     Returns:
-        A one-element list, or an empty list when no gateway URL is set.
+        The canonical URL and its trailing-slash form, or an empty list when no
+        gateway URL is set.
     """
     from registry.auth.oauth_metadata import build_canonical_resource_url
 
@@ -465,9 +473,10 @@ def _default_oidc_audiences() -> list[str]:
         value = os.environ.get(env_name, "").strip()
         if value:
             try:
-                return [build_canonical_resource_url(value)]
+                canonical = build_canonical_resource_url(value)
             except ValueError:
                 continue
+            return [canonical, f"{canonical}/"]
     return []
 
 
