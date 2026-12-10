@@ -274,9 +274,6 @@ For an IdP that has no provider class of its own but implements OpenID Connect D
 **IAM Operations:**
 - None. `OidcIAMManager` lists no users or groups and refuses every write, so nothing is reported as applied at the IdP. Map IdP group names with local-only groups.
 
-**OBO exchange (`obo_exchange`):**
-- RFC 8693 token exchange at the IdP's token endpoint, with the target in `resource` (an https URL) or `audience` (a bare client id). The returned token is verified against the JWKS and refused if it is also valid at the gateway or names a different `sub`.
-
 ## Group-to-Scope Mapping
 
 The mapping between IdP groups and registry scopes is stored in MongoDB-CE/Amazon DocumentDB (`mcp_scopes_default` collection):
