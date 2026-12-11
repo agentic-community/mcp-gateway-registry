@@ -12,6 +12,7 @@ import logging
 import os
 import stat
 import tarfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -52,6 +53,22 @@ def _special_member(
     info.type = member_type
     info.linkname = linkname
     return info
+
+
+@pytest.fixture(autouse=True)
+def _standard_umask() -> Iterator[None]:
+    """Run every test under umask 022.
+
+    The writer refuses a folder that group or other can write to. Test folders are
+    made with mkdir, which follows the umask, so under a group-writable umask
+    (002, the default on many developer machines) the writer would reject
+    the test's own setup.
+    """
+    previous = os.umask(0o022)
+    try:
+        yield
+    finally:
+        os.umask(previous)
 
 
 @pytest.fixture
