@@ -91,8 +91,9 @@ def parse_gitlab_url(url: str) -> _GitLabParts | None:
         # ref ([^/]+) must be non-empty; filepath (.+) must be non-empty.
         if ref_slash > 0 and ref_slash + 1 < len(after):
             ref = after[:ref_slash]
-            filepath = after[ref_slash + 1 :]
-            return _GitLabParts(base, project, ref, filepath)
+            filepath = after[ref_slash + 1 :].split("?", 1)[0].split("#", 1)[0]
+            if filepath:
+                return _GitLabParts(base, project, ref, filepath)
 
     # API v4 file URL: /api/v4/projects/<project>/repository/files/<path>/raw?ref=<ref>
     if rest.startswith(_API_PROJECTS_PREFIX):
@@ -106,7 +107,11 @@ def parse_gitlab_url(url: str) -> _GitLabParts | None:
                 suffix_idx = after_files.find(_API_RAW_SUFFIX)
                 if suffix_idx > 0:  # encoded_path (.+?) must be non-empty
                     encoded_path = after_files[:suffix_idx]
-                    ref = after_files[suffix_idx + len(_API_RAW_SUFFIX) :]
+                    ref = (
+                        after_files[suffix_idx + len(_API_RAW_SUFFIX) :]
+                        .split("&", 1)[0]
+                        .split("#", 1)[0]
+                    )
                     if ref:  # ref (.+) must be non-empty
                         return _GitLabParts(
                             base, unquote(encoded_project), ref, unquote(encoded_path)

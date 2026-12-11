@@ -205,6 +205,31 @@ class TestTranslateGitlabToApiUrl:
 
         assert translate_gitlab_to_api_url(url) is None
 
+    def test_strips_query_and_fragment_from_raw_web_url(self):
+        """Query parameters and fragments on /-/raw/ URLs should not become part of filepath."""
+        url = "https://gitlab.example.com/group/repo/-/raw/main/skills/demo/SKILL.md?inline=false#top"
+
+        result = translate_gitlab_to_api_url(url)
+
+        assert result == (
+            "https://gitlab.example.com/api/v4/projects/group%2Frepo"
+            "/repository/files/skills%2Fdemo%2FSKILL.md/raw?ref=main"
+        )
+
+    def test_strips_extra_query_params_and_fragment_from_api_v4_ref(self):
+        """Extra query parameters or fragments after ref= should not corrupt the parsed ref."""
+        api_url = (
+            "https://gitlab.example.com/api/v4/projects/group%2Frepo"
+            "/repository/files/skills%2Fdemo%2FSKILL.md/raw?ref=main&inline=false#top"
+        )
+
+        result = translate_gitlab_to_api_url(api_url)
+
+        assert result == (
+            "https://gitlab.example.com/api/v4/projects/group%2Frepo"
+            "/repository/files/skills%2Fdemo%2FSKILL.md/raw?ref=main"
+        )
+
 
 class TestDeriveGitlabResourceUrl:
     """Tests for derive_gitlab_resource_url."""
