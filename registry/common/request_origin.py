@@ -72,7 +72,7 @@ def normalize_origin(
         return None
     if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
         return None
-    if parsed.username or parsed.password:
+    if parsed.username is not None or parsed.password is not None:
         return None
     host = parsed.hostname.lower()
     # Browsers never send a trailing-dot host, so drop one trailing dot to keep
