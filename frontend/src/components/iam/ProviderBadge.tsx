@@ -12,6 +12,7 @@ const PROVIDER_STYLES: Record<string, string> = {
   auth0: 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300',
   keycloak: 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300',
   entra: 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300',
+  oidc: 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300',
 };
 
 const ProviderBadge: React.FC<{ provider: string }> = ({ provider }) => {

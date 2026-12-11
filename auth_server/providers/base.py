@@ -260,6 +260,7 @@ class AuthProvider(ABC):
         accepted_audiences: list[str],
         leeway_seconds: int = 0,
         expected_nonce: str | None = None,
+        algorithms: tuple[str, ...] = ("RS256",),
     ) -> dict[str, Any]:
         """Cryptographically verify an OIDC id_token against the provider JWKS.
 
@@ -289,6 +290,10 @@ class AuthProvider(ABC):
                 ``nonce`` claim MUST match it exactly; a missing or mismatched
                 nonce fails closed. ``None`` skips the nonce check (used only
                 where no nonce was issued, e.g. a legacy in-flight login).
+            algorithms: Signing algorithms the token header may name. Defaults
+                to RS256, which every built-in IdP uses. ``none`` and HMAC
+                algorithms are always refused, because the key comes from a
+                public JWKS.
 
         Returns:
             The verified claim set as a dict. Safe to trust for identity and
@@ -320,10 +325,11 @@ class AuthProvider(ABC):
             raise IdTokenVerificationError("id_token header missing 'kid'")
 
         alg = unverified_header.get("alg")
-        if alg != "RS256":
-            # OIDC id_tokens from the supported IdPs are RS256. Reject anything
-            # else (notably 'none' and HS256, which would let an attacker sign
-            # with a public value) instead of trusting the header's algorithm.
+        if alg not in algorithms or alg == "none" or str(alg).upper().startswith("HS"):
+            # Only the configured asymmetric algorithms are accepted (RS256 by
+            # default). Reject anything else (notably 'none' and HS256, which
+            # would let an attacker sign with a public value) instead of
+            # trusting the header's algorithm.
             raise IdTokenVerificationError(f"Unsupported id_token signing algorithm: {alg}")
 
         # Determine the expected issuer without trusting a signature yet: read
@@ -354,7 +360,7 @@ class AuthProvider(ABC):
             claims: dict[str, Any] = jwt.decode(
                 id_token,
                 signing_key,
-                algorithms=["RS256"],
+                algorithms=[alg],
                 issuer=token_issuer,
                 audience=accepted_audiences,
                 leeway=leeway_seconds,

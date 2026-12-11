@@ -262,7 +262,7 @@ class Settings(BaseSettings):
             "reached at additional hostnames (e.g. a vanity domain)."
         ),
     )
-    auth_provider: str = "cognito"  # Auth provider: cognito, keycloak, entra, github
+    auth_provider: str = "cognito"  # cognito, keycloak, entra, okta, auth0, pingfederate, oidc
     registry_static_token_auth_enabled: bool = False  # Enable static token auth (IdP-independent)
     registry_api_token: str = ""  # Static API token for registry access
     registry_api_keys: str = ""  # Multi-key static tokens JSON (Issue #779)
@@ -1162,6 +1162,33 @@ class Settings(BaseSettings):
     okta_auth_server_id: str = Field(
         default="",
         description="Okta authorization server ID",
+    )
+
+    # Generic OpenID Connect Configuration (AUTH_PROVIDER=oidc). The auth server
+    # does the sign-in; the registry reads these to recognise the gateway's own
+    # client and audiences when it checks obo_exchange targets.
+    oidc_enabled: bool = Field(
+        default=False,
+        description="Enable the generic OpenID Connect browser login",
+    )
+    oidc_issuer: str = Field(
+        default="",
+        description="Issuer identifier of the OpenID Connect provider",
+    )
+    oidc_client_id: str = Field(
+        default="",
+        description="The gateway's OAuth client id at the OpenID Connect provider",
+    )
+    oidc_client_secret: str = Field(
+        default="",
+        description="The gateway's OAuth client secret at the OpenID Connect provider",
+    )
+    oidc_allowed_audiences: str = Field(
+        default="",
+        description=(
+            "Comma or space separated aud values that make an access token valid at "
+            "this gateway. Empty means the gateway's canonical resource URL."
+        ),
     )
 
     # Entra ID Configuration

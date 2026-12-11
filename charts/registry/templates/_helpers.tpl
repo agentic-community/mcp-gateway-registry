@@ -14,7 +14,8 @@ Sections (in order below):
   1. env: block — feature flags and IdP secrets via valueFrom. Includes
      PingFederate plain env vars (BASE_URL, EXTERNAL_URL, CLIENT_ID,
      M2M_CLIENT_ID, APPLICATION_ID_URI, GROUPS_CLAIM, ENABLED) and
-     valueFrom-sourced secrets (CLIENT_SECRET, M2M_CLIENT_SECRET). Also
+     valueFrom-sourced secrets (CLIENT_SECRET, M2M_CLIENT_SECRET), and the
+     same shape for the generic OIDC provider (OIDC_*). Also
      RUM_SNIPPET_B64 and RUM_ALLOWED_HOSTS (feature #1471), rendered from
      .Values.rumSnippetB64 / .Values.rumAllowedHosts only when non-empty;
      token-bearing snippets come via extraEnvFrom. Also UI_BRANDING_DIR,

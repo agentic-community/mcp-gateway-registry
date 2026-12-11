@@ -173,6 +173,17 @@ CONFIG_GROUPS: dict[str, dict[str, Any]] = {
                     ("pingfederate_groups_claim", "Groups Claim Name", False),
                 ],
             },
+            {
+                "id": "oidc",
+                "title": "OpenID Connect",
+                "fields": [
+                    ("oidc_enabled", "Enabled", False),
+                    ("oidc_issuer", "Issuer", False),
+                    ("oidc_client_id", "Client ID", True),
+                    ("oidc_client_secret", "Client Secret", True),
+                    ("oidc_allowed_audiences", "Allowed Audiences", False),
+                ],
+            },
         ],
     },
     "embeddings": {
