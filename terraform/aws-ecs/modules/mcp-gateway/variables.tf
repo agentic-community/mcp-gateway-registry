@@ -1302,6 +1302,13 @@ variable "allow_caller_supplied_asset_id" {
   default     = false
 }
 
+# SKILL.md frontmatter validation on skill register and update
+variable "skill_frontmatter_validation_enabled" {
+  description = "Reject a skill registration (or a URL-changing update) with 400 when the SKILL.md frontmatter name differs from its folder or the registry name, the description is empty, or the MCP Skills extension could not list it. OFF by default. Default: false."
+  type        = bool
+  default     = false
+}
+
 # Registration gate / admission control (issue #809)
 variable "registration_gate_enabled" {
   description = "Enable registration gate (admission control). Default: false."

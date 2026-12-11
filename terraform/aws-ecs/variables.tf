@@ -1411,6 +1411,16 @@ variable "allow_caller_supplied_asset_id" {
 }
 
 # =============================================================================
+# SKILL.MD FRONTMATTER VALIDATION
+# =============================================================================
+
+variable "skill_frontmatter_validation_enabled" {
+  description = "Reject a skill registration (or a URL-changing update) with 400 when the SKILL.md frontmatter name differs from its folder or the registry name, the description is empty, or the MCP Skills extension could not list it. OFF by default. Default: false."
+  type        = bool
+  default     = false
+}
+
+# =============================================================================
 # REGISTRATION GATE / ADMISSION CONTROL (Issue #809)
 # =============================================================================
 

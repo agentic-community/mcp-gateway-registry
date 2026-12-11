@@ -1923,6 +1923,11 @@ module "ecs_service_registry" {
           name  = "ALLOW_CALLER_SUPPLIED_ASSET_ID"
           value = tostring(var.allow_caller_supplied_asset_id)
         },
+        # SKILL.md frontmatter validation on skill register and update
+        {
+          name  = "SKILL_FRONTMATTER_VALIDATION_ENABLED"
+          value = tostring(var.skill_frontmatter_validation_enabled)
+        },
         # Registration gate / admission control (issue #809)
         {
           name  = "REGISTRATION_GATE_ENABLED"

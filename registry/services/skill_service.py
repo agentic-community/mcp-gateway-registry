@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import logging
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import (
     Any,
@@ -64,6 +65,7 @@ from ..utils.url_guard import (
 from ..utils.url_utils import (
     GIT_COMMIT_SHA_PATTERN,
     extract_repository_url,
+    skill_md_folder_name,
     translate_skill_url,
 )
 from ._asset_id import resolve_asset_id
@@ -71,9 +73,11 @@ from .github_auth import github_auth_provider as _github_auth
 from .skill_frontmatter import (
     extract_skill_md_metadata,
     parse_frontmatter_for_mcp,
+    read_registration_frontmatter,
 )
 from .skill_mcp import (
     baseline_gaps,
+    frontmatter_serve_problem,
     mcp_manifest_from_doc,
     mcp_skip_reason_key,
     mcp_skip_reason_text,
@@ -102,6 +106,10 @@ MCP_MANIFEST_FIELDS: list[str] = [
 
 # Constants
 URL_VALIDATION_TIMEOUT: int = 10
+# Matches the ``version`` limit on SkillRegistrationRequest.
+MAX_SKILL_VERSION_CHARS: int = 32
+# Longest name quoted back in a frontmatter validation error.
+MAX_REPORTED_NAME_CHARS: int = 64
 
 # Upper bound on GitLab tree-API pages fetched during resource discovery, so a
 # server that keeps echoing the x-next-page header cannot loop indefinitely.
@@ -1027,8 +1035,13 @@ async def _compute_content_integrity(
     auth_scheme: str = "none",
     auth_credential: str | None = None,
     auth_header_name: str | None = None,
+    skill_md_check: Callable[[bytes], None] | None = None,
 ) -> ContentIntegrity | None:
     """Compute SHA-256 hashes for SKILL.md and all companion resources.
+
+    ``skill_md_check``, when given, is called with the SKILL.md bytes before
+    anything is hashed, so it validates the same bytes the baseline records.
+    Whatever it raises propagates.
 
     Also parses the SKILL.md frontmatter from the same bytes it hashes, for
     the MCP Skills extension.
@@ -1042,6 +1055,17 @@ async def _compute_content_integrity(
         )
         if skill_md_bytes is None:
             return None
+        if skill_md_check is not None:
+            try:
+                skill_md_check(skill_md_bytes)
+            except SkillValidationError:
+                raise
+            except Exception as e:
+                logger.exception("SKILL.md frontmatter check failed unexpectedly")
+                if settings.skill_frontmatter_validation_enabled:
+                    raise SkillValidationError(
+                        "SKILL.md frontmatter could not be checked; see the registry log"
+                    ) from e
         resource_hashes, _failed = await _hash_resource_files(
             client,
             skill_md_url,
@@ -1062,6 +1086,173 @@ async def _compute_content_integrity(
     )
 
 
+def _validate_skill_md_frontmatter(
+    skill_md: bytes,
+    raw_url: str,
+    registry_name: str,
+) -> str | None:
+    """Check the SKILL.md frontmatter strictly and return the version it declares.
+
+    The frontmatter ``name`` must equal the name of the folder that holds
+    SKILL.md, and ``description`` must not be empty. A SKILL.md at the root of
+    its repository has no folder, so only the description is checked there.
+
+    Args:
+        skill_md: The exact SKILL.md bytes fetched from ``raw_url``.
+        raw_url: The URL the bytes came from.
+
+    Returns:
+        The frontmatter ``version`` (or ``metadata.version``), else None.
+
+    Raises:
+        SkillValidationError: If the frontmatter is missing, unreadable, names
+            a different folder or has no description, or declares a version
+            longer than ``MAX_SKILL_VERSION_CHARS``.
+    """
+    try:
+        text = skill_md.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise SkillValidationError("SKILL.md is not valid UTF-8 text") from e
+
+    frontmatter = read_registration_frontmatter(text)
+    if not frontmatter.has_block:
+        raise SkillValidationError(
+            "SKILL.md must start with a '---' frontmatter block that sets name and description"
+        )
+    if not frontmatter.parsed:
+        raise SkillValidationError("SKILL.md frontmatter is not valid plain YAML")
+
+    problems: list[str] = []
+    folder = skill_md_folder_name(raw_url)
+    if frontmatter.name is None:
+        problems.append("frontmatter 'name' is missing")
+    elif folder is None:
+        logger.info(
+            "SKILL.md is at the repository root, so its name is not checked against a folder"
+        )
+    elif frontmatter.name != folder:
+        problems.append(
+            f"frontmatter name '{frontmatter.name[:MAX_REPORTED_NAME_CHARS]}' "
+            f"must match the folder that holds SKILL.md ('{folder[:MAX_REPORTED_NAME_CHARS]}')"
+        )
+    if frontmatter.description is None:
+        problems.append("frontmatter 'description' is missing or empty")
+    version_problem = _version_problem(frontmatter.version)
+    if version_problem:
+        problems.append(version_problem)
+    serve_problem = frontmatter_serve_problem(skill_md, registry_name)
+    if serve_problem:
+        problems.append(f"the MCP Skills extension could not list it: {serve_problem}")
+    if problems:
+        raise SkillValidationError("Invalid SKILL.md: " + "; ".join(problems))
+    return frontmatter.version
+
+
+def _version_problem(
+    version: str | None,
+) -> str | None:
+    """Say why a frontmatter version cannot be stored, else None."""
+    if not version:
+        return None
+    if len(version) > MAX_SKILL_VERSION_CHARS:
+        return f"frontmatter version is longer than {MAX_SKILL_VERSION_CHARS} characters"
+    if any(ord(char) < 32 or ord(char) == 127 for char in version):
+        return "frontmatter version contains control characters"
+    return None
+
+
+def _declared_frontmatter_version(
+    skill_md: bytes,
+) -> str | None:
+    """Read the frontmatter version without validating anything else.
+
+    Args:
+        skill_md: The exact SKILL.md bytes.
+
+    Returns:
+        The version, or None when there is none, the file is unreadable, or
+        the version is longer than ``MAX_SKILL_VERSION_CHARS``.
+    """
+    try:
+        version = read_registration_frontmatter(skill_md.decode("utf-8")).version
+    except UnicodeDecodeError:
+        return None
+    problem = _version_problem(version)
+    if problem:
+        logger.warning("Ignoring the SKILL.md frontmatter version: %s", problem)
+        return None
+    return version
+
+
+def _check_skill_md_frontmatter(
+    skill_md: bytes,
+    raw_url: str,
+    registry_name: str,
+) -> str | None:
+    """Return the version the SKILL.md declares, validating it when the setting is on.
+
+    With ``SKILL_FRONTMATTER_VALIDATION_ENABLED`` off, nothing is rejected and
+    only the version is read. With it on, see ``_validate_skill_md_frontmatter``.
+
+    Args:
+        skill_md: The exact SKILL.md bytes fetched from ``raw_url``.
+        raw_url: The URL the bytes came from.
+        registry_name: The name the skill is registered under.
+
+    Returns:
+        The frontmatter version, else None.
+
+    Raises:
+        SkillValidationError: Only with the setting on, when the frontmatter fails validation.
+    """
+    if settings.skill_frontmatter_validation_enabled:
+        return _validate_skill_md_frontmatter(skill_md, raw_url, registry_name)
+    return _declared_frontmatter_version(skill_md)
+
+
+def _request_version(
+    request: SkillRegistrationRequest,
+) -> str | None:
+    """The version the registration request carries, from ``version`` or ``metadata``."""
+    if request.version:
+        return request.version
+    if request.metadata:
+        return request.metadata.get("version")
+    return None
+
+
+def _apply_frontmatter_version(
+    request: SkillRegistrationRequest,
+    frontmatter_version: str | None,
+) -> SkillRegistrationRequest:
+    """Fill the request's ``version`` from the SKILL.md frontmatter when it has none.
+
+    The request wins when it carries a version. A differing frontmatter value
+    is logged and not applied.
+
+    Args:
+        request: The registration request.
+        frontmatter_version: The version the SKILL.md declares, if any.
+
+    Returns:
+        ``request``, or a copy with ``version`` set.
+    """
+    if not frontmatter_version:
+        return request
+    request_version = _request_version(request)
+    if request_version:
+        if request_version != frontmatter_version:
+            logger.warning(
+                "Skill %s: request version '%s' differs from SKILL.md frontmatter version "
+                "'%s'; using the request value",
+                request.name,
+                request_version,
+                frontmatter_version,
+            )
+        return request
+    return request.model_copy(update={"version": frontmatter_version})
+
+
 async def _refresh_skill_content(
     existing: SkillCard,
     updates: dict[str, Any],
@@ -1077,8 +1268,16 @@ async def _refresh_skill_content(
     except Exception as e:
         logger.warning("Resource discovery error for %s: %s", redact_url(raw_url), type(e).__name__)
         manifest = None
+    declared_versions: list[str | None] = []
     integrity = await _compute_content_integrity(
-        raw_url, manifest, auth_scheme, credential, header_name
+        raw_url,
+        manifest,
+        auth_scheme,
+        credential,
+        header_name,
+        skill_md_check=lambda skill_md: declared_versions.append(
+            _check_skill_md_frontmatter(skill_md, raw_url, merged.name)
+        ),
     )
     if integrity is None:
         raise SkillUrlValidationError(raw_url, "Could not compute replacement content integrity")
@@ -1094,6 +1293,36 @@ async def _refresh_skill_content(
         content_version=skill_md_hash[:16],
         content_updated_at=integrity.computed_at.isoformat(),
     )
+    _fill_update_version(existing, updates, declared_versions[0] if declared_versions else None)
+
+
+def _fill_update_version(
+    existing: SkillCard,
+    updates: dict[str, Any],
+    frontmatter_version: str | None,
+) -> None:
+    """Set ``metadata.version`` for an update that replaces SKILL.md.
+
+    The update's own version wins, whether it arrives as ``version`` or as
+    ``metadata.version``. Otherwise the stored version stays, and the new
+    SKILL.md's frontmatter version is used only when the skill has none.
+
+    Args:
+        existing: The skill before the update.
+        updates: The update payload, changed in place.
+        frontmatter_version: The version the replacement SKILL.md declares.
+    """
+    metadata = updates.get("metadata")
+    if metadata is None:
+        metadata = existing.metadata.model_dump(mode="json") if existing.metadata else {}
+    # The PUT route stores only ``metadata.version``, so carry a top-level one there.
+    requested = updates.get("version") or metadata.get("version")
+    if requested:
+        if requested != metadata.get("version"):
+            updates["metadata"] = {**metadata, "version": requested}
+        return
+    if frontmatter_version:
+        updates["metadata"] = {**metadata, "version": frontmatter_version}
 
 
 def _decrypt_skill_auth(
@@ -1457,6 +1686,7 @@ class SkillService:
 
         Raises:
             SkillUrlValidationError: If URL validation fails
+            SkillValidationError: If the SKILL.md frontmatter fails validation
             SkillAlreadyExistsError: If skill name exists
         """
         # Generate path
@@ -1492,7 +1722,18 @@ class SkillService:
             logger.warning("Resource discovery failed for %s: %s", request.name, e)
 
         # Compute content integrity (SKILL.md + all resources)
+        # The frontmatter check runs on these same bytes, so what is validated is
+        # what the baseline (and the MCP listing) records.
         content_integrity = None
+        declared_versions: list[str | None] = []
+        skill_md_check = None
+        if validate_url:
+
+            def skill_md_check(skill_md: bytes) -> None:
+                declared_versions.append(
+                    _check_skill_md_frontmatter(skill_md, raw_url, request.name)
+                )
+
         try:
             content_integrity = await _compute_content_integrity(
                 raw_url,
@@ -1500,9 +1741,18 @@ class SkillService:
                 auth_scheme=getattr(request, "auth_scheme", "none"),
                 auth_credential=getattr(request, "auth_credential", None),
                 auth_header_name=getattr(request, "auth_header_name", None),
+                skill_md_check=skill_md_check,
             )
+        except SkillValidationError:
+            raise
         except Exception as e:
             logger.warning("Content integrity computation failed for %s: %s", request.name, e)
+        if validate_url and settings.skill_frontmatter_validation_enabled and not declared_versions:
+            raise SkillValidationError(
+                "SKILL.md could not be fetched for frontmatter validation; try again"
+            )
+        if declared_versions:
+            request = _apply_frontmatter_version(request, declared_versions[0])
 
         # Build SkillCard. _build_skill_card validates custom_headers against the
         # gateway header policy (reserved-name block + count cap) and raises
