@@ -1527,7 +1527,7 @@ def _build_cached_index_html() -> str | None:
     if not index_path.exists():
         return None
 
-    with open(index_path) as f:
+    with open(index_path, encoding="utf-8") as f:
         html_content = f.read()
 
     if not _ROOT_PATH:
@@ -1733,8 +1733,11 @@ if FRONTEND_BUILD_PATH.exists():
             return proxy_disabled
 
         if _CACHED_INDEX_HTML is not None:
+            # no-cache: the title and icons can change without a restart, so a
+            # browser or proxy must revalidate instead of reusing a stored page.
             return HTMLResponse(
-                content=await asyncio.to_thread(_render_index_html, _CACHED_INDEX_HTML)
+                content=await asyncio.to_thread(_render_index_html, _CACHED_INDEX_HTML),
+                headers={"Cache-Control": "no-cache"},
             )
 
         return FileResponse(FRONTEND_BUILD_PATH / "index.html")

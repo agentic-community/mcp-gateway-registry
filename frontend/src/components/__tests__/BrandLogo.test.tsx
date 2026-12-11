@@ -41,6 +41,13 @@ describe('BrandLogo', () => {
     expect(dark.getAttribute('src')).toContain('/branding/d.svg');
   });
 
+  it('ignores logo.height for the built-in icon', () => {
+    mockManifest = { ...EMPTY_MANIFEST, logo: { height: 28 } };
+    const [light] = images(render(<BrandLogo />).container);
+    expect(light.style.height).toBe('');
+    expect(light.className).toContain('h-9');
+  });
+
   it('sets the height from the manifest instead of the default class', () => {
     mockManifest = { ...EMPTY_MANIFEST, logo: { light: 'l.svg', height: 28 } };
     const [light] = images(render(<BrandLogo />).container);

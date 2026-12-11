@@ -101,6 +101,31 @@ class TestIcons:
         assert '<link rel="apple-touch-icon" href="/branding/t.png" />' in document
 
 
+class TestRobustness:
+    def test_icon_link_inside_a_comment_is_left_alone(self) -> None:
+        template = TEMPLATE.replace(
+            "<head>\n", '<head>\n    <!-- <link rel="icon" href="/old.ico"> -->\n', 1
+        )
+        document = render_index_html(
+            template, ui_title="T", root_path="", favicon="brand.svg", apple_touch_icon=None
+        )
+        assert '<!-- <link rel="icon" href="/old.ico"> -->' in document
+        assert document.count('<link rel="icon" href="/branding/brand.svg" />') == 1
+        assert "/favicon.ico" not in document
+
+    def test_data_rel_attribute_is_not_an_icon_link(self) -> None:
+        template = TEMPLATE.replace("<head>\n", '<head>\n    <link data-rel="icon" href="/x">\n', 1)
+        document = render_index_html(
+            template, ui_title="T", root_path="", favicon="brand.svg", apple_touch_icon=None
+        )
+        assert '<link data-rel="icon" href="/x">' in document
+
+    def test_title_with_invalid_utf8_bytes_still_encodes(self) -> None:
+        document = _render(ui_title="Gateway \udcff")
+        document.encode("utf-8")
+        assert "Gateway" in document
+
+
 class TestReadBrandedIcons:
     @staticmethod
     def _manifest(
@@ -145,6 +170,26 @@ class TestReadBrandedIcons:
     ) -> None:
         self._manifest(tmp_path, {"favicon": value, "appleTouchIcon": value})
         assert read_branded_icons(tmp_path) == (None, None)
+
+    @pytest.mark.parametrize("opening", ["[", '{"a":'])
+    def test_deeply_nested_manifest_means_no_branding_not_an_error(
+        self, tmp_path: Path, opening: str
+    ) -> None:
+        closing = "]" if opening == "[" else "}"
+        self._manifest(tmp_path, opening * 100_000 + closing * 100_000)
+        assert read_branded_icons(tmp_path) == (None, None)
+
+    def test_unusable_manifest_is_logged_once(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from registry.utils import index_html
+
+        index_html._LOGGED_MANIFEST_PROBLEMS.clear()
+        self._manifest(tmp_path, "not json")
+        with caplog.at_level("WARNING"):
+            for _ in range(5):
+                read_branded_icons(tmp_path)
+        assert caplog.text.count("ignoring unusable manifest.json") == 1
 
     def test_extension_match_ignores_case(self, tmp_path: Path) -> None:
         self._manifest(tmp_path, {"favicon": "F.SVG"})
@@ -204,6 +249,7 @@ class TestServedPage:
         response = TestClient(registry_main.app).get("/login")
 
         assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-cache"
         assert "<title>Internal MCP Gateway</title>" in response.text
         assert '<meta name="ui-title" content="Internal MCP Gateway" />' in response.text
         assert '<link rel="icon" href="/branding/brand.svg" />' in response.text

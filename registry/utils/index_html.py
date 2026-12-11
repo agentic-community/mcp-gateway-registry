@@ -47,11 +47,15 @@ APPLE_TOUCH_ICON_KEY: str = "appleTouchIcon"
 
 _TITLE_TAG = re.compile(r"<title>.*?</title>", re.IGNORECASE | re.DOTALL)
 _DESCRIPTION_TAG = re.compile(r'<meta\s+name=["\']description["\'][^>]*>', re.IGNORECASE)
-_ICON_LINK = re.compile(r'<link\b[^>]*\brel=["\']icon["\'][^>]*>[ \t]*\n?', re.IGNORECASE)
+_ICON_LINK = re.compile(r'<link\b[^>]*(?<![\w-])rel=["\']icon["\'][^>]*>[ \t]*\n?', re.IGNORECASE)
 _APPLE_LINK = re.compile(
-    r'<link\b[^>]*\brel=["\']apple-touch-icon["\'][^>]*>[ \t]*\n?', re.IGNORECASE
+    r'<link\b[^>]*(?<![\w-])rel=["\']apple-touch-icon["\'][^>]*>[ \t]*\n?', re.IGNORECASE
 )
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _HEAD_CLOSE = "</head>"
+
+# Manifest problems already logged, so a bad manifest does not log on every page load.
+_LOGGED_MANIFEST_PROBLEMS: set[str] = set()
 
 
 def _icon_name(
@@ -64,6 +68,23 @@ def _icon_name(
     if dot == -1 or value[dot:].lower() not in ICON_EXTENSIONS:
         return None
     return value
+
+
+def _log_manifest_problem(
+    kind: str,
+    detail: str,
+) -> None:
+    """Log an unusable manifest once per kind of problem, not on every request."""
+    if kind in _LOGGED_MANIFEST_PROBLEMS:
+        return
+    _LOGGED_MANIFEST_PROBLEMS.add(kind)
+    logger.warning(
+        "Branding: ignoring unusable %s for the page head (%s: %s). Further problems of "
+        "this kind are not logged until restart.",
+        MANIFEST_NAME,
+        kind,
+        detail[:200],
+    )
 
 
 def read_branded_icons(
@@ -86,8 +107,10 @@ def read_branded_icons(
         manifest = json.loads(read_branding_file(branding_dir, MANIFEST_NAME))
     except FileNotFoundError:
         return None, None
-    except (BrandingFileRefusedError, ValueError) as e:
-        logger.warning("Branding: ignoring unreadable %s for the page head: %s", MANIFEST_NAME, e)
+    except (BrandingFileRefusedError, ValueError, RecursionError) as e:
+        # RecursionError: json.loads on a deeply nested document. Icons are cosmetic,
+        # so any problem here means "no branded icons", never a failed page.
+        _log_manifest_problem(type(e).__name__, str(e))
         return None, None
     if not isinstance(manifest, dict):
         return None, None
@@ -104,6 +127,19 @@ def _icon_link(
     return f'<link rel="{rel}" href="{html.escape(href, quote=True)}" />\n    '
 
 
+def _live_matches(
+    document: str,
+    pattern: re.Pattern[str],
+) -> list[re.Match[str]]:
+    """Matches of ``pattern`` that are not inside an HTML comment."""
+    comments = [m.span() for m in _HTML_COMMENT.finditer(document)]
+    return [
+        m
+        for m in pattern.finditer(document)
+        if not any(start <= m.start() < end for start, end in comments)
+    ]
+
+
 def _replace_links(
     document: str,
     pattern: re.Pattern[str],
@@ -111,13 +147,21 @@ def _replace_links(
 ) -> str:
     """Replace the first matching ``<link>`` with ``link`` and drop the others.
 
-    When the document has none, ``link`` goes just before ``</head>``.
+    Links inside HTML comments are left alone. When the document has no match,
+    ``link`` goes just before ``</head>``.
     """
-    if pattern.search(document) is None:
+    matches = _live_matches(document, pattern)
+    if not matches:
         return document.replace(_HEAD_CLOSE, f"{link}{_HEAD_CLOSE}", 1)
-    replaced = pattern.sub(lambda _: link, document, count=1)
-    first = replaced.find(link) + len(link)
-    return replaced[:first] + pattern.sub("", replaced[first:])
+    pieces: list[str] = []
+    position = 0
+    for index, match in enumerate(matches):
+        pieces.append(document[position : match.start()])
+        if index == 0:
+            pieces.append(link)
+        position = match.end()
+    pieces.append(document[position:])
+    return "".join(pieces)
 
 
 def render_index_html(
@@ -143,7 +187,8 @@ def render_index_html(
         The document with the title, meta description, a ``ui-title`` meta tag
         and any branded icon links written in.
     """
-    title = html.escape(ui_title, quote=True)
+    # A title with bytes that are not valid UTF-8 would fail when the page is encoded.
+    title = html.escape(ui_title.encode("utf-8", "replace").decode("utf-8"), quote=True)
     description = f"{title} - {DESCRIPTION_SUFFIX}"
     document = _TITLE_TAG.sub(lambda _: f"<title>{title}</title>", template, count=1)
     document = _DESCRIPTION_TAG.sub(
