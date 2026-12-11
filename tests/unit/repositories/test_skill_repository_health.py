@@ -165,3 +165,28 @@ class TestListByPathsProjection:
         result = await repo.list_by_paths(["/skills/a"], fields=["health_status"])
 
         assert result == {"/skills/a": {"path": "/skills/a", "health_status": "healthy"}}
+
+
+class TestUpdateCollisions:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("key_pattern", "expected"),
+        [({"name": 1}, "SkillAlreadyExistsError"), ({"id": 1}, "AssetIdConflictError")],
+    )
+    async def test_duplicate_key_is_a_conflict_not_a_service_error(
+        self, key_pattern: dict, expected: str
+    ) -> None:
+        from pymongo.errors import DuplicateKeyError
+
+        repo = DocumentDBSkillRepository()
+        collection = MagicMock()
+        collection.find_one_and_update = AsyncMock(
+            side_effect=DuplicateKeyError("dup", 11000, {"keyPattern": key_pattern})
+        )
+        with (
+            patch.object(repo, "ensure_indexes", AsyncMock()),
+            patch.object(repo, "_get_collection", AsyncMock(return_value=collection)),
+            pytest.raises(Exception) as error,
+        ):
+            await repo.update("demo", {"name": "other"})
+        assert type(error.value).__name__ == expected

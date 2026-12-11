@@ -7846,7 +7846,7 @@
           "skills"
         ],
         "summary": "Update a skill",
-        "description": "Update an existing skill.",
+        "description": "Update an existing skill.\n\nThe name cannot change: a request with a different ``name`` returns 400.\nDelete the skill and register it again to rename it.",
         "operationId": "update_skill_api_skills__skill_path__put",
         "parameters": [
           {

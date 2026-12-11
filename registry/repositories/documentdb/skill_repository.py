@@ -481,6 +481,14 @@ class DocumentDBSkillRepository(SkillRepositoryBase):
                 logger.info(f"Updated skill: {path}")
                 return _document_to_skill(result)
             return None
+        except DuplicateKeyError as exc:
+            key_pattern = (exc.details or {}).get("keyPattern", {})
+            if "id" in key_pattern:
+                raise AssetIdConflictError(
+                    asset_type="skill", asset_id=str(updates.get("id", ""))
+                ) from exc
+            logger.error(f"Skill update collides with an existing skill: {path}")
+            raise SkillAlreadyExistsError(str(updates.get("name", path))) from exc
         except Exception as e:
             logger.error(f"Failed to update skill {path}: {e}")
             raise SkillServiceError(f"Failed to update skill: {e}") from e

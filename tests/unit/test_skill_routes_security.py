@@ -18,7 +18,11 @@ from hypothesis import strategies as st
 from starlette.requests import Request
 
 from registry.api import skill_routes
-from registry.exceptions import SkillUrlValidationError
+from registry.exceptions import (
+    AssetIdConflictError,
+    SkillAlreadyExistsError,
+    SkillUrlValidationError,
+)
 from registry.schemas.skill_models import (
     ContentIntegrity,
     FileHash,
@@ -912,3 +916,36 @@ async def test_existing_source_update_permissions(
     else:
         assert integrity.await_args.args[2] == (requested or scheme)
         service._repo.update.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_update_refuses_a_rename(source_update_service):
+    service, _ = source_update_service
+    request = SkillRegistrationRequest(name="other", description="Demo", skill_md_url=UPDATE_OLD)
+    http = Request({"type": "http", "method": "PUT", "path": "/api/skills/demo", "headers": []})
+    with pytest.raises(HTTPException) as error:
+        await skill_routes.update_skill(http, request, UPDATE_OWNER, "demo")
+    assert error.value.status_code == 400
+    assert "cannot be renamed" in error.value.detail
+    service._repo.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raised", "detail"),
+    [
+        (SkillAlreadyExistsError("demo"), "Skill 'demo' already exists"),
+        (
+            AssetIdConflictError(asset_type="skill", asset_id="x"),
+            "Skill with id 'x' already exists",
+        ),
+    ],
+)
+async def test_update_maps_a_collision_to_409(source_update_service, raised, detail):
+    service, _ = source_update_service
+    service._repo.update.side_effect = raised
+    request = SkillRegistrationRequest(name="demo", description="Demo", skill_md_url=UPDATE_OLD)
+    http = Request({"type": "http", "method": "PUT", "path": "/api/skills/demo", "headers": []})
+    with pytest.raises(HTTPException) as error:
+        await skill_routes.update_skill(http, request, UPDATE_OWNER, "demo")
+    assert (error.value.status_code, error.value.detail) == (409, detail)

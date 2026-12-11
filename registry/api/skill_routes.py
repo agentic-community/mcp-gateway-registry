@@ -1486,7 +1486,11 @@ async def update_skill(
     skill_path: str = Path(..., description="Skill path or name"),
     _csrf: Annotated[None, Depends(verify_csrf_token_flexible)] = None,
 ) -> SkillCard:
-    """Update an existing skill."""
+    """Update an existing skill.
+
+    The name cannot change: a request with a different ``name`` returns 400.
+    Delete the skill and register it again to rename it.
+    """
     normalized_path = normalize_skill_path(skill_path)
 
     # Set audit action for skill update
@@ -1509,6 +1513,17 @@ async def update_skill(
 
     if not _user_can_modify_skill(existing, user_context):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    # A skill's path and its search and access records derive from its name, so a
+    # rename is a delete and a new registration, never an update.
+    if request.name != existing.name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"A skill cannot be renamed (it is registered as '{existing.name}'). "
+                "Delete it and register it again under the new name."
+            ),
+        )
 
     # The global_credentials scheme uses the server's shared GitHub token; only
     # admins may set (or switch a skill to) it. Only gate when the update
@@ -1614,6 +1629,13 @@ async def update_skill(
         ) from e
     except SkillValidationError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    except SkillAlreadyExistsError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
+    except AssetIdConflictError as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Skill with id '{e.asset_id}' already exists",
+        ) from e
 
     if not updated:
         raise HTTPException(
