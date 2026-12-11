@@ -30,7 +30,14 @@ from enum import StrEnum
 from typing import Any
 
 from opentelemetry import trace
-from opentelemetry.trace import Span, Status, StatusCode
+from opentelemetry.trace import (
+    Span,
+    SpanContext,
+    SpanKind,
+    Status,
+    StatusCode,
+    TraceFlags,
+)
 
 # Configure logging with basicConfig
 logging.basicConfig(
@@ -67,6 +74,14 @@ MAX_ATTRIBUTE_CHARS: int = 128
 MAX_CLASSIFIED_BODY_BYTES: int = 1024 * 1024
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+_TRACE_ID = re.compile(r"[0-9a-f]{32}")
+_SPAN_ID = re.compile(r"[0-9a-f]{16}")
+_TRACE_FLAGS = re.compile(r"[0-9a-f]{2}")
+
+# Name of the tracer the gateway's own spans come from.
+TRACER_NAME: str = "auth_server.mcp_proxy"
+# Name of the child span that wraps the upstream call when the request has no MCP method.
+UPSTREAM_SPAN_FALLBACK_NAME: str = "mcp upstream"
 
 
 class AuthorizationOutcome(StrEnum):
@@ -157,6 +172,63 @@ def request_attributes(
     return attributes
 
 
+def current_trace_claim() -> dict[str, str] | None:
+    """The current span's identity, in the form signed into the hop token.
+
+    Returns:
+        ``{"t": trace id, "s": span id, "f": flags}`` as lowercase hex strings,
+        or None when no recording span is current (tracing off).
+    """
+    span = trace.get_current_span()
+    if not span.is_recording():
+        return None
+    context = span.get_span_context()
+    if not context.is_valid:
+        return None
+    return {
+        "t": f"{context.trace_id:032x}",
+        "s": f"{context.span_id:016x}",
+        "f": f"{int(context.trace_flags):02x}",
+    }
+
+
+def parse_trace_claim(
+    raw: object,
+) -> SpanContext | None:
+    """Turn a verified ``trace`` hop claim back into a span context.
+
+    The token is signed by the gateway, but the shape is still checked, so a
+    malformed value (for example from a future version) is dropped rather than
+    raising.
+
+    Args:
+        raw: The claim value.
+
+    Returns:
+        A remote span context, or None when the claim is absent or invalid
+        (wrong shape, wrong length, upper-case or all-zero ids).
+    """
+    if not isinstance(raw, dict):
+        return None
+    trace_id, span_id, flags = raw.get("t"), raw.get("s"), raw.get("f")
+    if not (
+        isinstance(trace_id, str)
+        and isinstance(span_id, str)
+        and isinstance(flags, str)
+        and _TRACE_ID.fullmatch(trace_id)
+        and _SPAN_ID.fullmatch(span_id)
+        and _TRACE_FLAGS.fullmatch(flags)
+    ):
+        return None
+    context = SpanContext(
+        trace_id=int(trace_id, 16),
+        span_id=int(span_id, 16),
+        is_remote=True,
+        trace_flags=TraceFlags(int(flags, 16)),
+    )
+    return context if context.is_valid else None
+
+
 @dataclass(frozen=True)
 class ResponseOutcome:
     """What an upstream JSON-RPC response says about the call."""
@@ -242,6 +314,7 @@ class McpSpanContext:
     forwarded: bool = False
     _upstream_started: float | None = None
     upstream_ms: float | None = None
+    _upstream_span: Span | None = None
 
     @property
     def recording(self) -> bool:
@@ -271,10 +344,42 @@ class McpSpanContext:
             if cleaned:
                 self.attributes[key] = cleaned
 
+    def link_to(
+        self,
+        context: SpanContext | None,
+    ) -> None:
+        """Link this request's span to the span that authorized it (/validate)."""
+        if context is None or not self.recording:
+            return
+        try:
+            self.span.add_link(context)
+        except Exception:
+            logger.warning("Failed to link the MCP spans", exc_info=True)
+
     def upstream_started(self) -> None:
-        """Mark the start of the upstream call."""
+        """Mark the start of the upstream call and open its CLIENT span."""
         self.forwarded = True
         self._upstream_started = time.perf_counter()
+        if not self.recording:
+            return
+        method = self.attributes.get(ATTR_MCP_METHOD)
+        tool = self.attributes.get(ATTR_TOOL_NAME)
+        name = f"{method} {tool}" if method and tool else method or UPSTREAM_SPAN_FALLBACK_NAME
+        self._upstream_span = trace.get_tracer(TRACER_NAME).start_span(
+            name,
+            context=trace.set_span_in_context(self.span),
+            kind=SpanKind.CLIENT,
+        )
+
+    def traceparent(self) -> str | None:
+        """The W3C ``traceparent`` value that makes the upstream's spans children of the call span."""
+        span = self._upstream_span
+        if span is None or not span.is_recording():
+            return None
+        context = span.get_span_context()
+        if not context.is_valid:
+            return None
+        return f"00-{context.trace_id:032x}-{context.span_id:016x}-{int(context.trace_flags):02x}"
 
     def upstream_finished(self) -> None:
         """Mark the end of the upstream call, whatever its result."""
@@ -308,9 +413,27 @@ class McpSpanContext:
             return
         try:
             self._write(status_code)
+            self._end_upstream_span()
         except Exception:
             # Telemetry must never fail a request.
             logger.warning("Failed to record MCP span attributes", exc_info=True)
+
+    def _end_upstream_span(self) -> None:
+        """Describe the upstream call on its CLIENT span, then end it."""
+        span, self._upstream_span = self._upstream_span, None
+        if span is None:
+            return
+        for key, value in self.attributes.items():
+            if key != ATTR_REQUEST_ID:
+                span.set_attribute(key, value)
+        if self.forward is not None:
+            span.set_attribute(ATTR_FORWARD_OUTCOME, str(self.forward))
+        if self.rpc_status_code:
+            span.set_attribute(ATTR_RPC_STATUS_CODE, self.rpc_status_code)
+        if self.forward in _ERROR_FORWARD_OUTCOMES:
+            span.set_attribute(ATTR_ERROR_TYPE, self._error_type(None) or str(self.forward))
+            span.set_status(Status(StatusCode.ERROR, str(self.forward)))
+        span.end()
 
     def _write(
         self,

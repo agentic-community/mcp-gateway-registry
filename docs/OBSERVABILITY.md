@@ -992,9 +992,21 @@ Every MCP request goes through `/validate` and then `/mcp-proxy`, so every route
 - **Direct routes** (`/<server>/mcp`): one `/validate` span and one `/mcp-proxy` span, with `mcpgw.route=direct`.
 - **Virtual servers**: one `/validate` span for the client's request, then one `/mcp-proxy` span for each backend the virtual router calls, with `mcpgw.route=virtual` and the backend's `mcpgw.server`. A merged `tools/list` produces several `/mcp-proxy` spans.
 - **Gateway-answered calls** (consent prompts, unsupported streaming methods): the `/mcp-proxy` span has `mcpgw.forward.outcome=local` and no upstream duration.
-- **Not covered:** non-MCP generic proxy requests get the authorization outcome only. A SaaS backend that exports no spans appears only as the gateway's `mcpgw.upstream.duration_ms`.
+- **Not covered:** non-MCP generic proxy requests get the authorization outcome only. A SaaS backend that exports no spans appears only as the gateway's `CLIENT` span and its `mcpgw.upstream.duration_ms`.
 
-`/validate` and `/mcp-proxy` are still separate traces, because nginx makes them as two HTTP requests. Join them on `mcpgw.request.id`.
+### Linking `/validate` and `/mcp-proxy`
+
+nginx makes two HTTP requests for one MCP call, so the authorization span (`/validate`) and the forwarding span (`/mcp-proxy`) start as two traces unless the client sends a `traceparent` header. The gateway links them itself:
+
+- `/validate` signs its span's trace id, span id and sampling flag into the hop token as the `trace` claim (about 110 bytes of the 40 KiB token limit). The claim is signed, so a client cannot point the link at another trace.
+- `/mcp-proxy` adds a span link from its span to that `/validate` span. Open either one in your tracing backend and follow the link. A backend that does not show links can still join the two on `mcpgw.request.id`.
+- The link is a correlation aid only. Nothing authorizes on it, and a token without it (a rolling deploy) simply has no link.
+
+### The upstream call
+
+When the proxy forwards a request it opens a `CLIENT` span for the upstream call, as a child of the `/mcp-proxy` span. It is named `{mcp.method.name} {gen_ai.tool.name}` (for example `tools/call get_weather`), or the method alone when there is no tool. It carries the same MCP attributes, `mcpgw.forward.outcome`, `rpc.status_code` and `error.type`, and its own duration is the upstream time. A backend that exports no spans is still visible as this span.
+
+To make a backend that does export spans appear under it, set `MCP_PROXY_PROPAGATE_TRACE_CONTEXT=true` on the auth server. The proxy then sends the call span's `traceparent` to the backend, replacing the client's `traceparent` and `tracestate` (`baggage` is not changed). It is off by default. With it off, the proxy forwards whatever `traceparent` the client sent, as before. Leave it off for backends you do not run: the trace id tells a third-party service that the call exists in your tracing system. The setting has no effect when no tracer provider is configured. The parameter is listed in [unified-parameter-reference.md](unified-parameter-reference.md).
 
 ## Adding a graphical trace UI
 

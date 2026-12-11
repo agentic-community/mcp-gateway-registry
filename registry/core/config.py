@@ -1670,6 +1670,16 @@ class Settings(BaseSettings):
             "chain; no separate nginx change is needed."
         ),
     )
+    mcp_proxy_propagate_trace_context: bool = Field(
+        default=False,
+        description=(
+            "Send the auth-server proxy hop's own W3C traceparent to the upstream "
+            "MCP server, so a backend that exports spans appears under the "
+            "gateway's call span. Off by default: the trace id tells a third-party "
+            "backend that the call exists in your tracing system. When on, the "
+            "client's traceparent and tracestate are replaced; baggage is not changed."
+        ),
+    )
     tool_filter_audit_log_level: str = Field(
         default="INFO",
         description=(

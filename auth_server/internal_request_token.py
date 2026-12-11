@@ -232,6 +232,7 @@ def mint_mcp_proxy_token(
     virtual_backend: bool = False,
     obo_subject_sha256: str = "",
     connector_url: str = "",
+    trace_context: dict | None = None,
 ) -> str:
     """Mint the per-request /mcp-proxy token in /validate's 200 path.
 
@@ -281,6 +282,13 @@ def mint_mcp_proxy_token(
     location under its connector-binding marker. It is absent for virtual
     backend hops and older templates, which do not rewrite MCP Apps domains.
 
+    ``trace_context`` is the /validate span's trace id, span id and flags (see
+    ``observability.mcp_tracing.current_trace_claim``). It is signed so the
+    /mcp-proxy hop can add a span link to its /validate span and a client cannot
+    forge a link into another trace. It is a correlation aid only: nothing
+    authorizes on it, and it is omitted when tracing is off or the token
+    predates it (rolling deploy).
+
     Raises:
         ValueError: The subject is empty or ``SECRET_KEY`` is unset.
         InternalTokenTooLargeError: The minted token exceeds
@@ -304,6 +312,8 @@ def mint_mcp_proxy_token(
         extra_claims["obo_subject_sha256"] = obo_subject_sha256
     if connector_url and not virtual_backend:
         extra_claims["connector_url"] = connector_url
+    if trace_context:
+        extra_claims["trace"] = trace_context
     return _mint_internal_token(
         audience=MCP_PROXY_AUDIENCE,
         subject=subject,

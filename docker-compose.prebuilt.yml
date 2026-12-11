@@ -518,6 +518,7 @@ services:
       # request. Must match the registry's value — the nginx read/send timeouts
       # are derived from it (+30s buffer).
       - MCP_PROXY_TIMEOUT=${MCP_PROXY_TIMEOUT:-30}
+      - MCP_PROXY_PROPAGATE_TRACE_CONTEXT=${MCP_PROXY_PROPAGATE_TRACE_CONTEXT:-false}
       # Exact-match allowlist of OAuth login/logout redirect URIs (comma-separated
       # absolute URLs). Empty (default) falls back to the weaker cookie-domain
       # heuristic; set it to harden against open-redirect via a controlled subdomain.
@@ -727,6 +728,7 @@ services:
       - MCP_TOOLS_LIST_FILTER_ENABLED=${MCP_TOOLS_LIST_FILTER_ENABLED:-true}
       - MCP_PROXY_MAX_BODY_BYTES=${MCP_PROXY_MAX_BODY_BYTES:-2097152}
       - MCP_PROXY_TIMEOUT=${MCP_PROXY_TIMEOUT:-30}
+      - MCP_PROXY_PROPAGATE_TRACE_CONTEXT=${MCP_PROXY_PROPAGATE_TRACE_CONTEXT:-false}
       - TOOL_FILTER_AUDIT_LOG_LEVEL=${TOOL_FILTER_AUDIT_LOG_LEVEL:-INFO}
       - INTERNAL_TOKEN_TTL_SECONDS=${INTERNAL_TOKEN_TTL_SECONDS:-30}
       - INTERNAL_TOKEN_LEEWAY_SECONDS=${INTERNAL_TOKEN_LEEWAY_SECONDS:-5}

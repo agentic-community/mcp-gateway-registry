@@ -1785,6 +1785,12 @@ variable "mcp_proxy_max_body_bytes" {
   }
 }
 
+variable "mcp_proxy_propagate_trace_context" {
+  description = "Send the auth-server proxy hop's own W3C traceparent to the upstream MCP server, so a backend that exports spans appears under the gateway's call span. The client's traceparent and tracestate are replaced. Off by default: the trace id tells a third-party backend that the call exists in your tracing system. No effect without a tracer provider. Default false."
+  type        = bool
+  default     = false
+}
+
 variable "mcp_proxy_timeout" {
   description = "Timeout (seconds) for the auth-server proxy hop's upstream MCP request. Raise for servers with long-running tools. Default 30. Values above 60 also require raising proxy_read_timeout on the generated /mcp-proxy/ nginx blocks (they inherit nginx's 60s default)."
   type        = number
