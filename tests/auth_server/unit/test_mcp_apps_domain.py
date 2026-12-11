@@ -144,6 +144,20 @@ class TestHelpers:
         item = json.loads(reply_lines[0])["result"]["contents"][0]
         assert item["_meta"]["ui"]["domain"] == "x.claudemcpcontent.com"
 
+    def test_sse_preserves_crlf_line_endings(self):
+        """Rewritten SSE data lines keep CRLF endings when the upstream stream uses CRLF."""
+        body = f"event: message\r\ndata: {json.dumps(_page_reply(DRAWIO_DOMAIN))}\r\n\r\n".encode()
+
+        rewritten = rewrite_ui_domains(body, is_sse=True, new_domain="x.claudemcpcontent.com")
+
+        assert rewritten is not None
+        assert b"\r\n" in rewritten
+        # Every newline in the rewritten body must still be preceded by \r.
+        assert b"\n" not in rewritten.replace(b"\r\n", b"")
+        data_line = rewritten.decode().split("\r\n")[1]
+        item = json.loads(data_line[len("data: ") :])["result"]["contents"][0]
+        assert item["_meta"]["ui"]["domain"] == "x.claudemcpcontent.com"
+
     def test_rewrites_json_reply(self):
         """A Claude-format domain is replaced, and the rest of _meta is kept."""
         body = json.dumps(_page_reply(DRAWIO_DOMAIN)).encode()

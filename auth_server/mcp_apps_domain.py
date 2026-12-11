@@ -134,7 +134,8 @@ def _rewrite_sse_body(
             continue
         replaced += count
         indent = line[: len(line) - len(stripped)]
-        out.append(f"{indent}{SSE_DATA_PREFIX} {json.dumps(payload)}")
+        ending = "\r" if line.endswith("\r") else ""
+        out.append(f"{indent}{SSE_DATA_PREFIX} {json.dumps(payload)}{ending}")
     if replaced == 0:
         return None
     return "\n".join(out)
