@@ -45,6 +45,8 @@ class TestNormalizeOrigin:
             "https://gw.example.com/path",
             "https://gw.example.com?q=1",
             "https://user:pw@gw.example.com",
+            "https://@gw.example.com",
+            "https://:@gw.example.com",
             "https://gw.example.com:99999",
             "gw.example.com",
         ],
