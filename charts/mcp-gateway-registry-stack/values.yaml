@@ -892,6 +892,7 @@ auth-server:
     # Tool-level access control (issue #1026)
     mcpToolsListFilterEnabled: true # Filter MCP tools/list JSON-RPC responses against per-user tool allowlist
     mcpProxyMaxBodyBytes: "2097152" # Max upstream tools/list body the proxy hop buffers; oversize returns HTTP 413
+    mcpProxyPropagateTraceContext: false # Send the proxy hop's own traceparent to the upstream MCP server (off by default)
     toolFilterAuditLogLevel: "INFO" # Audit log level for tool-prune events (DEBUG, INFO, WARNING)
     internalTokenTtlSeconds: "30" # Token lifetime (seconds); the replay-window cap (min 5)
     internalTokenLeewaySeconds: "5" # Clock-skew leeway (seconds) on token exp/iat

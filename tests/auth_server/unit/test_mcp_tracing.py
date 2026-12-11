@@ -32,6 +32,8 @@ from auth_server.observability.mcp_tracing import (  # noqa: E402
     authorization_outcome_for_status,
     classify_response,
     clean_attribute,
+    current_trace_claim,
+    parse_trace_claim,
     request_attributes,
 )
 
@@ -204,9 +206,17 @@ def spans() -> Iterator[InMemorySpanExporter]:
     # The middleware stack is built on the first request and cached; drop it so
     # the next request builds it with the instrumentation in place.
     server.app.middleware_stack = None
+    # The gateway's own call spans come from the global provider in production; give
+    # them this test's provider.
+    tracer_patch = patch(
+        "auth_server.observability.mcp_tracing.trace.get_tracer",
+        return_value=provider.get_tracer("test"),
+    )
+    tracer_patch.start()
     try:
         yield exporter
     finally:
+        tracer_patch.stop()
         FastAPIInstrumentor.uninstrument_app(server.app)
         FastAPIInstrumentor.instrument_app(server.app)
         server.app.middleware_stack = None
@@ -245,6 +255,7 @@ def _upstream(
 
 def _proxy_headers(
     virtual_backend: bool = False,
+    trace_context: dict | None = None,
 ) -> dict:
     from auth_server.internal_request_token import mint_mcp_proxy_token
 
@@ -254,6 +265,7 @@ def _proxy_headers(
         server_name=SERVER_NAME,
         upstream_url=UPSTREAM_URL,
         virtual_backend=virtual_backend,
+        trace_context=trace_context,
     )
     return {
         "X-Internal-Token": token,
@@ -283,6 +295,10 @@ def _post(
     stream_error: Exception | None = None,
     allow: bool = True,
     virtual_backend: bool = False,
+    trace_context: dict | None = None,
+    extra_headers: dict | None = None,
+    propagate: bool = False,
+    sent: list | None = None,
 ):
     stream_cm = AsyncMock()
     if stream_error is not None:
@@ -294,16 +310,20 @@ def _post(
     client.stream = MagicMock(return_value=stream_cm)
     with (
         patch("registry.utils.url_guard.shared_guarded_async_client", return_value=client),
+        patch.object(server.settings, "mcp_proxy_propagate_trace_context", propagate, create=True),
         _scope_repo(allow),
         patch.object(server, "_read_mcp_filter_enabled", return_value=False),
         patch.object(server, "_get_blocked_tools", new=AsyncMock(return_value=set())),
     ):
-        return TestClient(server.app, raise_server_exceptions=False).post(
+        response = TestClient(server.app, raise_server_exceptions=False).post(
             # A virtual route's path is exactly the registered server; a direct one may add /mcp.
             f"/mcp-proxy/{SERVER_NAME}" + ("" if virtual_backend else "/mcp"),
             json=body,
-            headers=_proxy_headers(virtual_backend),
+            headers={**_proxy_headers(virtual_backend, trace_context), **(extra_headers or {})},
         )
+        if sent is not None and client.stream.call_args is not None:
+            sent.append(dict(client.stream.call_args.kwargs["headers"]))
+        return response
 
 
 class TestMcpProxySpan:
@@ -458,3 +478,199 @@ class TestValidateSpanWrapper:
         assert attributes["mcp.method.name"] == "tools/call"
         assert attributes["gen_ai.tool.name"] == "get_weather"
         assert attributes["mcpgw.request.id"] == "rid-1"
+
+
+def _by_kind(
+    exporter: InMemorySpanExporter,
+    kind: SpanKind,
+    path_prefix: str = "",
+):
+    return [
+        s
+        for s in exporter.get_finished_spans()
+        if s.kind is kind and path_prefix in s.name + str(s.attributes)
+    ]
+
+
+class TestTraceClaim:
+    def test_round_trip(self) -> None:
+        context = parse_trace_claim({"t": "a" * 32, "s": "b" * 16, "f": "01"})
+        assert context is not None
+        assert (context.trace_id, context.span_id, bool(context.trace_flags.sampled)) == (
+            int("a" * 32, 16),
+            int("b" * 16, 16),
+            True,
+        )
+        assert context.is_remote
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            None,
+            "x",
+            [],
+            {},
+            {"t": "a" * 32, "s": "b" * 16},
+            {"t": "A" * 32, "s": "b" * 16, "f": "01"},
+            {"t": "a" * 31, "s": "b" * 16, "f": "01"},
+            {"t": "a" * 32, "s": "b" * 15, "f": "01"},
+            {"t": "a" * 32, "s": "b" * 16, "f": "1"},
+            {"t": "0" * 32, "s": "b" * 16, "f": "01"},
+            {"t": "a" * 32, "s": "0" * 16, "f": "01"},
+            {"t": 1, "s": 2, "f": 3},
+            {"t": "g" * 32, "s": "b" * 16, "f": "01"},
+        ],
+    )
+    def test_invalid_claims_are_dropped(self, raw: object) -> None:
+        assert parse_trace_claim(raw) is None
+
+    def test_no_claim_without_a_recording_span(self) -> None:
+        assert current_trace_claim() is None
+
+    def test_claim_matches_the_current_span(self) -> None:
+        provider = TracerProvider()
+        with provider.get_tracer("t").start_as_current_span("s") as span:
+            claim = current_trace_claim()
+            context = span.get_span_context()
+        assert claim == {
+            "t": f"{context.trace_id:032x}",
+            "s": f"{context.span_id:016x}",
+            "f": f"{int(context.trace_flags):02x}",
+        }
+
+    def test_token_carries_the_claim_when_given(self) -> None:
+        import jwt
+
+        claim = {"t": "a" * 32, "s": "b" * 16, "f": "01"}
+        token = _proxy_headers(trace_context=claim)["X-Internal-Token"]
+        assert jwt.decode(token, options={"verify_signature": False})["trace"] == claim
+
+    def test_token_omits_the_claim_when_not_given(self) -> None:
+        import jwt
+
+        token = _proxy_headers()["X-Internal-Token"]
+        assert "trace" not in jwt.decode(token, options={"verify_signature": False})
+
+
+class TestSpanLink:
+    CLAIM = {"t": "a" * 32, "s": "b" * 16, "f": "01"}
+
+    def test_proxy_span_links_to_the_validate_span(self, spans: InMemorySpanExporter) -> None:
+        reply = json.dumps({"jsonrpc": "2.0", "id": 7, "result": {}}).encode()
+        _post(_tool_call(), upstream=_upstream(reply), trace_context=self.CLAIM)
+        links = _server_span(spans, "/mcp-proxy").links
+        assert [
+            (f"{link.context.trace_id:032x}", f"{link.context.span_id:016x}") for link in links
+        ] == [("a" * 32, "b" * 16)]
+
+    def test_no_link_without_a_claim(self, spans: InMemorySpanExporter) -> None:
+        reply = json.dumps({"jsonrpc": "2.0", "id": 7, "result": {}}).encode()
+        _post(_tool_call(), upstream=_upstream(reply))
+        assert _server_span(spans, "/mcp-proxy").links == ()
+
+    def test_malformed_claim_is_ignored_and_the_call_still_works(
+        self, spans: InMemorySpanExporter
+    ) -> None:
+        reply = json.dumps({"jsonrpc": "2.0", "id": 7, "result": {}}).encode()
+        response = _post(
+            _tool_call(),
+            upstream=_upstream(reply),
+            trace_context={"t": "zz", "s": "b" * 16, "f": "01"},
+        )
+        assert response.status_code == 200
+        assert _server_span(spans, "/mcp-proxy").links == ()
+
+
+class TestUpstreamClientSpan:
+    def test_upstream_call_has_its_own_client_span(self, spans: InMemorySpanExporter) -> None:
+        reply = json.dumps({"jsonrpc": "2.0", "id": 7, "result": {}}).encode()
+        _post(_tool_call(), upstream=_upstream(reply))
+
+        (client_span,) = _by_kind(spans, SpanKind.CLIENT, "tools/call")
+        server_span = _server_span(spans, "/mcp-proxy")
+        assert client_span.name == "tools/call get_weather"
+        assert client_span.parent.span_id == server_span.context.span_id
+        assert client_span.attributes["gen_ai.tool.name"] == "get_weather"
+        assert client_span.attributes["mcpgw.forward.outcome"] == "success"
+        assert "mcpgw.request.id" not in client_span.attributes
+        assert client_span.status.status_code is not StatusCode.ERROR
+
+    def test_failed_call_marks_the_client_span(self, spans: InMemorySpanExporter) -> None:
+        _post(_tool_call(), stream_error=httpx.ReadTimeout("slow"))
+        (client_span,) = _by_kind(spans, SpanKind.CLIENT, "tools/call")
+        assert client_span.attributes["mcpgw.forward.outcome"] == "timeout"
+        assert client_span.status.status_code is StatusCode.ERROR
+
+    def test_no_client_span_when_nothing_is_forwarded(self, spans: InMemorySpanExporter) -> None:
+        _post(_tool_call(), upstream=_upstream(b"{}"), allow=False)
+        assert _by_kind(spans, SpanKind.CLIENT, "tools/call") == []
+
+    def test_method_without_a_tool_names_the_span_by_method(
+        self, spans: InMemorySpanExporter
+    ) -> None:
+        reply = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"tools": []}}).encode()
+        _post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, upstream=_upstream(reply))
+        assert [s.name for s in _by_kind(spans, SpanKind.CLIENT, "tools/list")] == ["tools/list"]
+
+
+class TestTraceparentToUpstream:
+    CLIENT_TRACEPARENT = "00-" + "1" * 32 + "-" + "2" * 16 + "-01"
+
+    def _reply(self) -> MagicMock:
+        return _upstream(json.dumps({"jsonrpc": "2.0", "id": 7, "result": {}}).encode())
+
+    def test_off_by_default_nothing_is_added(self, spans: InMemorySpanExporter) -> None:
+        sent: list = []
+        _post(_tool_call(), upstream=self._reply(), sent=sent)
+        assert "traceparent" not in {k.lower() for k in sent[0]}
+
+    def test_off_leaves_the_clients_own_header_alone(self, spans: InMemorySpanExporter) -> None:
+        sent: list = []
+        _post(
+            _tool_call(),
+            upstream=self._reply(),
+            sent=sent,
+            extra_headers={"traceparent": self.CLIENT_TRACEPARENT},
+        )
+        assert {k.lower(): v for k, v in sent[0].items()}["traceparent"] == self.CLIENT_TRACEPARENT
+
+    def test_on_sends_the_gateway_call_span(self, spans: InMemorySpanExporter) -> None:
+        sent: list = []
+        _post(_tool_call(), upstream=self._reply(), sent=sent, propagate=True)
+        (client_span,) = _by_kind(spans, SpanKind.CLIENT, "tools/call")
+        context = client_span.context
+        expected = (
+            f"00-{context.trace_id:032x}-{context.span_id:016x}-{int(context.trace_flags):02x}"
+        )
+        assert {k.lower(): v for k, v in sent[0].items()}["traceparent"] == expected
+
+    def test_on_replaces_the_clients_trace_context(self, spans: InMemorySpanExporter) -> None:
+        sent: list = []
+        _post(
+            _tool_call(),
+            upstream=self._reply(),
+            sent=sent,
+            propagate=True,
+            extra_headers={"traceparent": self.CLIENT_TRACEPARENT, "tracestate": "vendor=client"},
+        )
+        headers = {k.lower(): v for k, v in sent[0].items()}
+        assert headers["traceparent"] != self.CLIENT_TRACEPARENT
+        assert "tracestate" not in headers
+
+    def test_on_without_a_tracer_sends_the_clients_header_unchanged(self) -> None:
+        sent: list = []
+        _post(
+            _tool_call(),
+            upstream=self._reply(),
+            sent=sent,
+            propagate=True,
+            extra_headers={"traceparent": self.CLIENT_TRACEPARENT},
+        )
+        assert {k.lower(): v for k, v in sent[0].items()}["traceparent"] == self.CLIENT_TRACEPARENT
+
+    def test_gateway_tokens_still_never_reach_the_upstream(
+        self, spans: InMemorySpanExporter
+    ) -> None:
+        sent: list = []
+        _post(_tool_call(), upstream=self._reply(), sent=sent, propagate=True)
+        assert "x-internal-token" not in {k.lower() for k in sent[0]}

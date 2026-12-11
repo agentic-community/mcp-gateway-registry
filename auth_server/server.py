@@ -76,6 +76,8 @@ try:
         ForwardOutcome,
         McpSpanContext,
         authorization_outcome_for_status,
+        current_trace_claim,
+        parse_trace_claim,
     )
     from observability.meters import (
         audit_integrity_degraded_total,
@@ -94,6 +96,8 @@ except ImportError:
         ForwardOutcome,
         McpSpanContext,
         authorization_outcome_for_status,
+        current_trace_claim,
+        parse_trace_claim,
     )
     from auth_server.observability.meters import (
         audit_integrity_degraded_total,
@@ -1086,6 +1090,8 @@ def _attach_mcp_proxy_token(
                 if route_mode == "direct"
                 else ""
             ),
+            # The /validate span's identity, so /mcp-proxy can link its span to it.
+            trace_context=current_trace_claim(),
         )
     except ValueError as exc:
         logger.error(f"/validate: could not mint mcp-proxy token: {exc}")
@@ -1454,6 +1460,41 @@ def _read_mcp_proxy_max_body_bytes() -> int:
         logger.warning(f"Invalid MCP_PROXY_MAX_BODY_BYTES={raw!r}; using default {default_bytes}")
         return default_bytes
     return max(candidate, minimum_bytes)
+
+
+def _read_propagate_trace_context() -> bool:
+    """Whether the proxy hop sends its own ``traceparent`` to the upstream MCP server.
+
+    Off by default: a trace id tells a third-party backend that the call exists in
+    the operator's tracing system. Turn it on for backends that export spans
+    into the same tracing backend.
+    """
+    return bool(getattr(settings, "mcp_proxy_propagate_trace_context", False))
+
+
+def _with_gateway_traceparent(
+    headers: dict[str, str],
+    traceparent: str | None,
+) -> dict[str, str]:
+    """Replace the client's trace context with the gateway's own on the upstream request.
+
+    The upstream's spans then hang under the gateway's call span, not under the
+    client's. The client's ``tracestate`` described the client's trace, so it is
+    dropped with its ``traceparent``. ``baggage`` is left as the client sent it.
+    Nothing changes when the request is not being traced (``traceparent`` is None).
+
+    Args:
+        headers: The headers about to be sent upstream.
+        traceparent: The gateway call span's ``traceparent`` value, or None.
+
+    Returns:
+        A new header dict.
+    """
+    if traceparent is None:
+        return headers
+    kept = {k: v for k, v in headers.items() if k.lower() not in ("traceparent", "tracestate")}
+    kept["traceparent"] = traceparent
+    return kept
 
 
 def _read_mcp_proxy_timeout() -> float:
@@ -10332,6 +10373,7 @@ async def _mcp_proxy_hop(
         request_id=_audit_request_id_from_token(claims),
         protocol_version=request.headers.get("MCP-Protocol-Version"),
     )
+    mcp_trace.link_to(parse_trace_claim(claims.get("trace")))
     await _authorize_forwarded_mcp_body(
         registered_server,
         request_body,
@@ -10726,6 +10768,8 @@ async def _mcp_proxy_hop(
     )
 
     mcp_trace.upstream_started()
+    if _read_propagate_trace_context():
+        forward_headers = _with_gateway_traceparent(forward_headers, mcp_trace.traceparent())
     try:
         # Inside the try: a registration that claims the built-in identity with an
         # outbound URL that is not one of its exact URLs raises UrlValidationError,

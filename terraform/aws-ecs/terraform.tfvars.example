@@ -966,6 +966,13 @@ registry_api_token = "m3zT65wREARMVDToKosg_DgNkKqS_434hNxy3sslGPY"
 # (they inherit nginx's 60s default).
 # mcp_proxy_timeout = 30
 
+# Send the auth-server proxy hop's own W3C traceparent to the upstream MCP
+# server, so a backend that exports spans appears under the gateway's call span.
+# The client's traceparent and tracestate are replaced. Off by default: the
+# trace id tells a third-party backend that the call exists in your tracing
+# system. No effect without a tracer provider. Default: false
+# mcp_proxy_propagate_trace_context = false
+
 # Log level for tool-pruning audit lines during the launch window.
 # Valid values: "DEBUG", "INFO", "WARNING". Default "INFO" during launch;
 # flip to "DEBUG" after two quiet weeks in production.
