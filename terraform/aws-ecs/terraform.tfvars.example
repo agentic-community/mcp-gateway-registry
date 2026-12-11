@@ -708,6 +708,12 @@ registry_api_token = "m3zT65wREARMVDToKosg_DgNkKqS_434hNxy3sslGPY"
 # affected (peer ids are governed by the peer allowlist). Default: false
 # allow_caller_supplied_asset_id = false
 
+# Reject a skill registration (or an update that changes the SKILL.md URL) with
+# 400 when the SKILL.md frontmatter name differs from its folder or the registry
+# name, the description is empty, or the MCP Skills extension could not list it.
+# OFF by default. Default: false
+# skill_frontmatter_validation_enabled = false
+
 # ============================================================================
 # REGISTRATION GATE / ADMISSION CONTROL (Issue #809)
 # ============================================================================

@@ -7,7 +7,10 @@ supporting both github.com and enterprise GitHub instances.
 
 import logging
 import re
-from urllib.parse import urlparse
+from urllib.parse import (
+    unquote,
+    urlparse,
+)
 
 from registry.common.log_redaction import redact_url
 
@@ -304,3 +307,69 @@ def derive_resource_url(skill_md_url: str, resource_path: str) -> str:
 
     base = skill_md_url.rsplit("/", 1)[0]
     return f"{base}/{resource_path}"
+
+
+def _git_host_directory_segments(
+    hostname: str,
+    segments: list[str],
+) -> list[str]:
+    """Drop the owner, repository and ref from a git host's directory segments.
+
+    Args:
+        hostname: Lowercase URL hostname.
+        segments: Path segments of the directory that holds the file.
+
+    Returns:
+        The segments inside the repository. A branch or tag name that itself
+        contains a slash is read as one segment only for the
+        ``refs/heads/{branch}`` and ``refs/tags/{tag}`` forms, so such a ref
+        leaves part of its name behind.
+    """
+    if _is_raw_github_url(hostname):
+        rest = segments[2:]
+    elif len(segments) > 2 and segments[2] in ("blob", "raw"):
+        rest = segments[3:]
+    else:
+        return segments
+    if rest[:2] in (["refs", "heads"], ["refs", "tags"]):
+        return rest[3:]
+    return rest[1:]
+
+
+def skill_md_folder_name(
+    url: str,
+) -> str | None:
+    """Name the folder that holds the SKILL.md a URL points at.
+
+    Reads GitLab raw and API v4 file URLs, GitHub (public and enterprise) raw
+    and blob URLs, and any other URL by its parent path segment.
+
+    Args:
+        url: The SKILL.md URL, normally the raw URL.
+
+    Returns:
+        The folder name, or None when the file sits at the root of its
+        repository or host, where no folder names the skill.
+
+    Example:
+        >>> skill_md_folder_name("https://raw.githubusercontent.com/o/r/main/skills/pdf/SKILL.md")
+        'pdf'
+        >>> skill_md_folder_name("https://raw.githubusercontent.com/o/r/main/SKILL.md") is None
+        True
+    """
+    from .gitlab_url_utils import parse_gitlab_url
+
+    # A /-/raw/ URL's query and fragment are not part of its file path.
+    gitlab_url = url.split("#", 1)[0].split("?", 1)[0] if "/-/raw/" in url else url
+    gitlab = parse_gitlab_url(gitlab_url)
+    if gitlab is not None:
+        directory = [segment for segment in gitlab.file_dir.split("/") if segment]
+        return directory[-1] if directory else None
+
+    parsed = urlparse(url)
+    hostname = (parsed.hostname or "").lower()
+    segments = [unquote(segment) for segment in parsed.path.split("/") if segment]
+    directory = segments[:-1]
+    if _is_github_hostname(hostname):
+        directory = _git_host_directory_segments(hostname, directory)
+    return directory[-1] if directory else None

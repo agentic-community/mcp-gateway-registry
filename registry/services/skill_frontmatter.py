@@ -110,6 +110,28 @@ class McpFrontmatter(BaseModel):
     )
 
 
+class RegistrationFrontmatter(BaseModel):
+    """The SKILL.md frontmatter fields that registration checks and reads."""
+
+    has_block: bool = Field(
+        False,
+        description="True when the document starts with a ---frontmatter--- block",
+    )
+    parsed: bool = Field(
+        False,
+        description="True when the block was accepted as plain YAML data",
+    )
+    name: str | None = Field(None, description="Frontmatter name, stripped, None when blank")
+    description: str | None = Field(
+        None,
+        description="Frontmatter description, stripped, None when blank",
+    )
+    version: str | None = Field(
+        None,
+        description="Frontmatter version, or metadata.version when there is no top-level one",
+    )
+
+
 class _RejectedFrontmatter(ValueError):
     """The frontmatter is valid YAML but holds more than plain data.
 
@@ -633,6 +655,44 @@ def extract_skill_md_metadata(
     if result["name"]:
         result["name_slug"] = _name_slug(result["name"])
     return result
+
+
+def read_registration_frontmatter(
+    content: str,
+) -> RegistrationFrontmatter:
+    """Read the fields registration validates from the leading frontmatter block.
+
+    Unlike ``extract_skill_md_metadata`` this reads the leading ``---`` block
+    only, with no fenced-YAML, H1 or first-paragraph fallback, because the
+    Agent Skills format requires ``name`` and ``description`` in the
+    frontmatter itself. The version is the top-level ``version``, else
+    ``metadata.version``.
+
+    Args:
+        content: The SKILL.md document.
+
+    Returns:
+        The block's state and its ``name``, ``description`` and ``version``.
+    """
+    block = split_skill_md(content).frontmatter
+    if block is None:
+        return RegistrationFrontmatter()
+    data = load_skill_frontmatter(block)
+    if data is None:
+        return RegistrationFrontmatter(has_block=True)
+    fields = _metadata_fields(data)
+    version = fields.get("version")
+    if version is None:
+        nested = {k.lower(): v for k, v in data.items() if isinstance(k, str)}.get("metadata")
+        if isinstance(nested, dict):
+            version = _metadata_fields(nested).get("version")
+    return RegistrationFrontmatter(
+        has_block=True,
+        parsed=True,
+        name=fields.get("name"),
+        description=fields.get("description"),
+        version=version,
+    )
 
 
 def parse_frontmatter_for_mcp(

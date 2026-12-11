@@ -353,6 +353,19 @@ class Settings(BaseSettings):
         ),
     )
 
+    # SKILL.md frontmatter validation on skill register and update
+    skill_frontmatter_validation_enabled: bool = Field(
+        default=False,
+        description=(
+            "Reject a skill registration, or an update that changes the SKILL.md URL, "
+            "with 400 when the SKILL.md frontmatter name differs from its folder or "
+            "from the registry name, the description is empty, or the MCP Skills "
+            "extension could not list the frontmatter. OFF by default: the skill "
+            "registers and the extension skips it, with the reason in its MCP status. "
+            "The frontmatter version fill applies either way."
+        ),
+    )
+
     # Caller-supplied asset id (Issue #1276)
     allow_caller_supplied_asset_id: bool = Field(
         default=False,

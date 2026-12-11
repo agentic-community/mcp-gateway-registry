@@ -196,6 +196,10 @@ app:
   # Fail-closed: OFF by default (supplied id rejected, ids auto-generate).
   # Federation is not affected.
   allowCallerSuppliedAssetId: false
+  # Reject a skill registration (or a URL-changing update) with 400 when the SKILL.md
+  # frontmatter name differs from its folder or the registry name, the description is
+  # empty, or the MCP Skills extension could not list it. OFF by default.
+  skillFrontmatterValidationEnabled: false
   # Registration gate / admission control (issue #809)
   # Calls an external endpoint to approve or deny registrations and updates
   # BEFORE they are persisted. Fail-closed when gate is unreachable.

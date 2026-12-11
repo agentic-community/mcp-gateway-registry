@@ -21,7 +21,7 @@ from registry.utils.credential_encryption import encrypt_credential
 OLD_URL = "https://raw.githubusercontent.com/example/skills/old/SKILL.md"
 NEW_URL = "https://raw.githubusercontent.com/example/skills/new/SKILL.md"
 OLD_CONTENT = b"# Old skill\n"
-NEW_CONTENT = b"# Updated skill\n"
+NEW_CONTENT = b"---\nname: demo\ndescription: Updated skill\n---\n# Updated skill\n"
 RESOURCE_CONTENT = b"# Updated reference\n"
 RESOURCES = {"references": "reference", "scripts": "script", "agents": "agent", "assets": "asset"}
 

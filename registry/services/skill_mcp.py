@@ -27,6 +27,7 @@ from .skill_frontmatter import (
     MCP_PROBLEM_NO_FRONTMATTER,
     MCP_PROBLEM_TOO_LARGE,
     MCP_PROBLEM_UNPARSABLE,
+    parse_frontmatter_for_mcp,
 )
 
 # Configure logging with basicConfig
@@ -184,6 +185,40 @@ def _frontmatter_reason(
     if len(description) > MCP_MAX_DESCRIPTION_CHARS or _frontmatter_field_problem(frontmatter):
         return REASON_FRONTMATTER_INVALID
     return None
+
+
+def frontmatter_serve_problem(
+    skill_md: bytes,
+    registry_name: str,
+) -> str | None:
+    """Say why the Skills extension would skip this SKILL.md, else None.
+
+    Applies the listing rule for the frontmatter (``_frontmatter_reason``) to
+    the bytes about to be stored, so registration can refuse what listing
+    would otherwise skip without telling the registrant.
+
+    Args:
+        skill_md: The exact SKILL.md bytes.
+        registry_name: The name the skill is registered under.
+
+    Returns:
+        A one-line reason, or None when the frontmatter can be served.
+    """
+    parsed = parse_frontmatter_for_mcp(skill_md)
+    doc = {
+        "name": registry_name,
+        "content_integrity": {
+            "skill_md_frontmatter": parsed.frontmatter,
+            "skill_md_frontmatter_problem": problem_text(parsed.problem, parsed.detail),
+        },
+    }
+    reason = _frontmatter_reason(doc)
+    if reason is None:
+        return None
+    text = MCP_REASON_TEXTS.get(reason, reason)
+    if parsed.detail and reason == MCP_PROBLEM_AMBIGUOUS:
+        text = f"{text} (value: {parsed.detail})"
+    return text
 
 
 def _files_reason(
