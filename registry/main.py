@@ -122,6 +122,8 @@ from registry.utils.branding_files import (
     read_branding_file,
 )
 from registry.utils.index_html import (
+    MAX_TEMPLATE_CHARS,
+    check_root_path,
     read_branded_icons,
     render_index_html,
 )
@@ -1527,8 +1529,19 @@ def _build_cached_index_html() -> str | None:
     if not index_path.exists():
         return None
 
+    check_root_path(_ROOT_PATH)
+
     with open(index_path, encoding="utf-8") as f:
         html_content = f.read()
+
+    if len(html_content) > MAX_TEMPLATE_CHARS:
+        logger.error(
+            "index.html is %d characters, over the %d limit for the title and icon rewrite; "
+            "serving it unchanged",
+            len(html_content),
+            MAX_TEMPLATE_CHARS,
+        )
+        return None
 
     if not _ROOT_PATH:
         return html_content
