@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { CheckCircleIcon } from '@heroicons/react/24/outline';
 import { useUiTitle } from '../hooks/useUiTitle';
 import Button from '../components/Button';
+import BrandLogo from '../components/BrandLogo';
 
 const Logout: React.FC = () => {
   const navigate = useNavigate();
@@ -24,6 +25,9 @@ const Logout: React.FC = () => {
   return (
     <div className="min-h-screen bg-canvas flex flex-col justify-center py-12 sm:px-6 lg:px-8">
       <div className="sm:mx-auto sm:w-full sm:max-w-md">
+        <div className="mb-6 flex justify-center empty:hidden">
+          <BrandLogo brandedOnly />
+        </div>
         <div className="flex justify-center mb-6">
           <CheckCircleIcon className="h-16 w-16 text-success-500 dark:text-success-400" />
         </div>

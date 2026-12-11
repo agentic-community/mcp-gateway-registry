@@ -17,8 +17,9 @@ export interface BrandTheme {
 }
 
 export interface BrandingManifest {
-  logo: { light?: string; dark?: string; alt?: string };
+  logo: { light?: string; dark?: string; alt?: string; height?: number };
   favicon?: string;
+  appleTouchIcon?: string;
   themeColor: { light?: string; dark?: string };
   defaultMode?: ModeChoice;
   lockMode?: LockedMode;
@@ -37,6 +38,9 @@ const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 const MAX_THEMES = 8;
 const MAX_LABEL = 40;
 const MAX_ALT = 80;
+/** Logo height range in px. The header is 64px tall, so 48 leaves room above and below. */
+export const MIN_LOGO_HEIGHT = 16;
+export const MAX_LOGO_HEIGHT = 48;
 
 
 /**
@@ -60,6 +64,16 @@ export function isValidThemeId(id: unknown): id is string {
 
 function _imageFile(value: unknown): string | undefined {
   return typeof value === 'string' && FILE_NAME.test(value) && IMAGE_EXTENSION.test(value)
+    ? value
+    : undefined;
+}
+
+
+function _logoHeight(value: unknown): number | undefined {
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= MIN_LOGO_HEIGHT &&
+    value <= MAX_LOGO_HEIGHT
     ? value
     : undefined;
 }
@@ -124,8 +138,10 @@ export function parseBrandingManifest(raw: unknown): BrandingManifest {
       light: take('logo.light', logo.light, _imageFile(logo.light)),
       dark: take('logo.dark', logo.dark, _imageFile(logo.dark)),
       alt: take('logo.alt', logo.alt, _boundedText(logo.alt, MAX_ALT)),
+      height: take('logo.height', logo.height, _logoHeight(logo.height)),
     },
     favicon: take('favicon', source.favicon, _imageFile(source.favicon)),
+    appleTouchIcon: take('appleTouchIcon', source.appleTouchIcon, _imageFile(source.appleTouchIcon)),
     themeColor: {
       light: take('themeColor.light', themeColor.light, _hexColor(themeColor.light)),
       dark: take('themeColor.dark', themeColor.dark, _hexColor(themeColor.dark)),
@@ -153,7 +169,7 @@ export function parseBrandingManifest(raw: unknown): BrandingManifest {
           ),
   };
 
-  const known = ['version', 'logo', 'favicon', 'themeColor', 'defaultMode', 'lockMode', 'themes', 'defaultTheme'];
+  const known = ['version', 'logo', 'favicon', 'appleTouchIcon', 'themeColor', 'defaultMode', 'lockMode', 'themes', 'defaultTheme'];
   ignored.push(...Object.keys(source).filter((key) => !known.includes(key)));
   if (ignored.length > 0) {
     console.warn(`Branding manifest: ignored invalid or unknown keys: ${ignored.join(', ')}`);
