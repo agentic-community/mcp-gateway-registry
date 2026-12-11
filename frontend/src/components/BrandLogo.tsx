@@ -23,7 +23,8 @@ const BrandLogo: React.FC<BrandLogoProps> = ({ brandedOnly = false, className })
   const dark = manifest.logo.dark ?? manifest.logo.light;
   if (brandedOnly && !light && !dark) return null;
 
-  const height = manifest.logo.height;
+  // The height is for branded logos; the built-in square icon keeps its own size.
+  const height = light || dark ? manifest.logo.height : undefined;
   const style = height ? { height: `${height}px` } : undefined;
   const sizing = (branded: string | undefined) =>
     clsx(!height && 'h-9', 'shrink-0', branded ? 'w-auto max-w-[10rem] object-contain' : 'w-9');
