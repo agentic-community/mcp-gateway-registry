@@ -71,6 +71,12 @@ from starlette.background import BackgroundTask
 try:
     from auth_path_stats import flush_loop as auth_path_flush_loop
     from auth_path_stats import flush_once as auth_path_flush_once
+    from observability.mcp_tracing import (
+        AuthorizationOutcome,
+        ForwardOutcome,
+        McpSpanContext,
+        authorization_outcome_for_status,
+    )
     from observability.meters import (
         audit_integrity_degraded_total,
         record_generic_proxy_request,
@@ -83,6 +89,12 @@ try:
 except ImportError:
     from auth_server.auth_path_stats import flush_loop as auth_path_flush_loop
     from auth_server.auth_path_stats import flush_once as auth_path_flush_once
+    from auth_server.observability.mcp_tracing import (
+        AuthorizationOutcome,
+        ForwardOutcome,
+        McpSpanContext,
+        authorization_outcome_for_status,
+    )
     from auth_server.observability.meters import (
         audit_integrity_degraded_total,
         record_generic_proxy_request,
@@ -4355,8 +4367,39 @@ async def health_check():
     return {"status": "healthy", "service": "simplified-auth-server"}
 
 
+def _mcp_trace_of(
+    request: Request,
+) -> McpSpanContext:
+    """The request's span recorder, or a throwaway one when no wrapper made it."""
+    recorder = getattr(request.state, "mcp_trace", None)
+    return recorder if isinstance(recorder, McpSpanContext) else McpSpanContext()
+
+
 @app.get("/validate")
 async def validate_request(request: Request):
+    """Authorize a request for nginx, and record the outcome on the request's span.
+
+    The work is in ``_validate_request``. This wrapper only adds the MCP span
+    attributes (see ``auth_server.observability.mcp_tracing``) and never changes
+    the response or the exception.
+    """
+    mcp_trace = McpSpanContext()
+    request.state.mcp_trace = mcp_trace
+    try:
+        response = await _validate_request(request)
+    except HTTPException as exc:
+        mcp_trace.authorization = authorization_outcome_for_status(exc.status_code)
+        mcp_trace.finish(exc.status_code)
+        raise
+    except Exception:
+        mcp_trace.finish(500)
+        raise
+    mcp_trace.authorization = AuthorizationOutcome.ALLOWED
+    mcp_trace.finish(getattr(response, "status_code", None))
+    return response
+
+
+async def _validate_request(request: Request):
     """
     Validate a request by extracting configuration from headers and validating the bearer token.
 
@@ -4388,6 +4431,9 @@ async def validate_request(request: Request):
         request.headers.get("X-Correlation-ID") or request.headers.get("X-Request-ID")
     )
     mcp_session_id = request.headers.get("Mcp-Session-Id")
+    # The audit request id is signed into the hop token as ``rid``, so putting it on
+    # this span too is what lets a trace backend join the /validate and /mcp-proxy traces.
+    _mcp_trace_of(request).describe(request_id=request_id)
 
     try:
         # Extract headers
@@ -5374,6 +5420,13 @@ async def validate_request(request: Request):
                         ),
                     },
                 )
+
+            _mcp_trace_of(request).describe(
+                request_payload,
+                server=server_name,
+                route=registration["route_mode"],
+                protocol_version=request.headers.get("MCP-Protocol-Version"),
+            )
 
             # The synthetic connect tool is checked as tools/list, only on a
             # direct route nginx asserted (see _scope_check_target).
@@ -10123,6 +10176,42 @@ async def mcp_proxy(
     server_name: str,
     request: Request,
 ):
+    """Forward an MCP JSON-RPC POST to the upstream (see ``_mcp_proxy_hop``).
+
+    This wrapper adds the MCP attributes and the authorization and forwarding
+    outcomes to the request's span (see ``auth_server.observability.mcp_tracing``)
+    and never changes the response or the exception.
+    """
+    mcp_trace = McpSpanContext()
+    try:
+        response = await _mcp_proxy_hop(server_name, request, mcp_trace)
+    except HTTPException as exc:
+        if mcp_trace.authorization is None:
+            mcp_trace.authorization = authorization_outcome_for_status(exc.status_code)
+        if mcp_trace.forward is None:
+            mcp_trace.forward = ForwardOutcome.NOT_FORWARDED
+        mcp_trace.finish(exc.status_code)
+        raise
+    except Exception:
+        mcp_trace.finish(500)
+        raise
+    if mcp_trace.forwarded:
+        mcp_trace.classify(
+            response.status_code,
+            bytes(getattr(response, "body", b"") or b""),
+            _is_sse_content_type(response.media_type or ""),
+        )
+    else:
+        mcp_trace.forward = ForwardOutcome.LOCAL
+    mcp_trace.finish(response.status_code)
+    return response
+
+
+async def _mcp_proxy_hop(
+    server_name: str,
+    request: Request,
+    mcp_trace: McpSpanContext,
+):
     """Forward an MCP JSON-RPC POST to the upstream and optionally filter
     the tools/list result by the caller's tool allowlist.
 
@@ -10236,12 +10325,20 @@ async def mcp_proxy(
     # A token without the claim (minted before it existed) is not treated as
     # direct: the synthetic connect tool exemption fails closed.
     direct_route = claims.get("virtual_backend") is False
+    mcp_trace.describe(
+        incoming_payload,
+        server=registered_server,
+        route=_mcp_route_label(claims.get("virtual_backend")),
+        request_id=_audit_request_id_from_token(claims),
+        protocol_version=request.headers.get("MCP-Protocol-Version"),
+    )
     await _authorize_forwarded_mcp_body(
         registered_server,
         request_body,
         user_scopes,
         direct_route=direct_route,
     )
+    mcp_trace.authorization = AuthorizationOutcome.ALLOWED
 
     # A streaming-only method cannot go through the buffered path below. Answer
     # it here, after authorization and before the egress vend and the upstream
@@ -10628,6 +10725,7 @@ async def mcp_proxy(
         shared_guarded_async_client,
     )
 
+    mcp_trace.upstream_started()
     try:
         # Inside the try: a registration that claims the built-in identity with an
         # outbound URL that is not one of its exact URLs raises UrlValidationError,
@@ -10685,6 +10783,7 @@ async def mcp_proxy(
                         len(exc.partial),
                         len(complete_bytes),
                     )
+                    mcp_trace.forward = ForwardOutcome.TRANSPORT_ERROR
                     raise HTTPException(
                         status_code=502,
                         detail="Upstream MCP server error",
@@ -10713,12 +10812,14 @@ async def mcp_proxy(
             redact_url(upstream_url),
             exc,
         )
+        mcp_trace.forward = ForwardOutcome.BLOCKED
         raise HTTPException(
             status_code=502,
             detail="Upstream MCP server blocked by egress policy",
         ) from exc
     except httpx.TimeoutException as exc:
         logger.error(f"mcp_proxy: upstream timeout for {redact_url(upstream_url)}: {exc}")
+        mcp_trace.forward = ForwardOutcome.TIMEOUT
         raise HTTPException(
             status_code=504,
             detail="Upstream MCP server timed out",
@@ -10728,16 +10829,20 @@ async def mcp_proxy(
             f"mcp_proxy: upstream response for {redact_url(upstream_url)} not complete "
             f"after the {proxy_timeout}s overall deadline"
         )
+        mcp_trace.forward = ForwardOutcome.TIMEOUT
         raise HTTPException(
             status_code=504,
             detail="Upstream MCP server timed out",
         ) from exc
     except httpx.HTTPError as exc:
         logger.error(f"mcp_proxy: upstream error for {redact_url(upstream_url)}: {exc}")
+        mcp_trace.forward = ForwardOutcome.TRANSPORT_ERROR
         raise HTTPException(
             status_code=502,
             detail="Upstream MCP server error",
         ) from exc
+    finally:
+        mcp_trace.upstream_finished()
 
     is_sse_response = _is_sse_content_type(content_type)
     should_filter = _should_filter_tools_list(
@@ -10847,6 +10952,17 @@ async def mcp_proxy(
         parsed["result"] = result
 
     return JSONResponse(content=parsed, status_code=status_code, headers=response_headers)
+
+
+def _mcp_route_label(
+    virtual_backend: object,
+) -> str | None:
+    """Name the route kind a hop token asserts: direct, virtual, or unknown (legacy token)."""
+    if virtual_backend is True:
+        return "virtual"
+    if virtual_backend is False:
+        return "direct"
+    return None
 
 
 def _should_rewrite_mcp_apps_ui_domain(

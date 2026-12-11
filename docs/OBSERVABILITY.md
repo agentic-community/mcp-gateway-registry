@@ -10,6 +10,7 @@ investigations operators most often need to run.
 - [Configuration](#configuration)
 - [Metric inventory](#metric-inventory)
 - [Query cookbook](#query-cookbook)
+- [MCP spans](#mcp-spans)
 - [Verifying the migration is working](#verifying-the-migration-is-working)
 - [Troubleshooting](#troubleshooting)
 
@@ -958,6 +959,42 @@ Don't set `OTEL_EXPORTER_PROMETHEUS_HOST`, don't set `OTEL_EXPORTER_OTLP_ENDPOIN
 The bootstrap helpers will detect the unset state and leave the SDK in
 NoOp mode. Every `Counter.add()` and `Histogram.record()` call across the
 codebase becomes a zero-cost no-op.
+
+## MCP spans
+
+The auth server's HTTP spans come from the FastAPI auto-instrumentation. Two of them carry an MCP call: `GET /validate`, the authorization check nginx makes before it forwards a request, and `POST /mcp-proxy/{server_name}`, the hop that forwards the request to the MCP server. The gateway adds MCP attributes to those two spans, so you can search and group by method, tool and server, and tell a tool that failed from an HTTP 200. Nothing changes without a tracer provider: with no `OTEL_EXPORTER_OTLP_ENDPOINT` (or another exporter), the attributes are not computed.
+
+| Attribute | Set on | Meaning |
+|---|---|---|
+| `mcp.method.name` | both | JSON-RPC method, such as `tools/call` or `tools/list`. |
+| `gen_ai.tool.name` | both | Tool name, for `tools/call`. |
+| `gen_ai.operation.name` | both | `execute_tool`, for `tools/call`. |
+| `gen_ai.prompt.name` | both | Prompt name, for `prompts/get`. |
+| `jsonrpc.request.id` | both | The request's JSON-RPC `id`, as a string. |
+| `mcp.protocol.version` | both | The `MCP-Protocol-Version` header, when the client sends one. |
+| `mcpgw.server` | both | The registered server path that authorization matched. |
+| `mcpgw.route` | both | `direct`, or `virtual` for a backend hop of a virtual server. |
+| `mcpgw.request.id` | both | The gateway's audit request id. The `/validate` span and its `/mcp-proxy` span carry the same value, so you can join the two traces on it. It equals the `request_id` of the `/validate` MCP access audit record, so a span can be matched to its audit record. |
+| `mcpgw.authorization.outcome` | both | `allowed`, `denied` (403) or `unauthenticated` (401). |
+| `mcpgw.forward.outcome` | `/mcp-proxy` | `success`, `mcp_error` (the reply has a JSON-RPC `error`), `tool_error` (the reply has `result.isError`), `upstream_http_error`, `timeout`, `transport_error`, `blocked` (the egress guard refused the destination), `local` (the gateway answered itself, for example a consent prompt) or `not_forwarded` (refused before any upstream call). |
+| `mcpgw.upstream.duration_ms` | `/mcp-proxy` | Time spent on the upstream call. The span's own duration includes authorization, credential vending and filtering. |
+| `rpc.status_code` | `/mcp-proxy` | The JSON-RPC error code, when the reply carries one. |
+| `error.type` | both | Set only on failure: the JSON-RPC error code, the outcome name (`timeout`, `tool_error`, `denied`, ...) or the HTTP status of a 5xx. The span status is `ERROR` too. |
+
+### What is not recorded
+
+Only metadata is attached. The gateway never records tool arguments, results, resource URIs, prompt variables, the `Mcp-Session-Id`, tokens or other credentials, or the caller's identity. Values that come from the client (method, tool and prompt names, ids) have control characters removed and are cut to 128 characters. The span name stays the HTTP route, so span names have low cardinality; group by `mcp.method.name` and `gen_ai.tool.name` instead.
+
+### Which routes are covered
+
+Every MCP request goes through `/validate` and then `/mcp-proxy`, so every route is covered the same way:
+
+- **Direct routes** (`/<server>/mcp`): one `/validate` span and one `/mcp-proxy` span, with `mcpgw.route=direct`.
+- **Virtual servers**: one `/validate` span for the client's request, then one `/mcp-proxy` span for each backend the virtual router calls, with `mcpgw.route=virtual` and the backend's `mcpgw.server`. A merged `tools/list` produces several `/mcp-proxy` spans.
+- **Gateway-answered calls** (consent prompts, unsupported streaming methods): the `/mcp-proxy` span has `mcpgw.forward.outcome=local` and no upstream duration.
+- **Not covered:** non-MCP generic proxy requests get the authorization outcome only. A SaaS backend that exports no spans appears only as the gateway's `mcpgw.upstream.duration_ms`.
+
+`/validate` and `/mcp-proxy` are still separate traces, because nginx makes them as two HTTP requests. Join them on `mcpgw.request.id`.
 
 ## Adding a graphical trace UI
 
