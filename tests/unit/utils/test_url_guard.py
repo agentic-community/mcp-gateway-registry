@@ -50,6 +50,7 @@ def _settings(
     ssrf_allowed_cidrs="",
     gateway_proxy_allow_private_targets=False,
     egress_oauth_trusted_idp_hosts="",
+    builtin_proxy_allowed_query_params="",
 ):
     s = MagicMock()
     s.github_extra_hosts = github_extra_hosts
@@ -57,6 +58,7 @@ def _settings(
     s.ssrf_allowed_cidrs = ssrf_allowed_cidrs
     s.gateway_proxy_allow_private_targets = gateway_proxy_allow_private_targets
     s.egress_oauth_trusted_idp_hosts = egress_oauth_trusted_idp_hosts
+    s.builtin_proxy_allowed_query_params = builtin_proxy_allowed_query_params
     return s
 
 
@@ -779,6 +781,172 @@ class TestBuiltinExactOutboundIdentity:
             )
             is url_guard.BUILTIN_AIREGISTRY_TOOLS_PROFILE
         )
+
+
+class TestBuiltinQueryParamAllowlist:
+    """BUILTIN_PROXY_ALLOWED_QUERY_PARAMS widens the identity match by name only."""
+
+    BUILTIN: str = "http://mcpgw-server:8003/mcp"
+
+    def _validate(self, url: str, allowed: str = ""):
+        with patch.object(
+            url_guard, "settings", _settings(builtin_proxy_allowed_query_params=allowed)
+        ):
+            with patch.object(url_guard.socket, "getaddrinfo", _resolve_to("172.18.0.7")):
+                return url_guard.validate_url(
+                    url, profile=url_guard.BUILTIN_AIREGISTRY_TOOLS_PROFILE
+                )
+
+    def test_no_query_still_accepted_with_an_empty_allowlist(self):
+        assert self._validate(self.BUILTIN) == ["172.18.0.7"]
+
+    def test_allowlisted_parameter_is_accepted(self):
+        assert self._validate(f"{self.BUILTIN}?codemode=false", allowed="codemode") == [
+            "172.18.0.7"
+        ]
+
+    def test_allowlisted_parameter_without_a_value_is_accepted(self):
+        assert self._validate(f"{self.BUILTIN}?codemode", allowed="codemode") == ["172.18.0.7"]
+
+    def test_two_allowlisted_parameters_are_accepted(self):
+        assert self._validate(
+            f"{self.BUILTIN}?codemode=false&trace=1", allowed="codemode, trace"
+        ) == ["172.18.0.7"]
+
+    def test_unlisted_parameter_rejected_with_the_default_empty_allowlist(self):
+        with pytest.raises(UrlValidationError, match="exact outbound identity"):
+            self._validate(f"{self.BUILTIN}?tenant=other")
+
+    def test_allowlisted_parameter_rejected_with_the_default_empty_allowlist(self):
+        with pytest.raises(UrlValidationError, match="exact outbound identity"):
+            self._validate(f"{self.BUILTIN}?codemode=false")
+
+    def test_unlisted_parameter_rejected_when_another_name_is_allowlisted(self):
+        with pytest.raises(UrlValidationError, match="exact outbound identity"):
+            self._validate(f"{self.BUILTIN}?tenant=other", allowed="codemode")
+
+    def test_mix_of_allowlisted_and_unlisted_is_rejected(self):
+        with pytest.raises(UrlValidationError, match="exact outbound identity"):
+            self._validate(f"{self.BUILTIN}?codemode=false&tenant=other", allowed="codemode")
+
+    # An element whose name is allowlisted is removed whole, so nothing inside
+    # it may read as a second parameter. Only the name is matched against the
+    # list, so the rest of the element is checked for ambiguity instead.
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "codemode=false;tenant=other",  # raw legacy separator
+            "codemode=a=b;tenant=other",  # legacy separator after a second '='
+            "codemode=false%3Btenant=other",  # encoded ';'
+            "codemode=false%3btenant=other",  # encoded ';', lower-case hex
+            "codemode=false%26tenant=other",  # encoded '&'
+            "codemode=false%26tenant%3Dother",  # encoded '&' and '='
+            "codemode=false%0Atenant=other",  # encoded newline
+            "codemode=false%09tenant=other",  # encoded tab
+            "codemode=false%00tenant=other",  # encoded NUL
+            "codemode=false%0Btenant=other",  # encoded vertical tab
+            "codemode=false%C2%A0tenant=other",  # encoded non-ASCII whitespace
+            "codemode=false%A0tenant=other",  # not valid UTF-8, so decoders disagree
+            "codemode=false+tenant=other",  # '+' is a space to parse_qsl
+            "codemode=false tenant=other",  # raw space
+            "codemode=false\x00tenant=other",  # raw NUL
+            "codemode=false\x0btenant=other",  # raw vertical tab
+            "codemode=false\xa0tenant=other",  # raw non-ASCII whitespace
+            "code+mode=false",  # '+' in the name
+            "code mode=false",  # raw space in the name
+        ],
+    )
+    def test_nothing_rides_a_second_parameter_out_on_an_allowlisted_name(self, query):
+        with pytest.raises(UrlValidationError, match="separator, control character or whitespace"):
+            self._validate(f"{self.BUILTIN}?{query}", allowed="codemode")
+
+    @pytest.mark.parametrize("raw", ["\t", "\n", "\r"])
+    def test_urlsplit_strips_tab_and_newline_before_the_guard_sees_them(self, raw):
+        # Pinned because the deny above would otherwise look like the thing
+        # stopping these: urlsplit removes them, so no second parameter
+        # survives into the query at all and one parameter is left behind.
+        normalized = url_guard.normalize_url_identity(
+            f"{self.BUILTIN}?codemode=false{raw}tenant=other"
+        )
+        assert normalized == f"{self.BUILTIN}?codemode=falsetenant=other"
+
+    def test_an_ambiguous_element_denies_rather_than_silently_failing_the_match(self):
+        # The deny must not be mistaken for the ordinary identity mismatch: an
+        # operator needs to see that the query was unreadable, not that the
+        # destination was wrong.
+        with pytest.raises(UrlValidationError) as excinfo:
+            self._validate(f"{self.BUILTIN}?codemode=false%26tenant=other", allowed="codemode")
+        assert "exact outbound identity" not in excinfo.value.reason
+
+    def test_an_ambiguous_element_error_repeats_no_value(self):
+        with pytest.raises(UrlValidationError) as excinfo:
+            self._validate(f"{self.BUILTIN}?codemode=s3cret%26tenant=other", allowed="codemode")
+        assert "s3cret" not in excinfo.value.reason
+
+    def test_allowlist_is_case_sensitive(self):
+        with pytest.raises(UrlValidationError, match="exact outbound identity"):
+            self._validate(f"{self.BUILTIN}?CodeMode=false", allowed="codemode")
+
+    def test_repeated_parameter_name_denies(self):
+        with pytest.raises(UrlValidationError, match="'codemode' is repeated"):
+            self._validate(f"{self.BUILTIN}?codemode=false&codemode=true", allowed="codemode")
+
+    @pytest.mark.parametrize("query", ["&codemode=false", "codemode=false&", "=x&codemode=false"])
+    def test_blank_parameter_name_denies(self, query):
+        with pytest.raises(UrlValidationError, match="blank name"):
+            self._validate(f"{self.BUILTIN}?{query}", allowed="codemode")
+
+    @pytest.mark.parametrize("name", ["code%6Dode", "code/mode", "code:mode"])
+    def test_non_token_parameter_name_denies(self, name):
+        # A '+' or a raw space in a name denies too, but as an ambiguous
+        # element, which is checked first; those live in the test above.
+        with pytest.raises(UrlValidationError, match="not a plain token"):
+            self._validate(f"{self.BUILTIN}?{name}=false", allowed="codemode")
+
+    def test_error_message_never_carries_the_parameter_value(self):
+        with pytest.raises(UrlValidationError) as excinfo:
+            self._validate(f"{self.BUILTIN}?codemode=s3cret&codemode=s3cret", allowed="codemode")
+        assert "s3cret" not in excinfo.value.reason
+
+    def test_allowlist_cannot_reopen_a_different_path(self):
+        with pytest.raises(UrlValidationError, match="exact outbound identity"):
+            self._validate("http://mcpgw-server:8003/other?codemode=false", allowed="codemode")
+
+    def test_allowlist_cannot_reopen_a_different_host(self):
+        with pytest.raises(UrlValidationError):
+            self._validate("http://other.example/mcp?codemode=false", allowed="codemode")
+
+    def test_ordinary_proxy_profile_is_unaffected(self):
+        assert url_guard.PROXY_PROFILE.allowed_query_param_factory is None
+
+    def test_setting_defaults_to_empty(self):
+        from registry.core.config import Settings
+
+        assert Settings.model_fields["builtin_proxy_allowed_query_params"].default == ""
+
+    def test_names_keep_their_case_and_lose_surrounding_whitespace(self):
+        assert url_guard._parse_query_param_names(" codeMode , trace ,, ") == frozenset(
+            {"codeMode", "trace"}
+        )
+
+    def test_a_non_string_setting_tolerates_nothing(self):
+        with patch.object(url_guard, "settings", MagicMock()):
+            assert url_guard._builtin_proxy_allowed_query_params() == frozenset()
+
+    def test_a_query_is_never_tolerated_on_profile_selection(self):
+        # Profile selection compares the registered and outbound identities,
+        # which are both derived from the registration and never carry the
+        # client's query. It stays strict.
+        with patch.object(
+            url_guard, "settings", _settings(builtin_proxy_allowed_query_params="codemode")
+        ):
+            with pytest.raises(UrlValidationError, match="exact built-in"):
+                url_guard.proxy_profile_for_entity_target(
+                    "mcp_server",
+                    "/airegistry-tools/",
+                    "http://mcpgw-server:8003/",
+                    f"{self.BUILTIN}?codemode=false",
+                )
 
 
 class TestCredentialedOAuthProfile:

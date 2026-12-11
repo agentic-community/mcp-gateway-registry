@@ -1817,6 +1817,12 @@ variable "ssrf_allowed_cidrs" {
   default     = ""
 }
 
+variable "builtin_proxy_allowed_query_params" {
+  description = "Comma-separated query parameter names the built-in airegistry-tools and OpenAPI MCP proxy profiles ignore when matching an outbound URL against their exact identity (e.g. \"codemode\", which some MCP clients append to every call). Names are case sensitive and must be plain unreserved tokens. Only the name is matched against this list, and the whole element has to be readable exactly one way before it is ignored, so one that contains or decodes to a separator, a control character or whitespace is refused. Any other parameter still fails the match, and the full query is forwarded to the backend unchanged. Applied in the registry (health check) and the auth-server (MCP proxy hop), which must agree. Empty tolerates no query string at all."
+  type        = string
+  default     = ""
+}
+
 variable "egress_forward_proxy_enabled" {
   description = "Route SSRF-guarded egress through the forward proxy named in HTTPS_PROXY / HTTP_PROXY, for targets that resolve exclusively to public addresses. Needed where the tasks have no direct internet egress. Internal targets stay direct and IP-pinned. Relaxes DNS-rebinding protection for public destinations only, so it is opt-in. See docs/forward-proxy-egress.md."
   type        = bool
@@ -2102,9 +2108,10 @@ variable "auth_server_extra_env" {
         "SSRF_ALLOWED_HOSTS",
         "SSRF_ALLOWED_CIDRS",
         "GATEWAY_PROXY_ALLOW_PRIVATE_TARGETS",
+        "BUILTIN_PROXY_ALLOWED_QUERY_PARAMS",
       ], upper(trimspace(entry.name)))
     ])
-    error_message = "auth_server_extra_env must not override Terraform-managed generic-proxy, metadata-hardening or SSRF allowlist variables (SSRF_ALLOWED_HOSTS, SSRF_ALLOWED_CIDRS, GATEWAY_PROXY_ALLOW_PRIVATE_TARGETS); use the canonical variables instead."
+    error_message = "auth_server_extra_env must not override Terraform-managed generic-proxy, metadata-hardening or SSRF allowlist variables (SSRF_ALLOWED_HOSTS, SSRF_ALLOWED_CIDRS, GATEWAY_PROXY_ALLOW_PRIVATE_TARGETS, BUILTIN_PROXY_ALLOWED_QUERY_PARAMS); use the canonical variables instead."
   }
 }
 
