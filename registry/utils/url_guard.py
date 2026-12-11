@@ -469,6 +469,26 @@ _RESERVED_MONITORING_PATH_NAMES: frozenset[str] = frozenset(
     }
 )
 
+# Exact-match locations the bundled templates (docker/nginx_rev_proxy_*.conf)
+# declare themselves, without their {{ROOT_PATH}} prefix. A root-endpoint
+# server's bare-path `location =` block must never duplicate one: nginx refuses
+# to load a config with two identical exact-match locations, so a single server
+# registered at such a path would take the whole gateway config down. The
+# template keeps serving these URIs itself (``/api/auth/me`` goes to the
+# registry's auth endpoint), so a server registered at one would hand out a URL
+# that never reaches its backend. validate_server_path reserves them.
+TEMPLATE_EXACT_LOCATIONS: frozenset[str] = frozenset(
+    {
+        "/502.html",
+        "/_egress_internal/egress-token",
+        "/_egress_internal/generic-upstream-headers",
+        "/api/auth/me",
+        "/favicon.ico",
+        "/oauth2/egress/callback",
+        "/validate",
+    }
+)
+
 # The only implicit private-host trust in the product: the bundled
 # airegistry-tools MCP server. Trust is selected only when ALL three identity
 # dimensions match (MCP entity type, registered path, normalized full target).
@@ -1835,6 +1855,12 @@ def validate_server_path(
     A path whose first segment is ``branding`` is also rejected: that prefix is
     the public UI branding route, which a server location block would shadow.
 
+    A path that normalizes to one of the bundled nginx template's exact-match
+    locations (see :data:`TEMPLATE_EXACT_LOCATIONS`, e.g. ``/api/auth/me``) is
+    also rejected: the template serves that URI itself, so a root-endpoint
+    server there gets no bare-path location and its advertised URL reaches the
+    gateway's own route instead of the server.
+
     Args:
         path: The server path (e.g. ``/github``).
 
@@ -1842,7 +1868,8 @@ def validate_server_path(
         UrlValidationError: If the path is empty, contains disallowed nginx
             metacharacters, normalizes to an empty (slashes-only) path,
             normalizes to a reserved cross-server wildcard or monitoring-route
-            name, or starts with the reserved ``branding`` segment.
+            name, starts with the reserved ``branding`` segment, or is one of
+            the nginx template's exact-match locations.
     """
     if not path or not isinstance(path, str):
         raise UrlValidationError(str(path), "server path is empty or not a string")
@@ -1888,6 +1915,16 @@ def validate_server_path(
             path,
             f"server path '{normalized}' is reserved (the '/{BRANDING_PATH_SEGMENT}' "
             "prefix serves the UI branding files)",
+        )
+
+    # The bundled nginx template declares `location = <path>` for these URIs and
+    # serves them itself (issue #2104). A root-endpoint server there cannot get
+    # its own bare-path location, so its URL would reach the gateway's route.
+    if f"/{normalized}".lower() in TEMPLATE_EXACT_LOCATIONS:
+        raise UrlValidationError(
+            path,
+            f"server path '{normalized}' is reserved (the nginx template serves "
+            f"'/{normalized}' itself)",
         )
 
 
