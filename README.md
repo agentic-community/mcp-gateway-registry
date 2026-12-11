@@ -1,6 +1,6 @@
 <!-- Budget: 350 lines max (CI-enforced). Feature announcements -> docs/overview/feature-release-highlights.md (top 3 mirrored here). Structure rationale -> docs/design/theory-of-the-system.md#6-how-to-change-this-system-without-breaking-its-theory -->
 > [!CAUTION]
-> **Upgrading to 1.40.0 and you use Keycloak? Back up the Keycloak database first.** Release 1.40.0 moves Keycloak to 26.8.2, which migrates its database on first start, and you cannot undo that migration. The backup commands for Docker Compose, Helm and Amazon ECS are at the top of the [1.40.0 breaking changes](docs/release-notes/1.40.0.md#breaking-changes), and the full steps are in [Upgrading to 1.40.0](docs/upgrade-to-1.40.0.md).
+> **Upgrading from a release before 1.40.0 and you use Keycloak? Back up the Keycloak database first.** From 1.40.0, Keycloak runs version 26.8.2, which migrates its database on first start, and you cannot undo that migration. The backup commands for Docker Compose, Helm and Amazon ECS are at the top of the [1.40.0 breaking changes](docs/release-notes/1.40.0.md#breaking-changes), and the full steps are in [Upgrading to 1.40.0](docs/upgrade-to-1.40.0.md).
 
 <div align="center">
 <picture>
