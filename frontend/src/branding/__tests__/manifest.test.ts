@@ -43,6 +43,41 @@ describe('parseBrandingManifest', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('logo.light'));
   });
 
+  it.each([16, 36, 48])('keeps a logo height of %i', (height) => {
+    const manifest = parseBrandingManifest({ logo: { light: 'logo.svg', height } });
+    expect(manifest.logo.height).toBe(height);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['below the minimum', 15],
+    ['above the maximum', 49],
+    ['a fraction', 36.5],
+    ['a string', '36'],
+    ['a CSS length', '36px'],
+    ['negative', -36],
+    ['not finite', Infinity],
+  ])('drops a logo height that is %s', (_label, height) => {
+    const manifest = parseBrandingManifest({ logo: { light: 'logo.svg', height } });
+    expect(manifest.logo.height).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('logo.height'));
+  });
+
+  it('keeps an apple touch icon file name', () => {
+    expect(parseBrandingManifest({ appleTouchIcon: 'touch.png' }).appleTouchIcon).toBe('touch.png');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a URL', 'https://evil.example/touch.png'],
+    ['a path', 'img/touch.png'],
+    ['a non-image', 'touch.js'],
+  ])('drops an apple touch icon given as %s', (_label, value) => {
+    const manifest = parseBrandingManifest({ appleTouchIcon: value });
+    expect(manifest.appleTouchIcon).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('appleTouchIcon'));
+  });
+
   it('rejects reserved and malformed theme ids and caps the list', () => {
     const themes = [
       { id: 'dark', label: 'Dark' },

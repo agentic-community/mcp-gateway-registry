@@ -4,6 +4,8 @@ You can reskin the registry UI for a deployment without rebuilding the image. Yo
 
 The UI title is a separate setting, `UI_TITLE`. The branding folder does not change it.
 
+The registry writes the UI title, the favicon and the Apple touch icon into the page it serves, before the browser runs any JavaScript. The browser tab, the bookmark title, the meta description, the header and the sign-in heading show your title from the first paint, not the built-in "AI Gateway & Registry". This applies to every deployment, with or without `ROOT_PATH`. The registry HTML-escapes the title, and reads `manifest.json` on every page load, so a changed favicon shows without a restart.
+
 ## What goes in the folder
 
 The folder is flat: no subdirectories. Every file is optional; a deployment with no branding gets the default look.
@@ -22,8 +24,9 @@ File names must start with a letter or digit and contain only letters, digits, `
 ```json
 {
   "version": 1,
-  "logo": { "light": "logo-light.svg", "dark": "logo-dark.svg", "alt": "Acme" },
+  "logo": { "light": "logo-light.svg", "dark": "logo-dark.svg", "alt": "Acme", "height": 28 },
   "favicon": "favicon.svg",
+  "appleTouchIcon": "apple-touch-icon.png",
   "themeColor": { "light": "#ffffff", "dark": "#1d2939" },
   "defaultMode": "system",
   "lockMode": null,
@@ -34,9 +37,11 @@ File names must start with a letter or digit and contain only letters, digits, `
 
 | Key | Meaning |
 |---|---|
-| `logo.light`, `logo.dark` | Header logo for each mode, as a file name in the folder. If you give only one, the UI uses it in both modes. A logo can be a wordmark: the header keeps its aspect ratio, 36px tall and at most 160px wide. |
+| `logo.light`, `logo.dark` | Logo for each mode, as a file name in the folder. The UI shows it in the header and above the heading on the sign-in and sign-out pages. If you give only one, the UI uses it in both modes. A logo can be a wordmark: the UI keeps its aspect ratio, at most 160px wide. A deployment with no branded logo shows the built-in icon in the header and no logo on the sign-in and sign-out pages. |
+| `logo.height` | Logo height in px, a whole number from 16 to 48. The default is 36. Use it to shrink a wordmark without padding the image. It applies to the header and to the sign-in and sign-out pages. |
 | `logo.alt` | Alt text for the logo. Leave it out when the logo only repeats the UI title next to it. |
 | `favicon` | Browser tab icon, as a file name in the folder. |
+| `appleTouchIcon` | Icon for an iOS home-screen shortcut, as a file name in the folder. A 180px PNG works best. Optional; without it the built-in icon stays. |
 | `themeColor` | Hex color of the browser's address bar and title bar on mobile, per mode. |
 | `defaultMode` | `light`, `dark` or `system`. Applies until a user picks Light, Dark or System in the Appearance menu. System follows live OS changes and overrides this default across reloads. |
 | `lockMode` | `light` or `dark` forces that mode and hides the mode choices. `null` (the default) leaves the choice to the user. |
@@ -228,6 +233,9 @@ Only the people who deploy the registry should supply the branding folder. It ge
 | Selected items or error banners keep the old color in dark mode | `--color-accent-soft` and `--color-danger*` hold fixed values. Recompute them (see [Values that do not follow the color scales](#values-that-do-not-follow-the-color-scales)). |
 | Grays change hue when a user turns on high contrast | High contrast swaps in the default grays. Add your own `html.high-contrast:not(.dark)` and `html.high-contrast.dark` rules (see [High contrast](#high-contrast)). |
 | Changing `--radius-card` does not round the dashboard cards | Those cards and most dialogs keep fixed corners (see [Corners and fonts](#corners-and-fonts)). |
+| The browser tab still shows "AI Gateway & Registry" | `UI_TITLE` is not set on the registry, or an older registry image or a proxy cache is serving the page. Check `curl -s <registry-url>/login \| grep -i '<title>'`. |
+| The favicon or Apple touch icon did not change | The file name must be a bare image name in `manifest.json` (no URL, no path). The browser caches icons separately from the page, so hard-reload or reopen the tab. |
+| `logo.height` has no effect | The value must be a whole number from 16 to 48, not a string such as `"36px"`. The browser console names the ignored key. |
 | A logo shows as a broken image | The file name in `manifest.json` must match a file in the folder exactly, with an image extension. |
 | The registry container exits at startup with a branding error | `UI_BRANDING_ARCHIVE_B64` failed validation, or it is set while a branding folder is also mounted. The message names the file or setting to fix. |
 | A changed ConfigMap does not show up | Kubernetes updates the mounted folder within a minute or two; then the browser cache adds up to 5 minutes. Hard-reload the page. |

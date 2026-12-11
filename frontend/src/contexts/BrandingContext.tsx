@@ -57,6 +57,18 @@ function _applyFavicon(name: string): void {
 }
 
 
+/** Point the Apple touch icon link at the branded icon, adding the link when the page has none. */
+function _applyAppleTouchIcon(name: string): void {
+  let link = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
+  if (!link) {
+    link = document.createElement('link');
+    link.rel = 'apple-touch-icon';
+    document.head.appendChild(link);
+  }
+  link.href = brandingAssetUrl(name);
+}
+
+
 /**
  * Loads `{ROOT_PATH}/branding/manifest.json` once. The registry answers `{}`
  * when no branding is configured, so an unbranded deployment renders the
@@ -92,6 +104,12 @@ export const BrandingProvider: React.FC<{ children: ReactNode }> = ({ children }
       _applyFavicon(state.manifest.favicon);
     }
   }, [state.manifest.favicon]);
+
+  useEffect(() => {
+    if (state.manifest.appleTouchIcon) {
+      _applyAppleTouchIcon(state.manifest.appleTouchIcon);
+    }
+  }, [state.manifest.appleTouchIcon]);
 
   return <BrandingContext.Provider value={state}>{children}</BrandingContext.Provider>;
 };

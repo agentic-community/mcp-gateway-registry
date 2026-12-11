@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import { ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import { useUiTitle } from '../hooks/useUiTitle';
+import BrandLogo from '../components/BrandLogo';
 import { isSafeUrl } from '../utils/safeUrl';
 
 interface OAuthProvider {
@@ -83,6 +84,9 @@ const Login: React.FC = () => {
   return (
     <div className="min-h-screen bg-canvas flex flex-col justify-center py-12 sm:px-6 lg:px-8">
       <div className="sm:mx-auto sm:w-full sm:max-w-md">
+        <div className="mb-6 flex justify-center empty:hidden">
+          <BrandLogo brandedOnly />
+        </div>
         <h2 className="text-center text-3xl font-bold text-gray-900 dark:text-white">
           Sign in to {uiTitle}
         </h2>
