@@ -7,7 +7,10 @@ import pytest
 
 import registry.main as registry_main
 from registry.core.config import settings
+from registry.utils import index_html
 from registry.utils.index_html import (
+    MAX_TEMPLATE_CHARS,
+    check_root_path,
     read_branded_icons,
     render_index_html,
 )
@@ -194,6 +197,89 @@ class TestReadBrandedIcons:
     def test_extension_match_ignores_case(self, tmp_path: Path) -> None:
         self._manifest(tmp_path, {"favicon": "F.SVG"})
         assert read_branded_icons(tmp_path) == ("F.SVG", None)
+
+
+class TestIconCache:
+    def test_unchanged_manifest_is_parsed_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "manifest.json").write_text(json.dumps({"favicon": "f.svg"}))
+        calls: list[int] = []
+        real = index_html._read_branded_icons
+        monkeypatch.setattr(index_html, "_read_branded_icons", lambda d: calls.append(1) or real(d))
+        for _ in range(5):
+            assert read_branded_icons(tmp_path) == ("f.svg", None)
+        assert len(calls) == 1
+
+    def test_edited_manifest_is_read_again(self, tmp_path: Path) -> None:
+        manifest = tmp_path / "manifest.json"
+        manifest.write_text(json.dumps({"favicon": "one.svg"}))
+        assert read_branded_icons(tmp_path) == ("one.svg", None)
+        manifest.write_text(json.dumps({"favicon": "two-longer.svg"}))
+        assert read_branded_icons(tmp_path) == ("two-longer.svg", None)
+
+    def test_replaced_symlink_target_is_read_again(self, tmp_path: Path) -> None:
+        import os
+
+        for name, icon in (("a", "one.svg"), ("b", "two.svg")):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "manifest.json").write_text(json.dumps({"favicon": icon}))
+        os.symlink("a", tmp_path / "..data")
+        os.symlink("..data/manifest.json", tmp_path / "manifest.json")
+        assert read_branded_icons(tmp_path) == ("one.svg", None)
+        (tmp_path / "..data").unlink()
+        os.symlink("b", tmp_path / "..data")
+        assert read_branded_icons(tmp_path) == ("two.svg", None)
+
+    def test_removed_manifest_means_no_branding(self, tmp_path: Path) -> None:
+        manifest = tmp_path / "manifest.json"
+        manifest.write_text(json.dumps({"favicon": "f.svg"}))
+        assert read_branded_icons(tmp_path) == ("f.svg", None)
+        manifest.unlink()
+        assert read_branded_icons(tmp_path) == (None, None)
+
+
+class TestRootPath:
+    @pytest.mark.parametrize("value", ["", "/", "/registry", "/registry/", "/a/b-c_d.e~f"])
+    def test_plain_paths_are_accepted(self, value: str) -> None:
+        check_root_path(value)
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "registry",
+            "//evil.com",
+            '/x"><script>',
+            "/a b",
+            "/a?b",
+            "/a#b",
+            "/a\\b",
+            "/../x/",
+            "http://x",
+        ],
+    )
+    def test_anything_else_is_refused(self, value: str) -> None:
+        with pytest.raises(ValueError, match="ROOT_PATH"):
+            check_root_path(value)
+
+    def test_startup_refuses_an_unsafe_root_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "index.html").write_text(TEMPLATE)
+        monkeypatch.setattr(registry_main, "FRONTEND_BUILD_PATH", tmp_path)
+        monkeypatch.setattr(registry_main, "_ROOT_PATH", '/x"><script>')
+        with pytest.raises(ValueError, match="ROOT_PATH"):
+            registry_main._build_cached_index_html()
+
+
+class TestTemplateLimit:
+    def test_oversized_index_is_served_unchanged(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "index.html").write_text(TEMPLATE + " " * MAX_TEMPLATE_CHARS)
+        monkeypatch.setattr(registry_main, "FRONTEND_BUILD_PATH", tmp_path)
+        monkeypatch.setattr(registry_main, "_ROOT_PATH", "")
+        assert registry_main._build_cached_index_html() is None
 
 
 class TestRegistryIndex:

@@ -4,7 +4,7 @@ You can reskin the registry UI for a deployment without rebuilding the image. Yo
 
 The UI title is a separate setting, `UI_TITLE`. The branding folder does not change it.
 
-The registry writes the UI title, the favicon and the Apple touch icon into the page it serves, before the browser runs any JavaScript. The browser tab, the bookmark title, the meta description, the header and the sign-in heading show your title from the first paint, not the built-in "AI Gateway & Registry". This applies to every deployment, with or without `ROOT_PATH`. The registry HTML-escapes the title, and reads `manifest.json` on every page load, so a changed favicon shows without a restart.
+The registry writes the UI title, the favicon and the Apple touch icon into the page it serves, before the browser runs any JavaScript. The browser tab, the bookmark title, the meta description, the header and the sign-in heading show your title from the first paint, not the built-in "AI Gateway & Registry". This applies to every deployment, with or without `ROOT_PATH`. The registry HTML-escapes the title. It re-reads `manifest.json` whenever the file changes (a ConfigMap update or an edit), so a changed favicon shows without a restart. `ROOT_PATH` must be plain path segments such as `/registry`; the registry refuses to start with a value that has quotes, spaces, `//` or other characters.
 
 ## What goes in the folder
 
