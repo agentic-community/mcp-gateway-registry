@@ -266,6 +266,16 @@ Fail-closed opt-in for callers to supply their own asset `id` (UUID, ARN, URN, .
 
 ---
 
+## Group 7c — Skill Frontmatter Validation
+
+Opt-in check of the SKILL.md frontmatter when a skill is registered or when an update changes its SKILL.md URL. See the [Agent Skills guide](agent-skills-operational-guide.md#step-1-create-a-skillmd-file).
+
+| Parameter | Docker (`.env`) | Terraform (`.tfvars`) | Helm (`values.yaml`) | Purpose |
+|-----------|-----------------|-----------------------|----------------------|---------|
+| Enable | `SKILL_FRONTMATTER_VALIDATION_ENABLED` | `skill_frontmatter_validation_enabled` | `registry.app.skillFrontmatterValidationEnabled` | OFF by default. When on, the request fails with 400 if the frontmatter `name` differs from the folder or the registry name, `description` is empty, or the MCP Skills extension could not list the frontmatter. When off, the skill registers and the extension skips it. The frontmatter `version` fill applies either way. |
+
+---
+
 ## Group 8 — Federation (Peer Registries)
 
 Static-token and OAuth2 config for peer-to-peer federation.

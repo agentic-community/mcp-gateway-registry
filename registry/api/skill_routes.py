@@ -1612,6 +1612,8 @@ async def update_skill(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Could not update skill source"
         ) from e
+    except SkillValidationError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
     if not updated:
         raise HTTPException(

@@ -584,6 +584,8 @@ registry:
     batchMaxRequestBytes: "4194304"
     # Caller-supplied asset id (issue #1276). Fail-closed: OFF by default.
     allowCallerSuppliedAssetId: false
+    # SKILL.md frontmatter validation on skill register and update. OFF by default.
+    skillFrontmatterValidationEnabled: false
     # Registration gate / admission control (issue #809)
     registrationGateEnabled: false
     registrationGateUrl: ""

@@ -365,6 +365,7 @@ services:
       - BATCH_MAX_REQUEST_BYTES=${BATCH_MAX_REQUEST_BYTES:-4194304}
       # Caller-supplied asset id (Issue #1276)
       - ALLOW_CALLER_SUPPLIED_ASSET_ID=${ALLOW_CALLER_SUPPLIED_ASSET_ID:-false}
+      - SKILL_FRONTMATTER_VALIDATION_ENABLED=${SKILL_FRONTMATTER_VALIDATION_ENABLED:-false}
       # Registration duplicate-check advisory (Issue #1696)
       - DEDUP_REGISTRATION_HINT_ENABLED=${DEDUP_REGISTRATION_HINT_ENABLED:-true}
       # Unset by default: the registry picks the threshold calibrated for the

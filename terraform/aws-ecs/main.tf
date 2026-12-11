@@ -298,6 +298,9 @@ module "mcp_gateway" {
   # Caller-supplied asset id (issue #1276)
   allow_caller_supplied_asset_id = var.allow_caller_supplied_asset_id
 
+  # SKILL.md frontmatter validation on skill register and update
+  skill_frontmatter_validation_enabled = var.skill_frontmatter_validation_enabled
+
   # Registration gate / admission control (issue #809)
   registration_gate_enabled              = var.registration_gate_enabled
   registration_gate_url                  = var.registration_gate_url
