@@ -10391,6 +10391,7 @@ async def _mcp_proxy_hop(
         request_id=_audit_request_id_from_token(claims),
         protocol_version=request.headers.get("MCP-Protocol-Version"),
     )
+    mcp_trace.rename_span(request.method, "/mcp-proxy", registered_server)
     mcp_trace.link_to(parse_trace_claim(claims.get("trace")))
     await _authorize_forwarded_mcp_body(
         registered_server,

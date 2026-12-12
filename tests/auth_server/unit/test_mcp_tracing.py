@@ -964,3 +964,71 @@ class TestDeniedValidateStillDescribesTheRequest:
         assert attributes["mcpgw.server"] == "test-server"
         assert attributes["mcpgw.request.id"]
         assert "mcpgw.forward.outcome" not in attributes
+
+
+class TestSpanName:
+    def test_proxy_span_is_named_after_the_registered_server(
+        self, spans: InMemorySpanExporter
+    ) -> None:
+        reply = json.dumps({"jsonrpc": "2.0", "id": 7, "result": {}}).encode()
+        _post(_tool_call(), upstream=_upstream(reply))
+        span = _server_span(spans, "/mcp-proxy")
+        assert span.name == f"POST /mcp-proxy/{SERVER_NAME}"
+        assert span.attributes["http.route"] == "/mcp-proxy/{server_name:path}"
+
+    def test_name_survives_a_refusal(self, spans: InMemorySpanExporter) -> None:
+        _post(_tool_call(), upstream=_upstream(b"{}"), allow=False)
+        assert _server_span(spans, "/mcp-proxy").name == f"POST /mcp-proxy/{SERVER_NAME}"
+
+    def test_name_survives_an_upstream_failure(self, spans: InMemorySpanExporter) -> None:
+        _post(_tool_call(), stream_error=httpx.ReadTimeout("slow"))
+        assert _server_span(spans, "/mcp-proxy").name == f"POST /mcp-proxy/{SERVER_NAME}"
+
+    def test_name_comes_from_the_signed_claim_not_the_url(
+        self, spans: InMemorySpanExporter
+    ) -> None:
+        """A path that does not match the token's server is refused before any naming."""
+        from auth_server.internal_request_token import mint_mcp_proxy_token
+
+        token = mint_mcp_proxy_token(
+            subject="u",
+            scopes=["admin:all"],
+            server_name=SERVER_NAME,
+            upstream_url=UPSTREAM_URL,
+        )
+        response = TestClient(server.app, raise_server_exceptions=False).post(
+            "/mcp-proxy/attacker-chosen-name",
+            json=_tool_call(),
+            headers={
+                "X-Internal-Token": token,
+                "X-Registered-Server-Path": "/attacker-chosen-name",
+                "X-Registered-Route-Mode": "direct",
+            },
+        )
+        assert response.status_code == 401
+        assert all("attacker-chosen-name" not in s.name for s in spans.get_finished_spans())
+
+    def test_hostile_server_name_is_cleaned(self) -> None:
+        provider = TracerProvider()
+        with provider.get_tracer("t").start_as_current_span("POST /x") as span:
+            context = McpSpanContext()
+            context.rename_span("POST", "/mcp-proxy", "a\u202eb\n" + "z" * 300)
+            assert "\u202e" not in span.name and "\n" not in span.name
+            assert len(span.name) < 200
+
+
+class TestFinishRestoresInstrumentation:
+    def test_finish_restores_httpx_instrumentation_if_the_caller_did_not(self) -> None:
+        from opentelemetry.instrumentation.utils import is_http_instrumentation_enabled
+
+        provider = TracerProvider()
+        with patch(
+            "auth_server.observability.mcp_tracing.trace.get_tracer",
+            return_value=provider.get_tracer("t"),
+        ):
+            with provider.get_tracer("t").start_as_current_span("outer"):
+                context = McpSpanContext()
+                context.upstream_started()
+                assert not is_http_instrumentation_enabled()
+                context.finish(200)
+                assert is_http_instrumentation_enabled()
