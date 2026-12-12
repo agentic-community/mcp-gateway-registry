@@ -72,6 +72,7 @@ try:
     from auth_path_stats import flush_loop as auth_path_flush_loop
     from auth_path_stats import flush_once as auth_path_flush_once
     from observability.mcp_tracing import (
+        THREAD_CLASSIFY_BYTES,
         AuthorizationOutcome,
         ForwardOutcome,
         McpSpanContext,
@@ -92,6 +93,7 @@ except ImportError:
     from auth_server.auth_path_stats import flush_loop as auth_path_flush_loop
     from auth_server.auth_path_stats import flush_once as auth_path_flush_once
     from auth_server.observability.mcp_tracing import (
+        THREAD_CLASSIFY_BYTES,
         AuthorizationOutcome,
         ForwardOutcome,
         McpSpanContext,
@@ -4439,11 +4441,17 @@ async def validate_request(request: Request):
         mcp_trace.authorization = authorization_outcome_for_status(exc.status_code)
         mcp_trace.finish(exc.status_code)
         raise
-    except Exception:
-        mcp_trace.finish(500)
+    except BaseException as exc:
+        # Includes a cancelled request (client disconnect): the span still gets finished.
+        mcp_trace.finish(500 if isinstance(exc, Exception) else None)
         raise
-    mcp_trace.authorization = AuthorizationOutcome.ALLOWED
-    mcp_trace.finish(getattr(response, "status_code", None))
+    # Some refusals are returned, not raised (a 401 JSONResponse), so the outcome comes
+    # from the status the caller will see, not from the fact that the function returned.
+    status = getattr(response, "status_code", 200)
+    mcp_trace.authorization = (
+        AuthorizationOutcome.ALLOWED if status < 300 else authorization_outcome_for_status(status)
+    )
+    mcp_trace.finish(status)
     return response
 
 
@@ -10293,18 +10301,27 @@ async def mcp_proxy(
         if mcp_trace.authorization is None:
             mcp_trace.authorization = authorization_outcome_for_status(exc.status_code)
         if mcp_trace.forward is None:
-            mcp_trace.forward = ForwardOutcome.NOT_FORWARDED
+            # Once the upstream call has started it may have run, so a failure after
+            # that point (an oversized reply, a bad stream) is never "not forwarded".
+            mcp_trace.forward = (
+                ForwardOutcome.TRANSPORT_ERROR
+                if mcp_trace.forwarded
+                else ForwardOutcome.NOT_FORWARDED
+            )
         mcp_trace.finish(exc.status_code)
         raise
-    except Exception:
-        mcp_trace.finish(500)
+    except BaseException as exc:
+        # Includes a cancelled request (client disconnect): the span still gets finished.
+        mcp_trace.finish(500 if isinstance(exc, Exception) else None)
         raise
     if mcp_trace.forwarded:
-        mcp_trace.classify(
-            response.status_code,
-            bytes(getattr(response, "body", b"") or b""),
-            _is_sse_content_type(response.media_type or ""),
-        )
+        reply = bytes(getattr(response, "body", b"") or b"")
+        is_sse = _is_sse_content_type(response.media_type or "")
+        if len(reply) >= THREAD_CLASSIFY_BYTES:
+            # Parsing a large reply is CPU work; keep it off the event loop.
+            await asyncio.to_thread(mcp_trace.classify, response.status_code, reply, is_sse)
+        else:
+            mcp_trace.classify(response.status_code, reply, is_sse)
     else:
         mcp_trace.forward = ForwardOutcome.LOCAL
     mcp_trace.finish(response.status_code)

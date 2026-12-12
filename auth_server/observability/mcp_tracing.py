@@ -21,15 +21,19 @@ When no tracer provider is configured, the current span is not recording and
 every function here returns before doing any work.
 """
 
+import functools
 import json
 import logging
 import re
 import time
+import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
 
 from opentelemetry import trace
+from opentelemetry.instrumentation.utils import suppress_http_instrumentation
 from opentelemetry.trace import (
     Span,
     SpanContext,
@@ -73,7 +77,18 @@ MAX_ATTRIBUTE_CHARS: int = 128
 # A response body larger than this is not parsed to classify the outcome.
 MAX_CLASSIFIED_BODY_BYTES: int = 1024 * 1024
 
-_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+# Unicode categories removed from client-supplied values: controls, format characters
+# (bidi overrides, zero-width), and line and paragraph separators.
+_STRIPPED_CATEGORIES: frozenset[str] = frozenset({"Cc", "Cf", "Zl", "Zp"})
+_PROTOCOL_VERSION = re.compile(r"\d{4}-\d{2}-\d{2}")
+# A JSON-RPC error code is a 32-bit integer; anything else is reported as this label.
+JSONRPC_CODE_MIN: int = -(2**31)
+JSONRPC_CODE_MAX: int = 2**31 - 1
+OTHER_ERROR_CODE: str = "other"
+# Most `data:` lines read when classifying an SSE reply.
+MAX_CLASSIFIED_SSE_EVENTS: int = 256
+# Replies at least this large are classified in a worker thread, off the event loop.
+THREAD_CLASSIFY_BYTES: int = 64 * 1024
 _TRACE_ID = re.compile(r"[0-9a-f]{32}")
 _SPAN_ID = re.compile(r"[0-9a-f]{16}")
 _TRACE_FLAGS = re.compile(r"[0-9a-f]{2}")
@@ -104,6 +119,8 @@ class ForwardOutcome(StrEnum):
     BLOCKED = "blocked"
     LOCAL = "local"
     NOT_FORWARDED = "not_forwarded"
+    # The upstream replied, but the body could not be read to say whether the call worked.
+    UNKNOWN = "unknown"
 
 
 # Outcomes that mark the span as failed.
@@ -117,6 +134,33 @@ _ERROR_FORWARD_OUTCOMES: frozenset[ForwardOutcome] = frozenset(
         ForwardOutcome.BLOCKED,
     }
 )
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _never_raises(
+    func: Callable[_P, _R],
+) -> Callable[_P, _R | None]:
+    """Make a recorder method safe to call from a request handler.
+
+    Telemetry must never fail a request, and it often runs after the upstream
+    has already executed the call, so an exception here would turn a call that
+    succeeded into an error the client retries. The failure is logged with a
+    fixed message; no value from the request is interpolated. The method returns
+    None when it fails.
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R | None:
+        try:
+            return func(*args, **kwargs)
+        except Exception:
+            logger.warning("MCP span recording failed in %s", func.__name__, exc_info=True)
+            return None
+
+    return wrapper
 
 
 def clean_attribute(
@@ -136,7 +180,8 @@ def clean_attribute(
     """
     if isinstance(value, bool) or not isinstance(value, str | int):
         return None
-    text = _CONTROL_CHARS.sub("", str(value)).strip()
+    text = "".join(c for c in str(value) if unicodedata.category(c) not in _STRIPPED_CATEGORIES)
+    text = text.strip()
     return text[:max_chars] if text else None
 
 
@@ -240,27 +285,53 @@ class ResponseOutcome:
 def _jsonrpc_messages(
     body: bytes,
     is_sse: bool,
-) -> list[dict[str, Any]]:
-    """Parse a response body into its JSON-RPC objects (SSE events or one JSON document)."""
+) -> tuple[list[dict[str, Any]], bool] | None:
+    """Parse a response body into its JSON-RPC objects, or None when it cannot be read.
+
+    An SSE body is read up to ``MAX_CLASSIFIED_SSE_EVENTS`` ``data:`` lines. A
+    line that is not JSON is skipped, as a client does; a body that yields no
+    JSON-RPC object at all is unreadable.
+
+    Returns:
+        The objects and whether the SSE cap cut the read short, or None.
+    """
     try:
         text = body.decode("utf-8", errors="replace")
         if not is_sse:
             parsed = json.loads(text)
             items = parsed if isinstance(parsed, list) else [parsed]
-            return [item for item in items if isinstance(item, dict)]
+            return [item for item in items if isinstance(item, dict)], False
         messages: list[dict[str, Any]] = []
+        data_lines = 0
         for line in text.splitlines():
             if not line.startswith("data:"):
                 continue
+            data_lines += 1
+            if data_lines > MAX_CLASSIFIED_SSE_EVENTS:
+                return messages, True
             try:
                 item = json.loads(line[len("data:") :].strip())
             except ValueError:
                 continue
             if isinstance(item, dict):
                 messages.append(item)
-        return messages
+        return (messages, False) if messages else None
     except (ValueError, RecursionError):
-        return []
+        return None
+
+
+def _error_code_label(
+    code: object,
+) -> str:
+    """The label for a JSON-RPC error code: the integer, or ``other``.
+
+    The code comes from the upstream's reply. Only a real 32-bit integer is
+    copied into a span; any other value (a string, float, bool or object) could
+    carry text the upstream chose, or unbounded variety, so it becomes ``other``.
+    """
+    if type(code) is int and JSONRPC_CODE_MIN <= code <= JSONRPC_CODE_MAX:
+        return str(code)
+    return OTHER_ERROR_CODE
 
 
 def classify_response(
@@ -275,27 +346,41 @@ def classify_response(
     ``result.isError``. Only those two markers are read; no other part of the
     body is looked at or kept.
 
+    A body with neither marker is classified without being parsed. When a marker
+    is present but the body is over ``MAX_CLASSIFIED_BODY_BYTES`` or cannot be
+    parsed, the outcome is ``unknown`` rather than ``success``, so padding or
+    nesting cannot make a failed call look good.
+
     Args:
         status_code: The upstream HTTP status.
         body: The upstream body, already buffered by the proxy.
         is_sse: True when the body is a ``text/event-stream``.
 
     Returns:
-        The outcome, and the JSON-RPC error code when the reply carries one.
+        The outcome, and the JSON-RPC error code label when the reply carries one.
     """
-    messages = (
-        _jsonrpc_messages(body, is_sse) if body and len(body) <= MAX_CLASSIFIED_BODY_BYTES else []
-    )
+    if not body or (b'"error"' not in body and b'"isError"' not in body):
+        failed = (
+            ForwardOutcome.UPSTREAM_HTTP_ERROR if status_code >= 400 else ForwardOutcome.SUCCESS
+        )
+        return ResponseOutcome(failed)
+    parsed = _jsonrpc_messages(body, is_sse) if len(body) <= MAX_CLASSIFIED_BODY_BYTES else None
+    if parsed is None:
+        return ResponseOutcome(
+            ForwardOutcome.UPSTREAM_HTTP_ERROR if status_code >= 400 else ForwardOutcome.UNKNOWN
+        )
+    messages, truncated = parsed
     for message in messages:
         error = message.get("error")
         if isinstance(error, dict):
-            return ResponseOutcome(ForwardOutcome.MCP_ERROR, clean_attribute(error.get("code")))
+            return ResponseOutcome(ForwardOutcome.MCP_ERROR, _error_code_label(error.get("code")))
         result = message.get("result")
         if isinstance(result, dict) and result.get("isError") is True:
             return ResponseOutcome(ForwardOutcome.TOOL_ERROR)
     if status_code >= 400:
         return ResponseOutcome(ForwardOutcome.UPSTREAM_HTTP_ERROR)
-    return ResponseOutcome(ForwardOutcome.SUCCESS)
+    # A marker was present but the read stopped before the end of the stream.
+    return ResponseOutcome(ForwardOutcome.UNKNOWN if truncated else ForwardOutcome.SUCCESS)
 
 
 @dataclass
@@ -303,7 +388,8 @@ class McpSpanContext:
     """What one request tells the span about the MCP call it carries.
 
     A handler creates one, fills it in as the request moves along, and calls
-    ``finish`` once. Everything stays in memory until then.
+    ``finish`` once. Everything stays in memory until then. Every public method
+    swallows and logs its own failures, so telemetry never fails a request.
     """
 
     span: Span = field(default_factory=trace.get_current_span)
@@ -315,12 +401,14 @@ class McpSpanContext:
     _upstream_started: float | None = None
     upstream_ms: float | None = None
     _upstream_span: Span | None = None
+    _suppression: Any = None
 
     @property
     def recording(self) -> bool:
         """True when a tracer is exporting this request's span."""
         return self.span.is_recording()
 
+    @_never_raises
     def describe(
         self,
         payload: object = None,
@@ -334,16 +422,21 @@ class McpSpanContext:
         if not self.recording:
             return
         self.attributes.update(request_attributes(payload))
+        version = clean_attribute(protocol_version)
         for key, value in (
             (ATTR_SERVER, server),
             (ATTR_ROUTE, route),
             (ATTR_REQUEST_ID, request_id),
-            (ATTR_MCP_PROTOCOL_VERSION, protocol_version),
+            (
+                ATTR_MCP_PROTOCOL_VERSION,
+                version if version and _PROTOCOL_VERSION.fullmatch(version) else None,
+            ),
         ):
             cleaned = clean_attribute(value)
             if cleaned:
                 self.attributes[key] = cleaned
 
+    @_never_raises
     def link_to(
         self,
         context: SpanContext | None,
@@ -351,26 +444,32 @@ class McpSpanContext:
         """Link this request's span to the span that authorized it (/validate)."""
         if context is None or not self.recording:
             return
-        try:
-            self.span.add_link(context)
-        except Exception:
-            logger.warning("Failed to link the MCP spans", exc_info=True)
+        self.span.add_link(context)
 
+    @_never_raises
     def upstream_started(self) -> None:
-        """Mark the start of the upstream call and open its CLIENT span."""
+        """Mark the start of the upstream call and open its CLIENT span.
+
+        While the upstream call runs, the httpx auto-instrumentation is
+        suppressed. Left on, it would write its own ``traceparent`` over
+        the client's and over the gateway's, and open a second client span, so
+        the ``MCP_PROXY_PROPAGATE_TRACE_CONTEXT`` setting would not control what
+        the upstream receives. ``upstream_finished`` restores it.
+        """
         self.forwarded = True
         self._upstream_started = time.perf_counter()
         if not self.recording:
             return
         method = self.attributes.get(ATTR_MCP_METHOD)
-        tool = self.attributes.get(ATTR_TOOL_NAME)
-        name = f"{method} {tool}" if method and tool else method or UPSTREAM_SPAN_FALLBACK_NAME
         self._upstream_span = trace.get_tracer(TRACER_NAME).start_span(
-            name,
+            method or UPSTREAM_SPAN_FALLBACK_NAME,
             context=trace.set_span_in_context(self.span),
             kind=SpanKind.CLIENT,
         )
+        self._suppression = suppress_http_instrumentation()
+        self._suppression.__enter__()
 
+    @_never_raises
     def traceparent(self) -> str | None:
         """The W3C ``traceparent`` value that makes the upstream's spans children of the call span."""
         span = self._upstream_span
@@ -381,11 +480,16 @@ class McpSpanContext:
             return None
         return f"00-{context.trace_id:032x}-{context.span_id:016x}-{int(context.trace_flags):02x}"
 
+    @_never_raises
     def upstream_finished(self) -> None:
-        """Mark the end of the upstream call, whatever its result."""
+        """Mark the end of the upstream call, whatever its result, and restore instrumentation."""
         if self._upstream_started is not None and self.upstream_ms is None:
             self.upstream_ms = (time.perf_counter() - self._upstream_started) * 1000
+        suppression, self._suppression = self._suppression, None
+        if suppression is not None:
+            suppression.__exit__(None, None, None)
 
+    @_never_raises
     def classify(
         self,
         status_code: int,
@@ -403,37 +507,44 @@ class McpSpanContext:
         self,
         status_code: int | None = None,
     ) -> None:
-        """Write everything gathered onto the span.
+        """Write everything gathered onto the span, and end the upstream CLIENT span.
+
+        The CLIENT span is ended even when writing the attributes fails.
 
         Args:
             status_code: The HTTP status the gateway answered with, used to mark
                 a server error that no outcome explained.
         """
-        if not self.recording:
-            return
         try:
-            self._write(status_code)
-            self._end_upstream_span()
+            if self.recording:
+                self._write(status_code)
         except Exception:
             # Telemetry must never fail a request.
-            logger.warning("Failed to record MCP span attributes", exc_info=True)
+            logger.warning("MCP span recording failed in finish", exc_info=True)
+        finally:
+            self._end_upstream_span()
 
     def _end_upstream_span(self) -> None:
         """Describe the upstream call on its CLIENT span, then end it."""
         span, self._upstream_span = self._upstream_span, None
         if span is None:
             return
-        for key, value in self.attributes.items():
-            if key != ATTR_REQUEST_ID:
-                span.set_attribute(key, value)
-        if self.forward is not None:
-            span.set_attribute(ATTR_FORWARD_OUTCOME, str(self.forward))
-        if self.rpc_status_code:
-            span.set_attribute(ATTR_RPC_STATUS_CODE, self.rpc_status_code)
-        if self.forward in _ERROR_FORWARD_OUTCOMES:
-            span.set_attribute(ATTR_ERROR_TYPE, self._error_type(None) or str(self.forward))
-            span.set_status(Status(StatusCode.ERROR, str(self.forward)))
-        span.end()
+        try:
+            for key, value in self.attributes.items():
+                if key != ATTR_REQUEST_ID:
+                    span.set_attribute(key, value)
+            if self.forward is not None:
+                span.set_attribute(ATTR_FORWARD_OUTCOME, str(self.forward))
+            if self.rpc_status_code:
+                span.set_attribute(ATTR_RPC_STATUS_CODE, self.rpc_status_code)
+            if self.forward in _ERROR_FORWARD_OUTCOMES:
+                error_type = self._error_type(None) or str(self.forward)
+                span.set_attribute(ATTR_ERROR_TYPE, error_type)
+                span.set_status(Status(StatusCode.ERROR, error_type))
+        except Exception:
+            logger.warning("MCP span recording failed for the upstream span", exc_info=True)
+        finally:
+            span.end()
 
     def _write(
         self,

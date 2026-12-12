@@ -18,6 +18,7 @@ os.environ.setdefault("SECRET_KEY", "test-secret-key-that-is-definitely-long-eno
 
 from fastapi.testclient import TestClient  # noqa: E402
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor  # noqa: E402
+from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor  # noqa: E402
 from opentelemetry.sdk.trace import TracerProvider  # noqa: E402
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor  # noqa: E402
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (  # noqa: E402
@@ -71,6 +72,7 @@ class TestCleanAttribute:
             (1.5, None),
             (["a"], None),
             ({"a": 1}, None),
+            ("tool\u2028name\u202e\x85\u200b evil", "toolname evil"),
         ],
     )
     def test_clean(self, value: object, expected: str | None) -> None:
@@ -149,18 +151,50 @@ class TestClassifyResponse:
     def test_unparsable_success_stays_success(self) -> None:
         assert classify_response(200, b"\xff\xfe", False).outcome is ForwardOutcome.SUCCESS
 
-    def test_deeply_nested_body_does_not_raise(self) -> None:
-        assert classify_response(200, b"[" * 200_000 + b"]" * 200_000, False).outcome is (
-            ForwardOutcome.SUCCESS
-        )
+    def test_deeply_nested_body_with_a_marker_is_unknown(self) -> None:
+        body = b'{"error":' + b"[" * 200_000 + b"]" * 200_000 + b"}"
+        assert classify_response(200, body, False).outcome is ForwardOutcome.UNKNOWN
 
-    def test_oversized_body_is_not_parsed(self) -> None:
+    def test_body_without_a_marker_is_not_parsed(self) -> None:
+        with patch(
+            "auth_server.observability.mcp_tracing._jsonrpc_messages",
+            side_effect=AssertionError("parsed"),
+        ):
+            assert classify_response(200, b'{"result": {"content": []}}', False).outcome is (
+                ForwardOutcome.SUCCESS
+            )
+
+    def test_sse_with_many_events_is_capped(self) -> None:
+        events = b"data: {}\n" * 100_000 + b'data: {"error": {"code": 1}}\n'
+        assert classify_response(200, events, True).outcome is ForwardOutcome.UNKNOWN
+
+    def test_oversized_body_with_a_marker_is_unknown_not_success(self) -> None:
         body = b'{"error": {"code": 1}}' + b" " * (1024 * 1024)
-        assert classify_response(200, body, False).outcome is ForwardOutcome.SUCCESS
+        assert classify_response(200, body, False).outcome is ForwardOutcome.UNKNOWN
 
-    def test_error_code_is_cleaned(self) -> None:
-        body = json.dumps({"error": {"code": "a\nb"}}).encode()
-        assert classify_response(200, body, False).rpc_status_code == "ab"
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "Bearer eyJhbGciOi.secret user=alice@corp.com",
+            "ab",
+            1.5,
+            True,
+            None,
+            [1],
+            {"a": 1},
+            2**40,
+            -(2**40),
+        ],
+    )
+    def test_only_an_integer_code_is_copied_from_the_upstream(self, code: object) -> None:
+        body = json.dumps({"error": {"code": code}}).encode()
+        result = classify_response(200, body, False)
+        assert (result.outcome, result.rpc_status_code) == (ForwardOutcome.MCP_ERROR, "other")
+
+    @pytest.mark.parametrize("code", [-32602, 0, 2**31 - 1, -(2**31)])
+    def test_integer_codes_are_kept(self, code: int) -> None:
+        body = json.dumps({"error": {"code": code}}).encode()
+        assert classify_response(200, body, False).rpc_status_code == str(code)
 
 
 class TestAuthorizationOutcome:
@@ -588,7 +622,7 @@ class TestUpstreamClientSpan:
 
         (client_span,) = _by_kind(spans, SpanKind.CLIENT, "tools/call")
         server_span = _server_span(spans, "/mcp-proxy")
-        assert client_span.name == "tools/call get_weather"
+        assert client_span.name == "tools/call"
         assert client_span.parent.span_id == server_span.context.span_id
         assert client_span.attributes["gen_ai.tool.name"] == "get_weather"
         assert client_span.attributes["mcpgw.forward.outcome"] == "success"
@@ -674,3 +708,216 @@ class TestTraceparentToUpstream:
         sent: list = []
         _post(_tool_call(), upstream=self._reply(), sent=sent, propagate=True)
         assert "x-internal-token" not in {k.lower() for k in sent[0]}
+
+
+class TestValidateReturnedRefusals:
+    """/validate returns some refusals instead of raising them."""
+
+    @pytest.mark.parametrize(
+        ("status", "expected"),
+        [(200, "allowed"), (401, "unauthenticated"), (403, "denied")],
+    )
+    def test_outcome_follows_the_returned_status(
+        self, spans: InMemorySpanExporter, status: int, expected: str
+    ) -> None:
+        from fastapi.responses import JSONResponse
+
+        async def _respond(request):
+            return JSONResponse({"x": 1}, status_code=status)
+
+        with patch.object(server, "_validate_request", _respond):
+            response = TestClient(server.app, raise_server_exceptions=False).get("/validate")
+
+        assert response.status_code == status
+        assert (
+            _server_span(spans, "/validate").attributes["mcpgw.authorization.outcome"] == expected
+        )
+
+    def test_other_returned_status_sets_no_outcome(self, spans: InMemorySpanExporter) -> None:
+        from fastapi.responses import JSONResponse
+
+        async def _respond(request):
+            return JSONResponse({}, status_code=429)
+
+        with patch.object(server, "_validate_request", _respond):
+            TestClient(server.app, raise_server_exceptions=False).get("/validate")
+
+        assert "mcpgw.authorization.outcome" not in _server_span(spans, "/validate").attributes
+
+
+class TestForwardOutcomeAfterTheUpstreamReplied:
+    def test_oversized_reply_is_not_reported_as_not_forwarded(
+        self, spans: InMemorySpanExporter
+    ) -> None:
+        big = json.dumps({"jsonrpc": "2.0", "id": 7, "result": {"x": "y" * 5000}}).encode()
+        with patch.object(server, "_read_mcp_proxy_max_body_bytes", return_value=1024):
+            response = _post(_tool_call(), upstream=_upstream(big))
+        assert response.status_code == 413
+        span = _server_span(spans, "/mcp-proxy")
+        assert span.attributes["mcpgw.forward.outcome"] == "transport_error"
+        assert span.attributes["mcpgw.upstream.duration_ms"] >= 0
+
+
+class TestRecorderNeverFailsARequest:
+    def test_methods_swallow_their_own_errors(self) -> None:
+        provider = TracerProvider()
+        with provider.get_tracer("t").start_as_current_span("s"):
+            context = McpSpanContext()
+            with patch(
+                "auth_server.observability.mcp_tracing.trace.get_tracer",
+                side_effect=RuntimeError("tracer broke"),
+            ):
+                context.upstream_started()
+            with patch(
+                "auth_server.observability.mcp_tracing.classify_response",
+                side_effect=RuntimeError("classify broke"),
+            ):
+                context.classify(200, b"{}", False)
+            with patch(
+                "auth_server.observability.mcp_tracing.request_attributes",
+                side_effect=RuntimeError("describe broke"),
+            ):
+                context.describe(_tool_call())
+            assert context.traceparent() is None
+            context.upstream_finished()
+            context.finish(200)
+
+    def test_upstream_span_is_ended_even_when_writing_fails(self) -> None:
+        provider = TracerProvider()
+        exporter = InMemorySpanExporter()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        with patch(
+            "auth_server.observability.mcp_tracing.trace.get_tracer",
+            return_value=provider.get_tracer("t"),
+        ):
+            with provider.get_tracer("t").start_as_current_span("server"):
+                context = McpSpanContext()
+                context.describe(_tool_call())
+                context.upstream_started()
+                with patch.object(McpSpanContext, "_write", side_effect=RuntimeError("boom")):
+                    context.finish(200)
+        assert [s.name for s in exporter.get_finished_spans() if s.kind is SpanKind.CLIENT] == [
+            "tools/call"
+        ]
+
+    def test_cancelled_request_still_finishes_the_span(self) -> None:
+        import asyncio
+
+        from starlette.requests import Request
+
+        finished: list = []
+
+        async def _cancelled(server_name, request, mcp_trace):
+            mcp_trace.upstream_started()
+            raise asyncio.CancelledError
+
+        request = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
+        with (
+            patch.object(server, "_mcp_proxy_hop", _cancelled),
+            # The server module may hold a different copy of the class than this test imports.
+            patch.object(
+                server.McpSpanContext,
+                "finish",
+                lambda self, status=None: finished.append(status),
+            ),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            asyncio.run(server.mcp_proxy("x", request))
+        assert finished == [None]
+
+
+class TestHttpxInstrumentationIsSuppressed:
+    """The httpx auto-instrumentation would overwrite the traceparent the gateway sends."""
+
+    CLIENT_TRACEPARENT = "00-" + "1" * 32 + "-" + "2" * 16 + "-01"
+
+    @staticmethod
+    def _send(
+        suppress: bool,
+    ) -> str | None:
+        """Send one request through an instrumented httpx client; return the traceparent it carried."""
+        import asyncio
+
+        sent: list[str | None] = []
+
+        class _Transport(httpx.AsyncHTTPTransport):
+            async def handle_async_request(self, request):
+                try:
+                    return await super().handle_async_request(request)
+                finally:
+                    sent.append(request.headers.get("traceparent"))
+
+        async def _go() -> None:
+            client = httpx.AsyncClient(transport=_Transport())
+            try:
+                async with client.stream(
+                    "POST",
+                    "http://127.0.0.1:9/mcp",
+                    headers={
+                        "traceparent": TestHttpxInstrumentationIsSuppressed.CLIENT_TRACEPARENT
+                    },
+                    content=b"{}",
+                ):
+                    pass
+            except httpx.HTTPError:
+                pass
+
+        provider = TracerProvider()
+        instrumentor = HTTPXClientInstrumentor()
+        instrumentor.instrument(tracer_provider=provider)
+        try:
+            with (
+                patch(
+                    "auth_server.observability.mcp_tracing.trace.get_tracer",
+                    return_value=provider.get_tracer("t"),
+                ),
+                provider.get_tracer("t").start_as_current_span("server"),
+            ):
+                context = McpSpanContext()
+                if suppress:
+                    context.upstream_started()
+                asyncio.run(_go())
+                if suppress:
+                    context.upstream_finished()
+        finally:
+            instrumentor.uninstrument()
+        return sent[0]
+
+    def test_instrumentation_overwrites_the_header_without_suppression(self) -> None:
+        assert self._send(suppress=False) != self.CLIENT_TRACEPARENT
+
+    def test_suppressed_during_the_upstream_call(self) -> None:
+        assert self._send(suppress=True) == self.CLIENT_TRACEPARENT
+
+    def test_instrumentation_is_back_after_the_call(self) -> None:
+        from opentelemetry.instrumentation.utils import is_http_instrumentation_enabled
+
+        provider = TracerProvider()
+        with patch(
+            "auth_server.observability.mcp_tracing.trace.get_tracer",
+            return_value=provider.get_tracer("t"),
+        ):
+            with provider.get_tracer("t").start_as_current_span("outer"):
+                context = McpSpanContext()
+                context.upstream_started()
+                assert not is_http_instrumentation_enabled()
+                context.upstream_finished()
+                assert is_http_instrumentation_enabled()
+
+
+class TestProtocolVersionAttribute:
+    @pytest.mark.parametrize("value", ["2025-06-18", "2026-07-28"])
+    def test_dated_versions_are_kept(self, value: str) -> None:
+        provider = TracerProvider()
+        with provider.get_tracer("t").start_as_current_span("s"):
+            context = McpSpanContext()
+            context.describe(protocol_version=value)
+        assert context.attributes["mcp.protocol.version"] == value
+
+    @pytest.mark.parametrize("value", ["draft", "2025-06-18; DROP", "x" * 200, "", "20250618"])
+    def test_anything_else_is_dropped(self, value: str) -> None:
+        provider = TracerProvider()
+        with provider.get_tracer("t").start_as_current_span("s"):
+            context = McpSpanContext()
+            context.describe(protocol_version=value)
+        assert "mcp.protocol.version" not in context.attributes
