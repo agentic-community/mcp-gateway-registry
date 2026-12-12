@@ -193,11 +193,7 @@ async def get_backend_session(
     if backend_session is None:
         raise HTTPException(status_code=404, detail="Backend session not found")
 
-    if len(backend_session) == 3:
-        backend_session_id, stateless, protocol_version = backend_session
-    else:
-        protocol_version = None
-        backend_session_id, stateless = backend_session
+    backend_session_id, stateless, protocol_version = backend_session
     return GetBackendSessionResponse(
         backend_session_id=backend_session_id,
         stateless=stateless,

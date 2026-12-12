@@ -46,6 +46,8 @@ class BackendSessionDocument(BaseModel):
     )
     protocol_version: str | None = Field(
         default=None,
+        pattern=r"^\d{4}-\d{2}-\d{2}$",
+        max_length=10,
         description="MCP protocol version returned by backend initialize",
     )
     created_at: datetime = Field(
@@ -113,6 +115,8 @@ class StoreSessionRequest(BaseModel):
     virtual_server_path: str = Field(default="", description="Virtual server path")
     protocol_version: str | None = Field(
         default=None,
+        pattern=r"^\d{4}-\d{2}-\d{2}$",
+        max_length=10,
         description="MCP protocol version returned by backend initialize",
     )
 
@@ -159,6 +163,8 @@ class GetBackendSessionResponse(BaseModel):
     stateless: bool = Field(default=False, description="Successful sessionless initialize")
     protocol_version: str | None = Field(
         default=None,
+        pattern=r"^\d{4}-\d{2}-\d{2}$",
+        max_length=10,
         description="MCP protocol version returned by backend initialize",
     )
 
