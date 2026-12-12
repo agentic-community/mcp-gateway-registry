@@ -5461,6 +5461,14 @@ async def _validate_request(request: Request):
                         "Extracted actual tool name for tools/call: '%s'", actual_tool_name
                     )
 
+            # Recorded before the scope checks so a denied request still shows what it asked for.
+            _mcp_trace_of(request).describe(
+                request_payload,
+                server=server_name,
+                route=registration["route_mode"],
+                protocol_version=request.headers.get("MCP-Protocol-Version"),
+            )
+
             # Check if user has any scopes - if not, deny access (fail closed)
             if not user_scopes:
                 logger.warning(
@@ -5476,13 +5484,6 @@ async def _validate_request(request: Request):
                         ),
                     },
                 )
-
-            _mcp_trace_of(request).describe(
-                request_payload,
-                server=server_name,
-                route=registration["route_mode"],
-                protocol_version=request.headers.get("MCP-Protocol-Version"),
-            )
 
             # The synthetic connect tool is checked as tools/list, only on a
             # direct route nginx asserted (see _scope_check_target).
