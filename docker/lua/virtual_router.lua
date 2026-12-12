@@ -397,6 +397,13 @@ local function _authorize_backend(backend_location, request_body)
     return AUTH_OK
 end
 
+local function _validate_protocol_version(val)
+    if type(val) == "string" and val:match("^%d%d%d%d%-%d%d%-%d%d$") then
+        return val
+    end
+    return nil
+end
+
 -- Initialize a backend and return its session ID (nil for stateless) and success.
 -- Only a configured egress backend may produce a pre-consent handshake.
 local function _initialize_backend(backend_location, allow_pre_consent)
@@ -415,6 +422,7 @@ local function _initialize_backend(backend_location, allow_pre_consent)
     })
 
     ngx.req.set_header("Mcp-Session-Id", "")
+    ngx.req.clear_header("MCP-Protocol-Version")
     ngx.req.set_header("Accept", "application/json, text/event-stream")
 
     local auth = _authorize_backend(backend_location, init_body)
@@ -463,7 +471,7 @@ local function _initialize_backend(backend_location, allow_pre_consent)
         session_id = nil
     end
 
-    local protocol_version = data.result.protocolVersion
+    local protocol_version = _validate_protocol_version(data.result.protocolVersion)
     if type(protocol_version) ~= "string" or protocol_version == "" then
         protocol_version = nil
     end
@@ -489,10 +497,7 @@ local function _get_backend_session(client_session_id, backend_location, server_
     local cache_key = "bsess:" .. session_key .. owner_key
     local pv_cache_key = "bsess_pv:" .. session_key .. owner_key
     local stateless_key = "bsess_stateless:" .. session_key .. owner_key
-    local cached_pv = session_cache:get(pv_cache_key)
-    if type(cached_pv) ~= "string" or cached_pv == "" then
-        cached_pv = nil
-    end
+    local cached_pv = _validate_protocol_version(session_cache:get(pv_cache_key))
     local session_id = session_cache:get(cache_key)
     if session_id then
         return session_id, true, false, false, false, cached_pv
@@ -509,8 +514,7 @@ local function _get_backend_session(client_session_id, backend_location, server_
     if res and res.status == 200 then
         local ok, data = pcall(cjson.decode, res.body)
         if ok and type(data) == "table" then
-            local stored_pv = type(data.protocol_version) == "string" and data.protocol_version ~= ""
-                and data.protocol_version or nil
+            local stored_pv = _validate_protocol_version(data.protocol_version)
             if data.stateless == true and data.backend_session_id == cjson.null then
                 session_cache:set(stateless_key, STATELESS_CACHE_VALUE, SESSION_CACHE_TTL)
                 if stored_pv then
