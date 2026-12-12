@@ -372,7 +372,9 @@ class TestGetEntraAdminToken:
         mock_client.__aexit__.return_value = None
 
         # Act & Assert
-        with patch("registry.utils.entra_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.entra_manager.shared_plain_async_client", return_value=mock_client
+        ):
             with pytest.raises(EntraAdminError) as exc_info:
                 await _get_entra_admin_token()
 
@@ -396,7 +398,9 @@ class TestGetEntraAdminToken:
         mock_client.__aexit__.return_value = None
 
         # Act & Assert
-        with patch("registry.utils.entra_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.entra_manager.shared_plain_async_client", return_value=mock_client
+        ):
             with pytest.raises(EntraAdminError) as exc_info:
                 await _get_entra_admin_token()
 
@@ -443,7 +447,9 @@ class TestListEntraUsers:
         mock_client.__aexit__.return_value = None
 
         # Act
-        with patch("registry.utils.entra_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.entra_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await list_entra_users(include_groups=True)
 
         # Assert
@@ -485,7 +491,9 @@ class TestListEntraUsers:
         mock_client.__aexit__.return_value = None
 
         # Act
-        with patch("registry.utils.entra_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.entra_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await list_entra_users(include_groups=False)
 
         # Assert
@@ -533,7 +541,9 @@ class TestListEntraUsers:
         mock_client.__aexit__.return_value = None
 
         # Act
-        with patch("registry.utils.entra_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.entra_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await list_entra_users(include_groups=False)
 
         # Assert
@@ -582,7 +592,9 @@ class TestCreateEntraGroup:
         mock_client.__aexit__.return_value = None
 
         # Act
-        with patch("registry.utils.entra_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.entra_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await create_entra_group("New Test Group", "A new test group")
 
         # Assert
@@ -623,7 +635,9 @@ class TestCreateEntraGroup:
         mock_client.__aexit__.return_value = None
 
         # Act
-        with patch("registry.utils.entra_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.entra_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await create_entra_group("My Custom Group", "Custom description")
 
         # Assert
@@ -657,7 +671,9 @@ class TestCreateEntraGroup:
         mock_client.__aexit__.return_value = None
 
         # Act & Assert
-        with patch("registry.utils.entra_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.entra_manager.shared_plain_async_client", return_value=mock_client
+        ):
             with pytest.raises(EntraAdminError) as exc_info:
                 await create_entra_group("Existing Group")
 
@@ -698,7 +714,9 @@ class TestDeleteEntraGroup:
         mock_client.__aexit__.return_value = None
 
         # Act
-        with patch("registry.utils.entra_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.entra_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await delete_entra_group(group_id)
 
         # Assert
@@ -737,7 +755,9 @@ class TestDeleteEntraGroup:
         mock_client.__aexit__.return_value = None
 
         # Act
-        with patch("registry.utils.entra_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.entra_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await delete_entra_group(group_name)
 
         # Assert
@@ -771,7 +791,9 @@ class TestDeleteEntraGroup:
         mock_client.__aexit__.return_value = None
 
         # Act & Assert
-        with patch("registry.utils.entra_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.entra_manager.shared_plain_async_client", return_value=mock_client
+        ):
             with pytest.raises(EntraAdminError) as exc_info:
                 await delete_entra_group(group_name)
 
@@ -802,7 +824,9 @@ class TestDeleteEntraGroup:
         mock_client.__aexit__.return_value = None
 
         # Act & Assert
-        with patch("registry.utils.entra_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.entra_manager.shared_plain_async_client", return_value=mock_client
+        ):
             with pytest.raises(EntraAdminError) as exc_info:
                 await delete_entra_group(group_id)
 
@@ -844,7 +868,9 @@ class TestListEntraGroups:
         mock_client.__aexit__.return_value = None
 
         # Act
-        with patch("registry.utils.entra_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.entra_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await list_entra_groups()
 
         # Assert
@@ -893,7 +919,9 @@ class TestListEntraGroups:
         mock_client.__aexit__.return_value = None
 
         # Act
-        with patch("registry.utils.entra_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.entra_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await list_entra_groups()
 
         # Assert
@@ -931,7 +959,9 @@ class TestListEntraGroups:
         mock_client.__aexit__.return_value = None
 
         # Act
-        with patch("registry.utils.entra_manager.httpx.AsyncClient", return_value=mock_client):
+        with patch(
+            "registry.utils.entra_manager.shared_plain_async_client", return_value=mock_client
+        ):
             result = await list_entra_groups()
 
         # Assert
@@ -963,7 +993,9 @@ class TestListEntraGroups:
 
         # Act
         with (
-            patch("registry.utils.entra_manager.httpx.AsyncClient", return_value=mock_client),
+            patch(
+                "registry.utils.entra_manager.shared_plain_async_client", return_value=mock_client
+            ),
             patch(
                 "registry.utils.iam_manager.IDP_GROUP_FILTER_PREFIXES",
                 ["mcp-"],
@@ -1003,7 +1035,9 @@ class TestListEntraGroups:
 
         # Act
         with (
-            patch("registry.utils.entra_manager.httpx.AsyncClient", return_value=mock_client),
+            patch(
+                "registry.utils.entra_manager.shared_plain_async_client", return_value=mock_client
+            ),
             patch(
                 "registry.utils.iam_manager.IDP_GROUP_FILTER_PREFIXES",
                 ["mcp-", "registry-", "ai-"],
@@ -1048,7 +1082,9 @@ class TestListEntraGroups:
 
         # Act
         with (
-            patch("registry.utils.entra_manager.httpx.AsyncClient", return_value=mock_client),
+            patch(
+                "registry.utils.entra_manager.shared_plain_async_client", return_value=mock_client
+            ),
             patch(
                 "registry.utils.iam_manager.IDP_GROUP_FILTER_PREFIXES",
                 [],

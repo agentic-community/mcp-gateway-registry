@@ -1052,9 +1052,20 @@ async def test_blocked_target_surfaces_as_a_failed_tool_call(monkeypatch):
     assert result["total_results"] == 0
 
 
-async def test_blocked_target_does_not_reveal_internal_addresses(monkeypatch, caplog):
+@pytest.fixture
+def mcpgw_server():
+    """Import servers.mcpgw.server before the test body runs.
+
+    Its first import calls setup_mcpgw_logging(), which replaces the root log
+    handlers. Inside the test body that would remove pytest's capture handler and
+    leave caplog empty; during fixture setup it does not, because pytest adds the
+    handler for the call phase afterwards.
+    """
+    return _import_server_module()
+
+
+async def test_blocked_target_does_not_reveal_internal_addresses(monkeypatch, caplog, mcpgw_server):
     """The caller gets no host or IP; the operator log keeps the specific reason."""
-    mcpgw_server = _import_server_module()
     monkeypatch.setattr(mcpgw_server, "REGISTRY_API_TOKEN", "placeholder-token")
     monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo("169.254.169.254"))
 
@@ -1087,3 +1098,27 @@ async def test_budget_split_applies_on_the_live_client_path(monkeypatch, attempt
 
     assert [a["timeout"]["connect"] for a in seen] == [15.0, 15.0]
     assert seen[-1]["timeout"]["read"] == 30.0
+
+
+def test_the_pooled_client_sends_the_gateway_user_agent():
+    user_agent = http_pool.shared_async_client().headers["user-agent"]
+    assert user_agent.startswith("mcp-gateway-registry/")
+    assert user_agent.endswith(" (mcpgw)")
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("1.39.0", "mcp-gateway-registry/1.39.0 (mcpgw)"),
+        (" 1.39.0 ", "mcp-gateway-registry/1.39.0 (mcpgw)"),
+        (None, "mcp-gateway-registry/unknown (mcpgw)"),
+        ("", "mcp-gateway-registry/unknown (mcpgw)"),
+        ("1.39.0\r\nX-Injected: 1", "mcp-gateway-registry/unknown (mcpgw)"),
+        ("1.39.0-é", "mcp-gateway-registry/unknown (mcpgw)"),
+        ("1.39.0-36-g5bc115fa", "mcp-gateway-registry/1.39.0 (mcpgw)"),
+        ("v1.39.0", "mcp-gateway-registry/1.39.0 (mcpgw)"),
+        ("5bc115fa", "mcp-gateway-registry/unknown (mcpgw)"),
+    ],
+)
+def test_the_user_agent_version_is_clamped_to_safe_characters(raw, expected):
+    assert http_pool._user_agent(raw) == expected

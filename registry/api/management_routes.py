@@ -31,6 +31,7 @@ from ..services import admin_safety, scope_service
 from ..services.admin_safety import AdminSafetyError
 from ..utils.iam_errors import IdPForbiddenError, IdPNotFoundError
 from ..utils.iam_manager import get_iam_manager
+from ..utils.url_guard import is_http_status_error
 from ._admin_grant_audit import audit_admin_grant
 
 logger = logging.getLogger(__name__)
@@ -604,7 +605,10 @@ async def management_update_user_groups(
         )
     except Exception as exc:
         detail = str(exc).lower()
-        if "group" in detail and "not found" in detail:
+        # Match only the managers' own "group not found" errors. An HTTP status
+        # error carries the request URL in its text, so a 404 on any /groups/...
+        # URL would otherwise read as a missing local-only group.
+        if not is_http_status_error(exc) and "group" in detail and "not found" in detail:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=(

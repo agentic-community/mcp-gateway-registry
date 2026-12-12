@@ -19,9 +19,11 @@ from datetime import (
     datetime,
 )
 
-import httpx
-
 from registry.core.config import settings
+from registry.utils.url_guard import (
+    TimeoutException,
+    shared_plain_async_client,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -173,19 +175,20 @@ async def send_registration_webhook(
     timeout = settings.registration_webhook_timeout_seconds
 
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.post(
-                webhook_url,
-                content=body_bytes,
-                headers=headers,
-            )
-            logger.info(
-                f"Registration webhook sent: event={event_type}, "
-                f"type={registration_type}, "
-                f"status={response.status_code}, url={webhook_url}"
-            )
-            _record_send_metric(event_type, "success")
-    except httpx.TimeoutException:
+        client = shared_plain_async_client()
+        response = await client.post(
+            webhook_url,
+            content=body_bytes,
+            headers=headers,
+            timeout=timeout,
+        )
+        logger.info(
+            f"Registration webhook sent: event={event_type}, "
+            f"type={registration_type}, "
+            f"status={response.status_code}, url={webhook_url}"
+        )
+        _record_send_metric(event_type, "success")
+    except TimeoutException:
         logger.warning(
             f"Registration webhook timed out after {timeout}s: "
             f"event={event_type}, type={registration_type}, url={webhook_url}"

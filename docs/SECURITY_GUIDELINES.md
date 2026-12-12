@@ -1316,6 +1316,40 @@ the drift between copies is the hole.
   delegates all URL/IP/DNS classification to `url_guard`; actual ARD fetches use
   `guarded_client`. Do not add independent DNS/IP classifiers or ad-hoc
   `_is_safe_url` variants.)
+- **Pooled egress clients carry no request state →
+  `shared_guarded_async_client()` / `shared_plain_async_client()` in
+  `registry/utils/url_guard.py`.** One pooled client serves every request and
+  user in the process, so a header, `auth`, cookie, event hook or base URL
+  stored on it would be sent on another user's request. The pooled class
+  (`_PooledAsyncClient`) refuses those assignments, refuses in-place edits to
+  its default headers, never stores a cookie and cannot have its cookie jar
+  replaced, and raises on `async with`, because leaving the block would close
+  the pool for every other caller. Pass credentials and the timeout per
+  request (`client.get(url, headers=..., auth=..., timeout=...)`). A caller
+  that needs its own defaults builds a dedicated client; it never changes a
+  pooled one.
+- **Outbound HTTP to an operator-configured target →
+  `shared_plain_async_client(verify=...)`, or `shared_plain_client(verify=...)`
+  from synchronous code, in `registry/utils/url_guard.py`.** For targets that
+  come from deployment config and may be in-cluster or private (the auth
+  server, Keycloak, the metrics service, a hosted IdP's admin API), where the
+  SSRF guard would deny the address by design. Never use them for a URL a user,
+  registrant or federation peer supplied. They route public targets through
+  the forward proxy when `EGRESS_FORWARD_PROXY_ENABLED` is on and dial
+  everything else direct. Pass a private CA as an `ssl.SSLContext` built once
+  per process, because the pool is keyed by the `verify` value. Do not
+  construct a bare `httpx.Client`/`httpx.AsyncClient` or call `requests` for
+  these targets. Catch errors and annotate with the names `url_guard`
+  re-exports (`HTTPError`, `HTTPStatusError`, `RequestError`,
+  `TimeoutException`, `ConnectError`, `TransportError`, `InvalidURL`,
+  `HTTPResponse`, and the annotation-only `AsyncHTTPClient`/`HTTPClient`), so
+  the calling module needs no httpx import of its own.
+- **Cloud instance and task metadata → `instance_metadata_client()` /
+  `instance_metadata_async_client()` in `registry/utils/url_guard.py`.** They
+  dial direct and never read the proxy environment, because the metadata
+  addresses are link-local and the AWS endpoints return credentials over plain
+  HTTP. They refuse any host other than the metadata services, store no
+  cookies, and follow no redirects.
 - **Credential/header builders → self-guard on the exact destination.** Validate
   with the entity-bound profile before reading/decrypting any configured header;
   on missing or rejected destinations return protocol/session headers only.

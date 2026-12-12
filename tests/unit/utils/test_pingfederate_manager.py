@@ -157,6 +157,16 @@ class TestGetPfVerify:
             result = _get_pf_verify()
         assert isinstance(result, ssl.SSLContext)
 
+    def test_ca_bundle_context_is_reused_so_the_pool_is_reused(self, tmp_path):
+        """The pooled client is keyed by ``verify``; one path must give one context."""
+        import certifi
+
+        bundle = tmp_path / "pf-ca-reuse.pem"
+        bundle.write_text(Path(certifi.where()).read_text(encoding="utf-8"), encoding="utf-8")
+
+        with patch.dict("os.environ", {"PF_ADMIN_CA_BUNDLE": str(bundle)}, clear=True):
+            assert _get_pf_verify() is _get_pf_verify()
+
     def test_missing_ca_bundle_fails_closed(self):
         """A configured-but-missing CA bundle raises rather than silently verifying."""
         with patch.dict(

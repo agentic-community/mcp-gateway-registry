@@ -242,14 +242,14 @@ The login form dynamically loads available OAuth2 providers from the auth server
 async def get_oauth2_providers():
     """Fetch available OAuth2 providers from auth server"""
     try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"{settings.auth_server_url}/oauth2/providers",
-                timeout=5.0
-            )
-            if response.status_code == 200:
-                data = response.json()
-                return data.get("providers", [])
+        # The process-wide plain pooled client (registry/utils/url_guard.py).
+        response = await shared_plain_async_client().get(
+            f"{settings.auth_server_url}/oauth2/providers",
+            timeout=_OAUTH2_PROVIDERS_TIMEOUT_SECONDS,
+        )
+        if response.status_code == 200:
+            data = response.json()
+            return data.get("providers", [])
     except Exception as e:
         logger.warning(f"Failed to fetch OAuth2 providers: {e}")
     return []
@@ -1175,19 +1175,19 @@ sequenceDiagram
 async def get_oauth2_providers():
     """Dynamically fetch available OAuth2 providers from auth server"""
     try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"{settings.auth_server_url}/oauth2/providers",
-                timeout=5.0
-            )
-            if response.status_code == 200:
-                data = response.json()
-                providers = data.get("providers", [])
-                logger.info(f"Loaded {len(providers)} OAuth2 providers")
-                return providers
-    except httpx.TimeoutException:
+        # The process-wide plain pooled client (registry/utils/url_guard.py).
+        response = await shared_plain_async_client().get(
+            f"{settings.auth_server_url}/oauth2/providers",
+            timeout=_OAUTH2_PROVIDERS_TIMEOUT_SECONDS,
+        )
+        if response.status_code == 200:
+            data = response.json()
+            providers = data.get("providers", [])
+            logger.info(f"Loaded {len(providers)} OAuth2 providers")
+            return providers
+    except TimeoutException:  # re-exported by registry/utils/url_guard.py
         logger.warning("Timeout fetching OAuth2 providers from auth server")
-    except httpx.ConnectError:
+    except ConnectError:
         logger.warning("Cannot connect to auth server for provider discovery")
     except Exception as e:
         logger.warning(f"Failed to fetch OAuth2 providers: {e}")

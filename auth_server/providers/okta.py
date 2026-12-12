@@ -8,9 +8,8 @@ from typing import Any
 from urllib.parse import urlencode
 
 import jwt
-import requests
 
-from .base import AuthProvider, normalize_groups_claim
+from .base import PROVIDER_HTTP_ERRORS, AuthProvider, normalize_groups_claim
 
 # Constants for self-signed token validation
 JWT_ISSUER = os.environ.get("JWT_ISSUER", "mcp-auth-server")
@@ -374,7 +373,7 @@ class OktaProvider(AuthProvider):
         for attempt in range(max_retries):
             try:
                 logger.debug(f"Fetching JWKS (attempt {attempt + 1})")
-                response = requests.get(self.jwks_url, timeout=10)
+                response = self._http_get(self.jwks_url)
                 response.raise_for_status()
 
                 self._jwks_cache = response.json()
@@ -428,12 +427,12 @@ class OktaProvider(AuthProvider):
                 "Content-Type": "application/x-www-form-urlencoded",
                 "Accept": "application/json",
             }
-            response = requests.post(self.token_url, data=data, headers=headers, timeout=10)
+            response = self._http_post(self.token_url, data=data, headers=headers)
             response.raise_for_status()
             token_data = response.json()
             logger.debug("Token exchange successful")
             return token_data
-        except requests.RequestException as e:
+        except PROVIDER_HTTP_ERRORS as e:
             logger.error(f"Failed to exchange code for token: {e}")
             raise ValueError(f"Token exchange failed: {e}")
 
@@ -452,12 +451,12 @@ class OktaProvider(AuthProvider):
         try:
             logger.debug("Fetching user info from Okta")
             headers = {"Authorization": f"Bearer {access_token}"}
-            response = requests.get(self.userinfo_url, headers=headers, timeout=10)
+            response = self._http_get(self.userinfo_url, headers=headers)
             response.raise_for_status()
             user_info = response.json()
             logger.debug(f"User info retrieved for: {user_info.get('sub', 'unknown')}")
             return user_info
-        except requests.RequestException as e:
+        except PROVIDER_HTTP_ERRORS as e:
             logger.error(f"Failed to get user info: {e}")
             raise ValueError(f"User info retrieval failed: {e}")
 
@@ -532,11 +531,10 @@ class OktaProvider(AuthProvider):
                 "Accept": "application/json",
             }
 
-            response = requests.post(
+            response = self._http_post(
                 self.token_url,
                 data=data,
                 headers=headers,
-                timeout=10,
             )
             response.raise_for_status()
 
@@ -545,7 +543,7 @@ class OktaProvider(AuthProvider):
 
             return token_data
 
-        except requests.RequestException as e:
+        except PROVIDER_HTTP_ERRORS as e:
             logger.error(f"Failed to refresh token: {e}")
             raise ValueError(f"Token refresh failed: {e}")
 
@@ -597,12 +595,12 @@ class OktaProvider(AuthProvider):
                 "Content-Type": "application/x-www-form-urlencoded",
                 "Accept": "application/json",
             }
-            response = requests.post(self.token_url, data=data, headers=headers, timeout=10)
+            response = self._http_post(self.token_url, data=data, headers=headers)
             response.raise_for_status()
             token_data = response.json()
             logger.debug("M2M token generation successful")
             return token_data
-        except requests.RequestException as e:
+        except PROVIDER_HTTP_ERRORS as e:
             logger.error(f"Failed to get M2M token: {e}")
             raise ValueError(f"M2M token generation failed: {e}")
 

@@ -6,6 +6,7 @@ rate limiting, and helper functions.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -846,7 +847,7 @@ class TestSimplifiedCognitoValidator:
         assert validator.default_region == "us-west-2"
         assert validator._jwks_cache == {}
 
-    @patch("auth_server.server.requests.get")
+    @patch("auth_server.server.provider_http_get")
     def test_get_jwks_success(self, mock_get, mock_jwks_response):
         """Test successful JWKS retrieval."""
         from auth_server.server import SimplifiedCognitoValidator
@@ -869,7 +870,7 @@ class TestSimplifiedCognitoValidator:
         assert len(jwks["keys"]) == 2
         mock_get.assert_called_once()
 
-    @patch("auth_server.server.requests.get")
+    @patch("auth_server.server.provider_http_get")
     def test_get_jwks_cached(self, mock_get, mock_jwks_response):
         """Test JWKS caching."""
         from auth_server.server import SimplifiedCognitoValidator
@@ -4448,12 +4449,18 @@ def _build_mock_upstream_response(
     return mock_resp
 
 
+@contextlib.contextmanager
 def _patch_httpx_async_client(mock_upstream_response: MagicMock):
-    """Return a patch context manager that replaces
-    ``auth_server.server.httpx.AsyncClient`` so the ``async with
-    httpx.AsyncClient(...) as client: async with client.stream(...) as
-    response:`` chain yields ``mock_upstream_response``.
+    """Replace the pooled egress client class
+    (``registry.utils.url_guard._PooledAsyncClient``) so the /mcp-proxy hop's
+    ``shared_guarded_async_client(...).stream(...)`` chain yields
+    ``mock_upstream_response``. Yields the patched class.
+
+    The pool cache is cleared on entry and exit: a real pooled client cached by an
+    earlier test in the same worker would otherwise be returned instead of the mock.
     """
+    from registry.utils import url_guard
+
     mock_stream_cm = AsyncMock()
     mock_stream_cm.__aenter__ = AsyncMock(return_value=mock_upstream_response)
     mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
@@ -4463,7 +4470,12 @@ def _patch_httpx_async_client(mock_upstream_response: MagicMock):
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock(return_value=False)
 
-    return patch("auth_server.server.httpx.AsyncClient", return_value=mock_client)
+    url_guard.reset_shared_clients_for_tests()
+    try:
+        with patch.object(url_guard, "_PooledAsyncClient", return_value=mock_client) as client_cls:
+            yield client_cls
+    finally:
+        url_guard.reset_shared_clients_for_tests()
 
 
 class TestForwardedResponseHeadersAllowlist:

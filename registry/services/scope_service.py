@@ -10,12 +10,11 @@ from typing import (
     Any,
 )
 
-import httpx
-
 from ..auth.internal import generate_internal_token
 from ..auth.privileged_constants import PRIVILEGED_SCOPE_NAMES
 from ..core.config import settings
 from ..repositories.factory import get_scope_repository
+from ..utils.url_guard import shared_plain_async_client
 from .server_service import server_service
 
 # Configure logging
@@ -153,19 +152,19 @@ async def _trigger_auth_server_reload() -> bool:
             purpose="reload-scopes",
         )
 
-        async with httpx.AsyncClient() as client:
-            response = await client.post(
-                f"{settings.auth_server_url}/internal/reload-scopes",
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=10.0,
-            )
+        client = shared_plain_async_client()
+        response = await client.post(
+            f"{settings.auth_server_url}/internal/reload-scopes",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=10.0,
+        )
 
-            if response.status_code == 200:
-                logger.info("Successfully triggered auth server scope reload")
-                return True
-            else:
-                logger.error(f"Failed to reload auth server scopes: HTTP {response.status_code}")
-                return False
+        if response.status_code == 200:
+            logger.info("Successfully triggered auth server scope reload")
+            return True
+        else:
+            logger.error(f"Failed to reload auth server scopes: HTTP {response.status_code}")
+            return False
 
     except Exception as e:
         logger.error(f"Failed to trigger auth server reload: {e}")

@@ -5,7 +5,6 @@ import os
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-import httpx
 from fastapi import (
     APIRouter,
     Depends,
@@ -103,6 +102,7 @@ from ..utils.metadata_limits import (
     validate_metadata_limits,
 )
 from ..utils.tool_list_hash import tool_list_hash
+from ..utils.url_guard import shared_plain_async_client
 from ._etag_utils import parse_if_match, updated_ms, weak_etag_for_timestamp
 
 logger = logging.getLogger(__name__)
@@ -4368,139 +4368,137 @@ async def generate_user_token(
             purpose="generate-token",
         )
 
-        async with httpx.AsyncClient() as client:
-            headers = {
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {internal_token}",
+        client = shared_plain_async_client()
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {internal_token}",
+        }
+
+        auth_server_url = settings.auth_server_url
+        response = await client.post(
+            f"{auth_server_url}/internal/tokens",
+            json=auth_request,
+            headers=headers,
+            timeout=10.0,
+        )
+
+        set_audit_action(
+            request,
+            "create",
+            "resource_bound_token" if resource is not None else "user_token",
+            resource_id=(
+                f"{resource_type}:{resource_id}"
+                if resource is not None
+                else user_context["username"]
+            ),
+            description=(
+                f"Mint resource-bound token for {resource_type}:{resource_id}"
+                if resource is not None
+                else "Mint user token (unrestricted within scopes)"
+            ),
+            metadata={
+                "auth_server_status": response.status_code,
+                "mint_outcome": "success" if response.status_code == 200 else "failure",
+            },
+        )
+
+        if response.status_code == 200:
+            token_data = response.json()
+            logger.info(f"Successfully generated token for user '{user_context['username']}'")
+
+            # Guard against a silent downgrade on a mixed-version deploy. Refuse
+            # to hand the user a token they believed was bound when it
+            # actually isn't. The auth-server is a trusted internal
+            # service, so we decode without signature verification —
+            # the check is against accidental downgrade, not forgery.
+            if resource is not None:
+                access_token = token_data.get("access_token")
+                try:
+                    import jwt as _pyjwt
+
+                    unverified_claims = _pyjwt.decode(
+                        access_token or "",
+                        options={"verify_signature": False},
+                    )
+                except _pyjwt.InvalidTokenError:
+                    # ``InvalidTokenError`` is the base class for all
+                    # pyjwt decode/validation errors — narrower than a
+                    # blanket ``Exception`` so an unexpected failure
+                    # mode (network layer, etc.) still bubbles up.
+                    logger.error(
+                        "Could not decode token returned by auth-server; "
+                        "treating as downgrade for resource-bound mint"
+                    )
+                    raise HTTPException(
+                        status_code=500,
+                        detail=(
+                            "Auth server returned an unparseable token. "
+                            "Resource binding could not be confirmed."
+                        ),
+                        headers={"Connection": "close"},
+                    )
+                from ..auth.resource_binding import TOKEN_KIND_CLAIM, TokenKind
+
+                returned_kind = unverified_claims.get(TOKEN_KIND_CLAIM)
+                if returned_kind != TokenKind.RESOURCE:
+                    logger.error(
+                        "Resource-bound mint request but auth-server returned "
+                        f"token_kind={returned_kind!r}; likely a mixed-version "
+                        "deploy where auth-server is older than registry. "
+                        "Refusing to hand back an unbound token."
+                    )
+                    raise HTTPException(
+                        status_code=500,
+                        detail=(
+                            "Auth server did not apply the requested resource "
+                            "binding. Check that the auth-server has been "
+                            "upgraded to the current version."
+                        ),
+                        headers={"Connection": "close"},
+                    )
+
+            # Format response to match expected structure (including refresh token)
+            formatted_response = {
+                "success": True,
+                "tokens": {
+                    "access_token": token_data.get("access_token"),
+                    "refresh_token": token_data.get("refresh_token"),
+                    "expires_in": token_data.get("expires_in"),
+                    "refresh_expires_in": token_data.get("refresh_expires_in"),
+                    "token_type": token_data.get("token_type", "Bearer"),  # nosec B105 - OAuth2 standard token type per RFC 6750
+                    "scope": token_data.get("scope", ""),
+                },
+                "client_id": "user-generated",
+                # Legacy fields for backward compatibility
+                "token_data": token_data,
+                "user_scopes": user_context["scopes"],
+                "requested_scopes": requested_scopes or user_context["scopes"],
             }
 
-            auth_server_url = settings.auth_server_url
-            response = await client.post(
-                f"{auth_server_url}/internal/tokens",
-                json=auth_request,
-                headers=headers,
-                timeout=10.0,
-            )
+            # Add provider-specific metadata
+            auth_provider = getattr(settings, "auth_provider", "").lower()
+            if auth_provider == "keycloak":
+                formatted_response["keycloak_url"] = (
+                    getattr(settings, "keycloak_url", None) or "http://keycloak:8080"
+                )
+                formatted_response["realm"] = (
+                    getattr(settings, "keycloak_realm", None) or "mcp-gateway"
+                )
+            elif auth_provider == "auth0":
+                formatted_response["auth0_domain"] = getattr(settings, "auth0_domain", None)
+            elif auth_provider == "cognito":
+                formatted_response["cognito_user_pool_id"] = getattr(
+                    settings, "cognito_user_pool_id", None
+                )
+            elif auth_provider == "entra":
+                formatted_response["entra_tenant_id"] = getattr(settings, "entra_tenant_id", None)
 
-            set_audit_action(
-                request,
-                "create",
-                "resource_bound_token" if resource is not None else "user_token",
-                resource_id=(
-                    f"{resource_type}:{resource_id}"
-                    if resource is not None
-                    else user_context["username"]
-                ),
-                description=(
-                    f"Mint resource-bound token for {resource_type}:{resource_id}"
-                    if resource is not None
-                    else "Mint user token (unrestricted within scopes)"
-                ),
-                metadata={
-                    "auth_server_status": response.status_code,
-                    "mint_outcome": "success" if response.status_code == 200 else "failure",
-                },
-            )
-
-            if response.status_code == 200:
-                token_data = response.json()
-                logger.info(f"Successfully generated token for user '{user_context['username']}'")
-
-                # Guard against a silent downgrade on a mixed-version deploy. Refuse
-                # to hand the user a token they believed was bound when it
-                # actually isn't. The auth-server is a trusted internal
-                # service, so we decode without signature verification —
-                # the check is against accidental downgrade, not forgery.
-                if resource is not None:
-                    access_token = token_data.get("access_token")
-                    try:
-                        import jwt as _pyjwt
-
-                        unverified_claims = _pyjwt.decode(
-                            access_token or "",
-                            options={"verify_signature": False},
-                        )
-                    except _pyjwt.InvalidTokenError:
-                        # ``InvalidTokenError`` is the base class for all
-                        # pyjwt decode/validation errors — narrower than a
-                        # blanket ``Exception`` so an unexpected failure
-                        # mode (network layer, etc.) still bubbles up.
-                        logger.error(
-                            "Could not decode token returned by auth-server; "
-                            "treating as downgrade for resource-bound mint"
-                        )
-                        raise HTTPException(
-                            status_code=500,
-                            detail=(
-                                "Auth server returned an unparseable token. "
-                                "Resource binding could not be confirmed."
-                            ),
-                            headers={"Connection": "close"},
-                        )
-                    from ..auth.resource_binding import TOKEN_KIND_CLAIM, TokenKind
-
-                    returned_kind = unverified_claims.get(TOKEN_KIND_CLAIM)
-                    if returned_kind != TokenKind.RESOURCE:
-                        logger.error(
-                            "Resource-bound mint request but auth-server returned "
-                            f"token_kind={returned_kind!r}; likely a mixed-version "
-                            "deploy where auth-server is older than registry. "
-                            "Refusing to hand back an unbound token."
-                        )
-                        raise HTTPException(
-                            status_code=500,
-                            detail=(
-                                "Auth server did not apply the requested resource "
-                                "binding. Check that the auth-server has been "
-                                "upgraded to the current version."
-                            ),
-                            headers={"Connection": "close"},
-                        )
-
-                # Format response to match expected structure (including refresh token)
-                formatted_response = {
-                    "success": True,
-                    "tokens": {
-                        "access_token": token_data.get("access_token"),
-                        "refresh_token": token_data.get("refresh_token"),
-                        "expires_in": token_data.get("expires_in"),
-                        "refresh_expires_in": token_data.get("refresh_expires_in"),
-                        "token_type": token_data.get("token_type", "Bearer"),  # nosec B105 - OAuth2 standard token type per RFC 6750
-                        "scope": token_data.get("scope", ""),
-                    },
-                    "client_id": "user-generated",
-                    # Legacy fields for backward compatibility
-                    "token_data": token_data,
-                    "user_scopes": user_context["scopes"],
-                    "requested_scopes": requested_scopes or user_context["scopes"],
-                }
-
-                # Add provider-specific metadata
-                auth_provider = getattr(settings, "auth_provider", "").lower()
-                if auth_provider == "keycloak":
-                    formatted_response["keycloak_url"] = (
-                        getattr(settings, "keycloak_url", None) or "http://keycloak:8080"
-                    )
-                    formatted_response["realm"] = (
-                        getattr(settings, "keycloak_realm", None) or "mcp-gateway"
-                    )
-                elif auth_provider == "auth0":
-                    formatted_response["auth0_domain"] = getattr(settings, "auth0_domain", None)
-                elif auth_provider == "cognito":
-                    formatted_response["cognito_user_pool_id"] = getattr(
-                        settings, "cognito_user_pool_id", None
-                    )
-                elif auth_provider == "entra":
-                    formatted_response["entra_tenant_id"] = getattr(
-                        settings, "entra_tenant_id", None
-                    )
-
-                return formatted_response
-            logger.warning(f"Auth server token request failed status={response.status_code}")
-            raise HTTPException(
-                status_code=response.status_code,
-                detail="Token generation failed",
-            )
+            return formatted_response
+        logger.warning(f"Auth server token request failed status={response.status_code}")
+        raise HTTPException(
+            status_code=response.status_code,
+            detail="Token generation failed",
+        )
 
     except HTTPException:
         raise

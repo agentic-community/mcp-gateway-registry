@@ -155,11 +155,13 @@ import os
 import re
 import socket
 import ssl
+import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Self, TypeAlias, TypeAliasType
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import certifi
@@ -199,6 +201,111 @@ def _get_settings() -> Settings:
     from ..core.config import settings as _resolved
 
     return _resolved
+
+
+@dataclass(frozen=True)
+class _StandaloneEgressSettings:
+    """The settings the plain clients read, from the environment alone.
+
+    Defaults and bounds match ``registry.core.config.Settings`` (a test pins the
+    parity). ``openapi_mcp_internal_url`` is here so the openapi-mcp container
+    host stays reserved in the SSRF guard. The SSRF allowlist fields are absent,
+    so a guarded profile that needs them fails closed.
+    """
+
+    egress_http_pool_max_connections: int = 100
+    egress_http_pool_max_keepalive: int = 20
+    egress_http_pool_keepalive_expiry_seconds: float = 30.0
+    egress_http_pool_connect_retries: int = 1
+    openapi_mcp_internal_url: str = "http://openapi-mcp:9876"
+
+
+# Bounds for each pool variable, the same as the registry's Settings fields.
+_STANDALONE_POOL_BOUNDS: dict[str, tuple[float, float]] = {
+    "EGRESS_HTTP_POOL_MAX_CONNECTIONS": (1, 10000),
+    "EGRESS_HTTP_POOL_MAX_KEEPALIVE": (0, 10000),
+    "EGRESS_HTTP_POOL_KEEPALIVE_EXPIRY_SECONDS": (0, 600),
+    "EGRESS_HTTP_POOL_CONNECT_RETRIES": (0, 5),
+}
+
+
+def _env_number(
+    name: str,
+    default: float,
+    cast: type,
+) -> float:
+    """Read a bounded numeric environment variable, failing loudly on a bad value."""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = cast(raw)
+    except ValueError as e:
+        raise ValueError(f"{name}={raw!r} is not a valid {cast.__name__}") from e
+    low, high = _STANDALONE_POOL_BOUNDS[name]
+    if not low <= value <= high:
+        raise ValueError(f"{name}={raw!r} must be between {low:g} and {high:g}")
+    return value
+
+
+def use_standalone_egress_settings() -> None:
+    """Configure the plain egress clients from the environment alone.
+
+    For a standalone tool (``cli/sync_okta_m2m.py``) that calls registry code but
+    cannot build the registry's ``Settings``, which require ``SECRET_KEY`` and
+    the rest of the registry configuration. Reads the four ``EGRESS_HTTP_POOL_*``
+    variables with the registry's defaults and bounds, clamping keep-alive to the
+    connection limit as the registry does, and ``OPENAPI_MCP_INTERNAL_URL`` so the
+    openapi-mcp host stays reserved. Call once at startup, before any request.
+
+    Refuses to run in a process that already has settings (the registry, the
+    auth-server, or a test that set them), so it can never replace a server's
+    SSRF configuration. Guarded profiles that read the SSRF allowlists fail
+    closed on these settings.
+
+    Raises:
+        RuntimeError: If settings are already configured or the registry's
+            settings module is loaded.
+        ValueError: If a pool variable is not a number or is out of bounds.
+    """
+    global settings
+    if settings is not None or sys.modules.get("registry.core.config") is not None:
+        raise RuntimeError(
+            "use_standalone_egress_settings() is for standalone tools only: this "
+            "process already has the registry's settings, and replacing them would "
+            "change its SSRF configuration"
+        )
+    defaults = _StandaloneEgressSettings()
+    max_connections = int(
+        _env_number(
+            "EGRESS_HTTP_POOL_MAX_CONNECTIONS", defaults.egress_http_pool_max_connections, int
+        )
+    )
+    max_keepalive = int(
+        _env_number("EGRESS_HTTP_POOL_MAX_KEEPALIVE", defaults.egress_http_pool_max_keepalive, int)
+    )
+    settings = _StandaloneEgressSettings(  # type: ignore[assignment]
+        egress_http_pool_max_connections=max_connections,
+        egress_http_pool_max_keepalive=min(max_keepalive, max_connections),
+        egress_http_pool_keepalive_expiry_seconds=float(
+            _env_number(
+                "EGRESS_HTTP_POOL_KEEPALIVE_EXPIRY_SECONDS",
+                defaults.egress_http_pool_keepalive_expiry_seconds,
+                float,
+            )
+        ),
+        egress_http_pool_connect_retries=int(
+            _env_number(
+                "EGRESS_HTTP_POOL_CONNECT_RETRIES", defaults.egress_http_pool_connect_retries, int
+            )
+        ),
+        openapi_mcp_internal_url=(os.environ.get("OPENAPI_MCP_INTERNAL_URL") or "").strip()
+        or defaults.openapi_mcp_internal_url,
+    )
+    # Nothing can be cached from registry settings here (the guard above), but an
+    # allowlist built earlier from the environment must not outlive the switch.
+    for cached in (_skill_allowlist, _proxy_allowlist, _credentialed_oauth_allowlist):
+        cached.cache_clear()
 
 
 # Default connect/read timeout applied to guarded fetches when a caller does not
@@ -853,7 +960,42 @@ async def _resolves_exclusively_public_async(
             hostname,
         )
         return None
-    addresses = {str(info[4][0]) for info in addr_info}
+    return _routing_answers_are_public({str(info[4][0]) for info in addr_info})
+
+
+def _resolves_exclusively_public(
+    hostname: str,
+    port: int,
+) -> bool | None:
+    """Synchronous twin of :func:`_resolves_exclusively_public_async`.
+
+    Same contract: a routing question that never raises, returning True, False,
+    or None exactly as the async version does. ``socket.getaddrinfo`` takes no
+    deadline, so a slow resolver holds the calling thread for the system
+    resolver's own timeout, as on the sync guarded path (``_resolve_public_ips``).
+    """
+    literal = coerce_ip_literal(hostname)
+    if literal is not None:
+        return not _is_blocked_ip(hostname, _Allowlist(), allow_private=False)
+    try:
+        addr_info = socket.getaddrinfo(hostname, port, proto=socket.IPPROTO_TCP)
+    except OSError:
+        logger.debug(
+            "plain egress: could not resolve %s for a proxy routing decision; dialing direct",
+            hostname,
+        )
+        return None
+    return _routing_answers_are_public({str(info[4][0]) for info in addr_info})
+
+
+def _routing_answers_are_public(
+    addresses: set[str],
+) -> bool | None:
+    """Classify resolver answers for a routing decision.
+
+    Returns True when every address is public, False when any is internal, and
+    None when there were no answers at all.
+    """
     if not addresses:
         return None
     return all(not _is_blocked_ip(ip, _Allowlist(), allow_private=False) for ip in addresses)
@@ -978,9 +1120,9 @@ def _assert_credential_endpoints_bypass_proxy(
 def _warn_if_proxy_env_ignored(
     config: _ForwardProxyConfig,
 ) -> None:
-    """Warn when HTTP(S)_PROXY is set but the guarded clients will not use it.
+    """Warn when HTTP(S)_PROXY is set but the pooled egress clients will not use it.
 
-    The guarded clients pass their own transport, so httpx and httpx2 never read
+    The guarded and plain pooled clients pass their own transport, so httpx and httpx2 never read
     the proxy variables themselves; only EGRESS_FORWARD_PROXY_ENABLED turns proxy
     routing on. A deployment that sets HTTPS_PROXY alone therefore sends every
     guarded request direct, which in a proxy-only network shows up as connect
@@ -1000,10 +1142,12 @@ def _warn_if_proxy_env_ignored(
     if not names:
         return
     logger.warning(
-        "SSRF guard: %s is set but %s is not true, so the SSRF-guarded egress "
-        "clients (health checks, tool discovery, MCP tool calls, OAuth token "
-        "exchange, federation) ignore it and connect direct. Set %s=true to route "
-        "public targets through the proxy.",
+        "SSRF guard: %s is set but %s is not true, so the pooled egress clients "
+        "ignore it and connect direct. That covers the SSRF-guarded paths (health "
+        "checks, tool discovery, MCP tool calls, OAuth token exchange, federation) "
+        "and the operator-configured ones (IdP sign-in, token and admin APIs, "
+        "webhooks, the registration gate, ANS, GitHub, telemetry, embeddings). Set "
+        "%s=true to route public targets through the proxy.",
         "/".join(names),
         _FORWARD_PROXY_ENABLED_ENV,
         _FORWARD_PROXY_ENABLED_ENV,
@@ -2199,32 +2343,31 @@ class _PinnedResolverMixin:
         return self._route_on_addresses(request, url, scheme, hostname, addresses, candidate)
 
 
-class GuardedTransport(_PinnedResolverMixin, httpx.HTTPTransport):
-    """Synchronous httpx transport that pins requests to validated IPs.
+class _SyncProxyDelegateMixin:
+    """Owns the per-proxy delegate transports for a sync transport.
 
-    When a forward proxy applies (see the module docstring), the validated request
-    is handed to a delegate transport built with the same TLS and retry settings
-    plus ``proxy=``, because httpx builds proxy support into the transport and a
-    custom transport otherwise never sees ``HTTP_PROXY``. The guard runs in THIS
-    class either way, so the proxied path cannot skip validation.
+    The sync twin of :class:`_AsyncProxyDelegateMixin`, shared by the guarded
+    transport and the plain proxy-routed transport for the same reason: two
+    copies of the delegate construction are how their TLS settings drift apart.
     """
 
-    def __init__(
+    _delegate_kwargs: dict[str, object]
+    _proxy_delegates: dict[str, httpx.HTTPTransport]
+    _delegate_lock: threading.Lock
+
+    def _init_proxy_delegates(
         self,
-        *,
-        guard_profile: _Profile = SKILL_PROFILE,
-        **kwargs: object,
+        kwargs: dict[str, object],
     ) -> None:
-        self._guard_profile = guard_profile
+        """Capture the transport kwargs a delegate must inherit."""
         # Captured so a proxy delegate inherits verify / retries / limits exactly,
         # rather than silently getting different TLS settings from the direct path.
         self._delegate_kwargs = dict(kwargs)
-        self._proxy_delegates: dict[str, httpx.HTTPTransport] = {}
+        self._proxy_delegates = {}
         # The sync transport can be shared across threads, so delegate creation is
         # double-checked under a lock (the async twin needs no lock: its dict miss
         # has no await between the read and the write).
         self._delegate_lock = threading.Lock()
-        super().__init__(**kwargs)  # type: ignore[arg-type]
 
     def _proxy_delegate(
         self,
@@ -2244,6 +2387,36 @@ class GuardedTransport(_PinnedResolverMixin, httpx.HTTPTransport):
                 self._proxy_delegates[proxy_url] = delegate
         return delegate
 
+    def _close_proxy_delegates(self) -> None:
+        """Close every delegate, best effort."""
+        for delegate in list(self._proxy_delegates.values()):
+            try:
+                delegate.close()
+            except Exception:  # noqa: BLE001 - best-effort teardown
+                logger.debug("error closing a forward-proxy delegate", exc_info=True)
+        self._proxy_delegates.clear()
+
+
+class GuardedTransport(_SyncProxyDelegateMixin, _PinnedResolverMixin, httpx.HTTPTransport):
+    """Synchronous httpx transport that pins requests to validated IPs.
+
+    When a forward proxy applies (see the module docstring), the validated request
+    is handed to a delegate transport built with the same TLS and retry settings
+    plus ``proxy=``, because httpx builds proxy support into the transport and a
+    custom transport otherwise never sees ``HTTP_PROXY``. The guard runs in THIS
+    class either way, so the proxied path cannot skip validation.
+    """
+
+    def __init__(
+        self,
+        *,
+        guard_profile: _Profile = SKILL_PROFILE,
+        **kwargs: object,
+    ) -> None:
+        self._guard_profile = guard_profile
+        self._init_proxy_delegates(kwargs)
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+
     def handle_request(
         self,
         request: httpx.Request,
@@ -2254,12 +2427,7 @@ class GuardedTransport(_PinnedResolverMixin, httpx.HTTPTransport):
         return self._proxy_delegate(routed.proxy_url).handle_request(routed.request)
 
     def close(self) -> None:
-        for delegate in list(self._proxy_delegates.values()):
-            try:
-                delegate.close()
-            except Exception:  # noqa: BLE001 - best-effort teardown
-                logger.debug("error closing a forward-proxy delegate", exc_info=True)
-        self._proxy_delegates.clear()
+        self._close_proxy_delegates()
         super().close()
 
 
@@ -2347,6 +2515,76 @@ class GuardedAsyncTransport(
         await super().aclose()
 
 
+def _plain_proxy_candidate(
+    request: httpx.Request,
+) -> tuple[str, str, int] | None:
+    """Return ``(proxy_url, hostname, port)`` when a plain-client request may be proxied.
+
+    Covers every routing check that needs no DNS: the feature flag, a hostname,
+    ``NO_PROXY``, and a proxy configured for the request's scheme. None means the
+    request is dialed direct and no resolution happens.
+    """
+    config = _forward_proxy_config()
+    if not config.enabled:
+        return None
+
+    url = request.url
+    scheme = url.scheme
+    hostname = url.host
+    if not hostname:
+        return None
+    port = url.port or (443 if scheme == "https" else 80)
+
+    if _no_proxy_matches(config.no_proxy, hostname, port):
+        return None
+    proxy_url = config.https_proxy if scheme == "https" else config.http_proxy
+    if proxy_url is None:
+        return None
+    return proxy_url, hostname, port
+
+
+def _plain_proxy_route(
+    request: httpx.Request,
+    proxy_url: str,
+    hostname: str,
+    public: bool | None,
+) -> str | None:
+    """Finish a plain-client routing decision once the target is classified.
+
+    Returns the proxy URL, or None to dial direct.
+
+    Raises:
+        UrlValidationError: If a public target uses plain http, which would hand
+            the request (and any client secret in it) to the proxy in cleartext,
+            or if the configured proxy URL is malformed.
+    """
+    if public is not True:
+        # Internal, mixed, or unresolvable: stay direct. An in-cluster IdP and
+        # the registry vends land here, which is why they never depend on
+        # NO_PROXY being correct.
+        return None
+
+    # A public target on this client carries an operator client_secret (the
+    # IdP token POST), so refuse cleartext: httpcore's plain forward path
+    # sends the absolute URI and merges headers, handing the secret to the
+    # proxy. An in-cluster http IdP never reaches here, it resolved private.
+    if request.url.scheme != "https":
+        # Redacted: the query can carry a credential (the logout call sends
+        # id_token_hint there), and callers log this error.
+        raise UrlValidationError(
+            redact_url(str(request.url)),
+            "refusing an http target through a forward proxy on the plain "
+            "egress client (an IdP token request carries a client secret, "
+            "which the proxy would see in cleartext). Use https, or add this "
+            "host to NO_PROXY so it is dialed directly",
+        )
+
+    _validate_proxy_url(proxy_url)
+    logger.debug("plain egress: routing %s via the forward proxy", hostname)
+    _record_egress_route("plain", "proxied", "ok")
+    return proxy_url
+
+
 class PlainProxyRoutedAsyncTransport(_AsyncProxyDelegateMixin, httpx.AsyncHTTPTransport):
     """Un-guarded transport that routes PUBLIC targets through the forward proxy.
 
@@ -2387,47 +2625,12 @@ class PlainProxyRoutedAsyncTransport(_AsyncProxyDelegateMixin, httpx.AsyncHTTPTr
         request: httpx.Request,
     ) -> str | None:
         """Return the proxy to send this request through, or None for direct."""
-        config = _forward_proxy_config()
-        if not config.enabled:
+        candidate = _plain_proxy_candidate(request)
+        if candidate is None:
             return None
-
-        url = request.url
-        scheme = url.scheme
-        hostname = url.host
-        if not hostname:
-            return None
-        port = url.port or (443 if scheme == "https" else 80)
-
-        if _no_proxy_matches(config.no_proxy, hostname, port):
-            return None
-        proxy_url = config.https_proxy if scheme == "https" else config.http_proxy
-        if proxy_url is None:
-            return None
-
+        proxy_url, hostname, port = candidate
         public = await _resolves_exclusively_public_async(hostname, port)
-        if public is not True:
-            # Internal, mixed, or unresolvable: stay direct. An in-cluster IdP and
-            # the registry vends land here, which is why they never depend on
-            # NO_PROXY being correct.
-            return None
-
-        # A public target on this client carries an operator client_secret (the
-        # IdP token POST), so refuse cleartext: httpcore's plain forward path
-        # sends the absolute URI and merges headers, handing the secret to the
-        # proxy. An in-cluster http IdP never reaches here, it resolved private.
-        if scheme != "https":
-            raise UrlValidationError(
-                str(url),
-                "refusing an http target through a forward proxy on the plain "
-                "egress client (an IdP token request carries a client secret, "
-                "which the proxy would see in cleartext). Use https, or add this "
-                "host to NO_PROXY so it is dialed directly",
-            )
-
-        _validate_proxy_url(proxy_url)
-        logger.debug("plain egress: routing %s via the forward proxy", hostname)
-        _record_egress_route("plain", "proxied", "ok")
-        return proxy_url
+        return _plain_proxy_route(request, proxy_url, hostname, public)
 
     async def handle_async_request(
         self,
@@ -2441,6 +2644,127 @@ class PlainProxyRoutedAsyncTransport(_AsyncProxyDelegateMixin, httpx.AsyncHTTPTr
     async def aclose(self) -> None:
         await self._aclose_proxy_delegates()
         await super().aclose()
+
+
+class PlainProxyRoutedTransport(_SyncProxyDelegateMixin, httpx.HTTPTransport):
+    """Synchronous twin of :class:`PlainProxyRoutedAsyncTransport`.
+
+    Backs :func:`shared_plain_client`, for synchronous callers of
+    operator-configured targets. Same contract: with the forward-proxy flag on,
+    a target that resolves exclusively public goes through the proxy; everything
+    else is dialed direct; nothing is pinned or denied.
+    """
+
+    def __init__(
+        self,
+        **kwargs: object,
+    ) -> None:
+        self._init_proxy_delegates(kwargs)
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+
+    def _proxy_url_for(
+        self,
+        request: httpx.Request,
+    ) -> str | None:
+        """Return the proxy to send this request through, or None for direct."""
+        candidate = _plain_proxy_candidate(request)
+        if candidate is None:
+            return None
+        proxy_url, hostname, port = candidate
+        public = _resolves_exclusively_public(hostname, port)
+        return _plain_proxy_route(request, proxy_url, hostname, public)
+
+    def handle_request(
+        self,
+        request: httpx.Request,
+    ) -> httpx.Response:
+        proxy_url = self._proxy_url_for(request)
+        if proxy_url is None:
+            return super().handle_request(request)
+        return self._proxy_delegate(proxy_url).handle_request(request)
+
+    def close(self) -> None:
+        self._close_proxy_delegates()
+        super().close()
+
+
+# ---------------------------------------------------------------------------
+# User-Agent for every egress client this module builds.
+# ---------------------------------------------------------------------------
+# A request the gateway makes on its own behalf identifies itself as
+# "mcp-gateway-registry/<version> (<component>)", so an upstream, a proxy or an
+# IdP log can tell it apart from a request the gateway relays for a client. A
+# User-Agent the caller passes (per client or per request) wins, which is how the
+# MCP proxy hop keeps relaying the end client's own User-Agent.
+_USER_AGENT_PRODUCT: str = "mcp-gateway-registry"
+_USER_AGENT_COMPONENT_PATTERN: re.Pattern[str] = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+# A version outside this pattern (a bad BUILD_VERSION, say) is sent as "unknown":
+# a non-ASCII or CR/LF value would make every outbound request fail to build.
+_USER_AGENT_VERSION_PATTERN: re.Pattern[str] = re.compile(r"[A-Za-z0-9.+_-]{1,64}")
+# Only the release part of the version is sent. A git describe suffix such as
+# "-36-g5bc115fa" names the exact commit, and the User-Agent also reaches MCP
+# servers that any registrant can point the health check at.
+_USER_AGENT_RELEASE_PATTERN: re.Pattern[str] = re.compile(r"v?(\d{1,6}(?:\.\d{1,6}){1,3})")
+_user_agent_component: str | None = None
+
+
+def set_egress_user_agent_component(
+    name: str,
+) -> None:
+    """Name this process in the egress User-Agent, for example "auth-server".
+
+    Call once at startup, before the first outbound request. A pooled client
+    built before the call keeps the User-Agent it was built with.
+
+    Raises:
+        ValueError: If ``name`` is not a short lower-case token.
+    """
+    global _user_agent_component
+    if not _USER_AGENT_COMPONENT_PATTERN.fullmatch(name):
+        raise ValueError(
+            f"invalid egress User-Agent component {name!r}: use 1 to 32 lower-case "
+            "letters, digits or hyphens"
+        )
+    _user_agent_component = name
+    logger.info("Egress User-Agent: %s", egress_user_agent())
+
+
+def _egress_version() -> str:
+    """Return the release version for the User-Agent, for example "1.39.0".
+
+    Returns "unknown" for a version with unsafe characters, or one with no
+    leading release number (a bare commit hash, say). A git describe suffix and
+    any pre-release label are dropped.
+    """
+    try:
+        from ..version import __version__
+
+        version = __version__
+    except ImportError:
+        # The openapi-mcp image copies url_guard without registry/version.py.
+        version = (os.environ.get("BUILD_VERSION") or "").strip()
+    if not _USER_AGENT_VERSION_PATTERN.fullmatch(version):
+        return "unknown"
+    release = _USER_AGENT_RELEASE_PATTERN.match(version)
+    return release.group(1) if release else "unknown"
+
+
+def egress_user_agent() -> str:
+    """Return the User-Agent the egress clients send unless a caller sets one."""
+    product = f"{_USER_AGENT_PRODUCT}/{_egress_version()}"
+    if _user_agent_component is None:
+        return product
+    return f"{product} ({_user_agent_component})"
+
+
+def _with_egress_user_agent(
+    headers: object = None,
+) -> httpx.Headers:
+    """Return ``headers`` with the egress User-Agent added unless it sets its own."""
+    merged = httpx.Headers({"User-Agent": egress_user_agent()})
+    if headers:
+        merged.update(headers)  # type: ignore[arg-type]
+    return merged
 
 
 def guarded_client(
@@ -2457,9 +2781,11 @@ def guarded_client(
     for any fetch built from user/registry-controlled URLs.
     """
     resolved_timeout = timeout if timeout is not None else _DEFAULT_TIMEOUT_SECONDS
+    headers = _with_egress_user_agent(kwargs.pop("headers", None))
     return httpx.Client(
         transport=GuardedTransport(guard_profile=profile, verify=verify),
         timeout=resolved_timeout,
+        headers=headers,
         **kwargs,  # type: ignore[arg-type]
     )
 
@@ -2479,9 +2805,11 @@ def guarded_async_client(
     URLs.
     """
     resolved_timeout = timeout if timeout is not None else _DEFAULT_TIMEOUT_SECONDS
+    headers = _with_egress_user_agent(kwargs.pop("headers", None))
     return httpx.AsyncClient(
         transport=GuardedAsyncTransport(guard_profile=profile, verify=verify),
         timeout=resolved_timeout,
+        headers=headers,
         **kwargs,  # type: ignore[arg-type]
     )
 
@@ -2506,18 +2834,90 @@ def guarded_async_client(
 #     connection, since a reusing request performs no handshake. A request to C can
 #     therefore succeed over B's connection where C's own cert would have failed. Do
 #     NOT enable http2 on these clients (it would coalesce far more aggressively).
-#   * No shared default identity state -- no default auth headers (callers pass the
-#     credential per request). Cookie persistence is disabled via a no-store cookie
-#     jar (see _disable_cookie_persistence / NoStoreCookieJar): a Set-Cookie is never
-#     stored, so it can never be replayed onto a later OR concurrent request sharing
-#     the client. Credentials never ride cookies on these paths, so this is
-#     defense-in-depth.
+#   * No shared request state. A pooled client serves every user in the process, so
+#     anything stored ON the client would be sent on another user's request. The
+#     clients are built as _PooledAsyncClient (or _PooledClient for the sync
+#     shared_plain_client), which enforces this rather than
+#     relying on each caller to remember it:
+#       - cookies are never stored (NoStoreCookieJar), and the jar cannot be swapped
+#         back to a storing one (_NoStoreCookies), so a Set-Cookie from one response
+#         can never be replayed onto a later OR concurrent request;
+#       - the default headers cannot be edited in place (_FrozenHeaders), so nobody
+#         can add an Authorization header for everyone;
+#       - auth, headers, cookies, params, base_url, event_hooks, timeout and
+#         follow_redirects cannot be reassigned (_POOLED_CLIENT_LOCKED_ATTRIBUTES);
+#       - ``async with`` raises, because leaving the block would close the pool for
+#         every other caller.
+#     Credentials therefore ride per request only (``headers=``/``auth=`` on the
+#     call), and httpx copies the client defaults into a fresh Headers per request.
 # Timeouts are passed PER REQUEST at the call site; the client default is only a
 # fallback. Owned by each app's FastAPI lifespan (``aclose_shared_clients`` on
 # shutdown). ``verify`` is part of the key so a ``verify=False`` client can never be
 # reused where verification is expected.
 _shared_guarded_clients: dict[tuple[str, bool | str], httpx.AsyncClient] = {}
-_shared_plain_client: httpx.AsyncClient | None = None
+_shared_plain_clients: dict[bool | str | ssl.SSLContext, httpx.AsyncClient] = {}
+_shared_plain_sync_clients: dict[bool | str | ssl.SSLContext, httpx.Client] = {}
+# Sync clients can be requested from several threads at once, so creation is locked.
+_shared_sync_clients_lock = threading.Lock()
+
+# Cloud instance and task metadata hosts: the only targets the instance-metadata
+# clients reach. They are link-local, so they are always dialed direct.
+_INSTANCE_METADATA_HOSTS: frozenset[str] = frozenset(
+    {
+        "169.254.169.254",  # EC2 IMDS and Azure IMDS
+        "169.254.170.2",  # ECS task metadata
+        "fd00:ec2::254",  # EC2 IMDS over IPv6
+        "metadata.google.internal",  # GCP metadata server
+    }
+)
+_INSTANCE_METADATA_TIMEOUT_SECONDS: float = 2.0
+
+# httpx names for callers of the egress factories. A module that makes requests
+# catches these errors and annotates with these types through url_guard, so it
+# needs no httpx import of its own. HTTPResponse is httpx.Response under a name
+# that cannot shadow FastAPI's Response. The client aliases are for annotations
+# only: a TypeAliasType is not callable, so they cannot build a bare client.
+# Declared as TypeAlias so type checkers treat them as types even where httpx
+# resolves to Any (the pre-commit mypy environment does not install httpx).
+HTTPError: TypeAlias = httpx.HTTPError
+HTTPStatusError: TypeAlias = httpx.HTTPStatusError
+RequestError: TypeAlias = httpx.RequestError
+TimeoutException: TypeAlias = httpx.TimeoutException
+ConnectError: TypeAlias = httpx.ConnectError
+TransportError: TypeAlias = httpx.TransportError
+InvalidURL: TypeAlias = httpx.InvalidURL
+HTTPResponse: TypeAlias = httpx.Response
+AsyncHTTPClient = TypeAliasType("AsyncHTTPClient", httpx.AsyncClient)
+HTTPClient = TypeAliasType("HTTPClient", httpx.Client)
+
+
+def is_http_status_error(
+    exc: BaseException,
+) -> bool:
+    """Return True if ``exc`` is a non-2xx response error from an egress client.
+
+    For callers that need to tell a status error apart from their own errors
+    (``isinstance`` against the ``HTTPStatusError`` alias does not type-check
+    where httpx is not installed).
+    """
+    return isinstance(exc, httpx.HTTPStatusError)
+
+
+# Client attributes that, if a caller set them on a pooled client, would change what
+# EVERY other caller of that client sends. Pass these per request instead.
+_POOLED_CLIENT_LOCKED_ATTRIBUTES: frozenset[str] = frozenset(
+    {
+        "auth",
+        "base_url",
+        "cookies",
+        "event_hooks",
+        "follow_redirects",
+        "headers",
+        "max_redirects",
+        "params",
+        "timeout",
+    }
+)
 
 
 def _pool_limits() -> httpx.Limits:
@@ -2526,6 +2926,18 @@ def _pool_limits() -> httpx.Limits:
         max_connections=s.egress_http_pool_max_connections,
         max_keepalive_connections=s.egress_http_pool_max_keepalive,
         keepalive_expiry=s.egress_http_pool_keepalive_expiry_seconds,
+    )
+
+
+def _pooled_state_error(
+    what: str,
+) -> AttributeError:
+    """Build the error raised when a caller tries to change a pooled client's state."""
+    return AttributeError(
+        f"refusing to change '{what}' on a pooled egress client: the client is "
+        "shared by every request and user in this process, so the change would "
+        "be sent on their requests too. Pass it per request (for example "
+        "client.get(url, headers=..., auth=...)), or build a dedicated client."
     )
 
 
@@ -2544,10 +2956,121 @@ class NoStoreCookieJar(http.cookiejar.CookieJar):
         return  # never persist
 
 
-def _disable_cookie_persistence(client: httpx.AsyncClient) -> httpx.AsyncClient:
-    """Swap in a no-store cookie jar so the shared client never persists cookies."""
-    client.cookies.jar = NoStoreCookieJar()
-    return client
+class _NoStoreCookies(httpx.Cookies):
+    """A pooled client's cookie store: always empty, and its jar cannot be replaced."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.jar = NoStoreCookieJar()
+        self._jar_locked = True
+
+    def __setattr__(
+        self,
+        name: str,
+        value: object,
+    ) -> None:
+        if name == "jar" and getattr(self, "_jar_locked", False):
+            raise _pooled_state_error("cookies.jar")
+        super().__setattr__(name, value)
+
+
+class _FrozenHeaders(httpx.Headers):
+    """A pooled client's default headers, which refuse in-place edits.
+
+    httpx builds each request's headers as a fresh copy of these
+    (``BaseClient._merge_headers``), so per-request headers still work. Only an
+    edit to the shared defaults is refused, because it would reach every caller.
+    ``copy()`` returns an ordinary, editable ``httpx.Headers``.
+    """
+
+    def __setitem__(
+        self,
+        key: str,
+        value: str,
+    ) -> None:
+        raise _pooled_state_error("headers")
+
+    def __delitem__(
+        self,
+        key: str,
+    ) -> None:
+        raise _pooled_state_error("headers")
+
+    def update(  # type: ignore[override]
+        self,
+        headers: object = None,
+    ) -> None:
+        raise _pooled_state_error("headers")
+
+
+class _PooledClientMixin:
+    """Locks the request state of a process-lifetime pooled client.
+
+    Applied after httpx's own ``__init__`` has set every attribute, so the
+    constructor arguments still work; from then on the attributes in
+    ``_POOLED_CLIENT_LOCKED_ATTRIBUTES`` cannot be reassigned, the default headers
+    and event hooks cannot be edited in place, and cookies are never stored.
+    """
+
+    _pooled_state_locked: bool = False
+    _cookies: httpx.Cookies
+    _headers: httpx.Headers
+    _event_hooks: dict[str, list[Callable[..., object]]]
+
+    def _lock_pooled_state(self) -> None:
+        """Freeze the shared state. Called once, at the end of ``__init__``."""
+        self._cookies = _NoStoreCookies()
+        self._headers = _FrozenHeaders(self._headers)
+        self._event_hooks = MappingProxyType(  # type: ignore[assignment]
+            {name: tuple(hooks) for name, hooks in self._event_hooks.items()}
+        )
+        self._pooled_state_locked = True
+
+    def __setattr__(
+        self,
+        name: str,
+        value: object,
+    ) -> None:
+        if self._pooled_state_locked and name in _POOLED_CLIENT_LOCKED_ATTRIBUTES:
+            raise _pooled_state_error(name)
+        super().__setattr__(name, value)
+
+
+class _PooledAsyncClient(_PooledClientMixin, httpx.AsyncClient):
+    """An ``httpx.AsyncClient`` shared for the process lifetime. See the notes above."""
+
+    def __init__(
+        self,
+        **kwargs: object,
+    ) -> None:
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+        self._lock_pooled_state()
+
+    async def __aenter__(self) -> Self:
+        raise TypeError(
+            "a pooled egress client must not be used as an 'async with' target: "
+            "leaving the block closes the connection pool for every other caller. "
+            "Call its methods directly, for example "
+            "'await shared_plain_async_client().get(url, timeout=...)'."
+        )
+
+
+class _PooledClient(_PooledClientMixin, httpx.Client):
+    """The synchronous twin of :class:`_PooledAsyncClient`."""
+
+    def __init__(
+        self,
+        **kwargs: object,
+    ) -> None:
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+        self._lock_pooled_state()
+
+    def __enter__(self) -> Self:
+        raise TypeError(
+            "a pooled egress client must not be used as a 'with' target: leaving "
+            "the block closes the connection pool for every other caller. Call its "
+            "methods directly, for example 'shared_plain_client().get(url, timeout=...)'."
+        )
 
 
 def shared_guarded_async_client(
@@ -2562,22 +3085,24 @@ def shared_guarded_async_client(
     key = (profile.name, verify)
     client = _shared_guarded_clients.get(key)
     if client is None or client.is_closed:
-        client = _disable_cookie_persistence(
-            httpx.AsyncClient(
-                transport=GuardedAsyncTransport(
-                    guard_profile=profile,
-                    verify=verify,
-                    retries=_get_settings().egress_http_pool_connect_retries,
-                    limits=_pool_limits(),
-                ),
-                timeout=_DEFAULT_TIMEOUT_SECONDS,
-            )
+        client = _PooledAsyncClient(
+            transport=GuardedAsyncTransport(
+                guard_profile=profile,
+                verify=verify,
+                retries=_get_settings().egress_http_pool_connect_retries,
+                limits=_pool_limits(),
+            ),
+            timeout=_DEFAULT_TIMEOUT_SECONDS,
+            headers=_with_egress_user_agent(),
         )
         _shared_guarded_clients[key] = client
     return client
 
 
-def shared_plain_async_client() -> httpx.AsyncClient:
+def shared_plain_async_client(
+    *,
+    verify: bool | str | ssl.SSLContext = True,
+) -> httpx.AsyncClient:
     """Return a process-lifetime, connection-pooled PLAIN (un-SSRF-guarded) client
     for operator-configured, already-trusted targets ONLY: the in-cluster registry
     egress-token vend and the login IdP token/userinfo endpoints (from
@@ -2593,44 +3118,170 @@ def shared_plain_async_client() -> httpx.AsyncClient:
     a target that resolves exclusively to public addresses through the configured
     proxy, and keeps everything else direct. No pinning and no SSRF denial are
     added: an in-cluster ``http://keycloak:8080`` resolves private, so it stays
-    direct and needs no ``NO_PROXY`` entry, and nor do the registry vends."""
-    global _shared_plain_client
-    if _shared_plain_client is None or _shared_plain_client.is_closed:
-        _shared_plain_client = _disable_cookie_persistence(
-            httpx.AsyncClient(
-                transport=PlainProxyRoutedAsyncTransport(
+    direct and needs no ``NO_PROXY`` entry, and nor do the registry vends.
+
+    Args:
+        verify: TLS verification, as for httpx: True for the default trust store,
+            or an ``ssl.SSLContext`` for a private CA. One pooled client is kept
+            per value, so a ``verify=False`` client is never reused where
+            verification is expected. A context keys by identity: pass one cached
+            context per process, or every call builds a new pool.
+    """
+    client = _shared_plain_clients.get(verify)
+    if client is None or client.is_closed:
+        client = _PooledAsyncClient(
+            transport=PlainProxyRoutedAsyncTransport(
+                verify=verify,
+                retries=_get_settings().egress_http_pool_connect_retries,
+                limits=_pool_limits(),
+            ),
+            timeout=_DEFAULT_TIMEOUT_SECONDS,
+            headers=_with_egress_user_agent(),
+        )
+        _shared_plain_clients[verify] = client
+    return client
+
+
+def shared_plain_client(
+    *,
+    verify: bool | str | ssl.SSLContext = True,
+) -> httpx.Client:
+    """Return the synchronous twin of :func:`shared_plain_async_client`.
+
+    For synchronous code that calls an operator-configured target, such as a sync
+    IdP provider method or a constructor that fetches a token. The same rules
+    apply: operator-configured targets only, never a request- or stored-URL-derived
+    one; the same forward-proxy routing; one pooled client per ``verify`` value;
+    and the same locked request state, so credentials and the timeout are passed
+    per request. Safe to call from several threads at once.
+    """
+    with _shared_sync_clients_lock:
+        client = _shared_plain_sync_clients.get(verify)
+        if client is None or client.is_closed:
+            client = _PooledClient(
+                transport=PlainProxyRoutedTransport(
+                    verify=verify,
                     retries=_get_settings().egress_http_pool_connect_retries,
                     limits=_pool_limits(),
                 ),
                 timeout=_DEFAULT_TIMEOUT_SECONDS,
+                headers=_with_egress_user_agent(),
             )
-        )
-    return _shared_plain_client
+            _shared_plain_sync_clients[verify] = client
+    return client
+
+
+def _require_instance_metadata_host(
+    request: httpx.Request,
+) -> None:
+    """Refuse a request from an instance-metadata client to any non-metadata host."""
+    host = (request.url.host or "").lower()
+    if host in _INSTANCE_METADATA_HOSTS:
+        return
+    raise UrlValidationError(
+        redact_url(str(request.url)),
+        "the instance-metadata client reaches only the cloud metadata services "
+        f"({', '.join(sorted(_INSTANCE_METADATA_HOSTS))}). Use "
+        "shared_plain_async_client() for an operator-configured target, or a "
+        "guarded client for a user- or registry-supplied URL",
+    )
+
+
+class _InstanceMetadataTransport(httpx.HTTPTransport):
+    """Direct transport that reaches only the cloud metadata hosts."""
+
+    def handle_request(
+        self,
+        request: httpx.Request,
+    ) -> httpx.Response:
+        _require_instance_metadata_host(request)
+        return super().handle_request(request)
+
+
+class _InstanceMetadataAsyncTransport(httpx.AsyncHTTPTransport):
+    """Async twin of :class:`_InstanceMetadataTransport`."""
+
+    async def handle_async_request(
+        self,
+        request: httpx.Request,
+    ) -> httpx.Response:
+        _require_instance_metadata_host(request)
+        return await super().handle_async_request(request)
+
+
+def instance_metadata_client(
+    *,
+    timeout: float = _INSTANCE_METADATA_TIMEOUT_SECONDS,
+) -> httpx.Client:
+    """Return a per-call client for the cloud instance and task metadata services.
+
+    Use it as a context manager. The client:
+
+    - dials direct and never reads ``HTTP_PROXY``/``HTTPS_PROXY``: the metadata
+      addresses are link-local, so a proxy would answer from its own host, and the
+      AWS endpoints return credentials over plain HTTP;
+    - refuses any host outside ``_INSTANCE_METADATA_HOSTS`` before connecting, so
+      it cannot be reused as an unguarded client for anything else;
+    - stores no cookies and does not follow redirects.
+
+    Built through the ``httpx.Client`` name so a test that patches it still
+    stubs the probe.
+
+    Args:
+        timeout: Per-request timeout in seconds. Metadata probes should fail fast
+            off-cloud, so the default is short.
+    """
+    client = httpx.Client(
+        transport=_InstanceMetadataTransport(),
+        timeout=timeout,
+        trust_env=False,
+        headers=_with_egress_user_agent(),
+    )
+    client.cookies.jar = NoStoreCookieJar()
+    return client
+
+
+def instance_metadata_async_client(
+    *,
+    timeout: float = _INSTANCE_METADATA_TIMEOUT_SECONDS,
+) -> httpx.AsyncClient:
+    """Return the async twin of :func:`instance_metadata_client`. Use with ``async with``."""
+    client = httpx.AsyncClient(
+        transport=_InstanceMetadataAsyncTransport(),
+        timeout=timeout,
+        trust_env=False,
+        headers=_with_egress_user_agent(),
+    )
+    client.cookies.jar = NoStoreCookieJar()
+    return client
 
 
 async def aclose_shared_clients() -> None:
     """Close all pooled egress clients (call from each app's lifespan shutdown).
     Accessors lazily rebuild the pool if used again afterwards."""
-    global _shared_plain_client
-    for client in list(_shared_guarded_clients.values()):
+    for client in [*_shared_guarded_clients.values(), *_shared_plain_clients.values()]:
         try:
             await client.aclose()
         except Exception:  # noqa: BLE001 - best-effort teardown
-            logger.debug("error closing a shared guarded client", exc_info=True)
+            logger.debug("error closing a shared egress client", exc_info=True)
     _shared_guarded_clients.clear()
-    if _shared_plain_client is not None:
+    _shared_plain_clients.clear()
+    with _shared_sync_clients_lock:
+        sync_clients = list(_shared_plain_sync_clients.values())
+        _shared_plain_sync_clients.clear()
+    for sync_client in sync_clients:
         try:
-            await _shared_plain_client.aclose()
+            sync_client.close()
         except Exception:  # noqa: BLE001 - best-effort teardown
-            logger.debug("error closing the shared plain client", exc_info=True)
-        _shared_plain_client = None
+            logger.debug("error closing a shared sync egress client", exc_info=True)
 
 
 def reset_shared_clients_for_tests() -> None:
     """Drop pooled-client references without closing them (tests only)."""
-    global _shared_plain_client
     _shared_guarded_clients.clear()
-    _shared_plain_client = None
+    _shared_plain_clients.clear()
+    with _shared_sync_clients_lock:
+        _shared_plain_sync_clients.clear()
 
 
 async def post_with_reconnect(

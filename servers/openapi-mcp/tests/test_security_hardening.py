@@ -74,6 +74,26 @@ class TestCookies:
         assert "cookie" not in backend.requests[1].headers
 
 
+class TestUserAgent:
+    async def test_backend_calls_carry_the_gateway_user_agent(self, backend):
+        backend.response = httpx.Response(200, json={})
+        async with _client() as client:
+            await client.get("/me")
+        user_agent = backend.requests[0].headers["user-agent"]
+        assert user_agent == url_guard.egress_user_agent()
+        assert user_agent.startswith("mcp-gateway-registry/")
+
+    async def test_an_api_key_header_is_kept_beside_it(self, backend):
+        backend.response = httpx.Response(200, json={})
+        async with _client(
+            auth_scheme="api_key_header", auth_header_name="X-Key", auth_credential="k" * 12
+        ) as client:
+            await client.get("/me")
+        sent = backend.requests[0].headers
+        assert sent["x-key"] == "k" * 12
+        assert sent["user-agent"].startswith("mcp-gateway-registry/")
+
+
 class TestDestination:
     @pytest.mark.parametrize(
         "path",
