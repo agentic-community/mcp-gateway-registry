@@ -757,9 +757,9 @@ For detailed MongoDB CE architecture and configuration options, see [Storage Arc
    # Or simply open http://localhost in your browser
    ```
 
-2. You should see the MCP Gateway Registry login page
+2. The registry sends you to the Keycloak login page. With Keycloak as the only configured provider, the registry's own login page redirects there automatically. If you have configured more than one provider, click "Continue with Keycloak".
 
-3. Click "Login with Keycloak" and use these test credentials:
+3. Log in with these test credentials:
    - Username: `admin`
    - Password: The `KEYCLOAK_ADMIN_PASSWORD` you set
 
