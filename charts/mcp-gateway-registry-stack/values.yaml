@@ -824,6 +824,11 @@ mcpgw:
   enabled: true # Set to true to deploy the MCPGW MCP server
   app:
     replicas: 1
+    # Same values as registry.app.ideOauthClientId / ideOauthCallbackPort, so
+    # the connect command mcpgw gives agents matches the Connect dialog. Set
+    # both places: an IdP without DCR needs --client-id on every install.
+    ideOauthClientId: ""
+    ideOauthCallbackPort: 0
     # Application Log Configuration — reuses the &appLogConfig anchor from
     # registry.app so all three services share the same logging settings.
     # mcpgw only consumes a subset (no MongoDB writer); extra keys merged in
