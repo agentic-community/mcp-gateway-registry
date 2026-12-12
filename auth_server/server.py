@@ -9782,10 +9782,18 @@ def _egress_consent_response(
 
     With elicitation enabled, a 2026-07-28 request whose client declared URL
     elicitation gets the 2026-07-28 form instead of ``-32042``: an
-    ``input_required`` result the client answers by retrying the request. Every
-    other request is answered as before. ``consent_answer`` is the user's answer
-    from such a retry; "decline" or "cancel" ends the round trip with the
-    baseline result.
+    ``input_required`` result the client answers by retrying the request. A
+    2026-07-28 request whose client did not declare URL elicitation gets the
+    baseline result: that version has no ``-32042``, and a server must not use
+    an elicitation mode the client did not declare. ``consent_answer`` is the
+    user's answer from such a retry; "decline" or "cancel" ends the round trip
+    with the baseline result.
+
+    A 2025-11-25 client declares its capabilities only on ``initialize``, which
+    the gateway answers itself before consent and does not remember, so it
+    cannot tell whether the client handles ``-32042``. The error's ``message``
+    therefore carries the connect URL too, for clients that show only the
+    message.
     """
     connect_url = vend.get("connect_url") or ""
     provider = vend.get("provider") or "the provider"
@@ -9823,8 +9831,13 @@ def _egress_consent_response(
         and _client_accepts_url_input_request(incoming_payload)
     )
     declined = modern_prompt and consent_answer in _CONSENT_DECLINE_ACTIONS
+    # A 2026-07-28 request names its client's capabilities. Without URL
+    # elicitation it gets the baseline, not -32042, which that version dropped.
+    modern_without_url = is_modern_request(
+        incoming_payload
+    ) and not _client_accepts_url_input_request(incoming_payload)
     if (
-        (not settings.egress_consent_use_elicitation or declined)
+        (not settings.egress_consent_use_elicitation or declined or modern_without_url)
         and incoming_method in _ELICITATION_PERMITTED_METHODS
         and connect_url
     ):
@@ -9883,7 +9896,9 @@ def _egress_consent_response(
                 "id": req_id,
                 "error": {
                     "code": -32042,
-                    "message": message,
+                    # The URL is in the message as well as in data, for
+                    # clients that do not handle -32042 and show only this.
+                    "message": f"{message} Open this URL in your browser to connect: {url_with_id}",
                     "data": {
                         "elicitations": [
                             {
