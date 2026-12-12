@@ -2778,6 +2778,113 @@ do
 end
 
 -- ---------------------------------------------------------------------------
+-- Tool arguments keep their empty arrays. Plain cjson decodes [] to a bare
+-- table, which re-encodes as {}: a backend with a typed API (GraphQL) then
+-- refuses {"branches": {}} where it expects a list.
+local EMPTY_ARRAY_ARGS = '{"missions":[{"mission":"STI","branches":[]}],'
+    .. '"tags":[],"options":{},"ids":["a"]}'
+
+local function _keeps_empty_arrays(raw_body)
+    return type(raw_body) == "string"
+        and raw_body:find('"branches":[]', 1, true) ~= nil
+        and raw_body:find('"tags":[]', 1, true) ~= nil
+        and raw_body:find('"options":{}', 1, true) ~= nil
+        and raw_body:find('"branches":{}', 1, true) == nil
+        and raw_body:find('"tags":{}', 1, true) == nil
+end
+
+print("test: tools/call through route() forwards empty argument arrays as []")
+do
+    reset_backend_list_cache()
+    block_responses["/_internal/sessions/tool-block?server_path=%2Farrays"] =
+        { status = 200, body = '{"blocked_tools":[]}' }
+    local session_id = "vs-a77a75"
+    dict:set("mapping::arrays", cjson.encode({
+        tools = { { name = "create_notice", backend_location = "/_vs_backend_arrays",
+            backend_server_path = "/arrays" } },
+        tool_backend_map = { create_notice = { backend_location = "/_vs_backend_arrays",
+            backend_server_path = "/arrays" } } }))
+    dict:set("csess_valid:alice:/virtual/arrays:" .. session_id, "1")
+    ngx.var.virtual_server_id = "arrays"
+    ngx.var.http_mcp_session_id = session_id
+    ngx.var.request_method = "POST"
+    ngx.var.auth_user = "alice"
+    ngx.req._headers = {}
+    local sent
+    capture_handler = function(loc, opts)
+        if loc:find("/_internal/sessions/backend/", 1, true) == 1 then
+            return opts.method == ngx.HTTP_GET and { status = 404 } or { status = 200 }
+        end
+        if loc == "/_vs_backend_arrays" then
+            if opts.body:find('"initialize"', 1, true) then
+                return { status = 200, body = '{"jsonrpc":"2.0","result":{"capabilities":{}}}' }
+            end
+            sent = opts.body
+            return { status = 200, body = '{"jsonrpc":"2.0","id":1,"result":{"content":[]}}' }
+        end
+    end
+    ngx.req._body = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":'
+        .. '{"name":"create_notice","arguments":' .. EMPTY_ARRAY_ARGS .. '}}'
+    M.route()
+    check(sent ~= nil, "the call reaches the backend")
+    check(_keeps_empty_arrays(sent),
+        "empty arrays stay [] and an empty object stays {} in the forwarded arguments")
+    capture_handler = nil
+    ngx.req._headers = {}
+end
+
+print("test: a request with 2026-07-28 _meta keeps empty arrays for a legacy backend")
+do
+    reset_backend_list_cache()
+    local sent
+    capture_handler = function(loc, opts)
+        if loc:find("/_internal/sessions/backend/", 1, true) == 1 then
+            return opts.method == ngx.HTTP_GET and { status = 404 } or { status = 200 }
+        end
+        if loc == "/_vs_backend_arrays_legacy" then
+            if opts.body:find('"initialize"', 1, true) then
+                return { status = 200, body = '{"jsonrpc":"2.0","result":{"capabilities":{}}}' }
+            end
+            sent = opts.body
+            return { status = 200, body = '{"jsonrpc":"2.0","id":1,"result":{}}' }
+        end
+    end
+    local body = '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create_notice",'
+        .. '"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"},'
+        .. '"arguments":' .. EMPTY_ARRAY_ARGS .. '}}'
+    M._call_backend("/_vs_backend_arrays_legacy", body, "vs-arrays-legacy", "srv", nil, false, {})
+    check(sent ~= nil and sent:find("io.modelcontextprotocol", 1, true) == nil,
+        "the legacy backend gets the request without the 2026-07-28 _meta")
+    check(_keeps_empty_arrays(sent), "and with its empty arrays as []")
+    capture_handler = nil
+end
+
+print("test: a 2026-07-28 backend gets empty argument arrays as []")
+do
+    reset_backend_list_cache()
+    modern_backends["/_vs_backend_arrays_mod"] = true
+    local sent
+    capture_handler = function(loc, opts)
+        if loc == "/_vs_backend_arrays_mod" then
+            if _is_discover_probe(loc, opts) then
+                return { status = 200, body = cjson.encode({ jsonrpc = "2.0", id = 1,
+                    result = { supportedVersions = { "2026-07-28" }, capabilities = {} } }) }
+            end
+            sent = opts.body
+            return { status = 200, body = '{"jsonrpc":"2.0","id":5,"result":{"resultType":"complete"}}' }
+        end
+    end
+    local body = '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"create_notice",'
+        .. '"arguments":' .. EMPTY_ARRAY_ARGS .. '}}'
+    M._call_backend("/_vs_backend_arrays_mod", body, "vs-arrays-mod", "srv", nil, false, {})
+    check(sent ~= nil and sent:find("io.modelcontextprotocol", 1, true) ~= nil,
+        "the modern backend gets the request with the 2026-07-28 _meta")
+    check(_keeps_empty_arrays(sent), "and with its empty arrays as []")
+    capture_handler = nil
+    ngx.req._headers = {}
+end
+
+-- ---------------------------------------------------------------------------
 if failures > 0 then
     print(string.format("\n%d check(s) FAILED", failures))
     os.exit(1)
