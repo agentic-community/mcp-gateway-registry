@@ -1665,7 +1665,9 @@ class Settings(BaseSettings):
             "MCP server, so a backend that exports spans appears under the "
             "gateway's call span. Off by default: the trace id tells a third-party "
             "backend that the call exists in your tracing system. When on, the "
-            "client's traceparent and tracestate are replaced; baggage is not changed."
+            "client's traceparent and tracestate are replaced; baggage is not changed. "
+            "The proxy suppresses the httpx auto-instrumentation on this call, so with "
+            "the setting off a backend receives no trace context from the gateway."
         ),
     )
     tool_filter_audit_log_level: str = Field(
