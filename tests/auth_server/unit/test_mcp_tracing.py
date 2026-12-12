@@ -921,3 +921,46 @@ class TestProtocolVersionAttribute:
             context = McpSpanContext()
             context.describe(protocol_version=value)
         assert "mcp.protocol.version" not in context.attributes
+
+
+class TestDeniedValidateStillDescribesTheRequest:
+    """A refusal by /validate records what the caller asked for, not only that it was refused."""
+
+    def test_scope_denial_carries_method_tool_and_server(
+        self,
+        spans: InMemorySpanExporter,
+        auth_env_vars,
+        valid_session_cookie,
+    ) -> None:
+        from tests.auth_server.unit.test_mcp_origin_and_denied import (
+            CALL_BODY,
+            DIRECT_URL,
+            GATEWAY_ORIGIN,
+            _cookie_validate,
+        )
+
+        # A repository that grants this user nothing: the refusal comes from the
+        # "no scopes" check, which runs before the per-tool scope check.
+        empty_repo = AsyncMock()
+        empty_repo.get_server_scopes.return_value = []
+        empty_repo.get_server_scopes_bulk.return_value = {}
+        empty_repo.get_group_mappings.return_value = []
+        response = _cookie_validate(
+            auth_env_vars,
+            valid_session_cookie,
+            empty_repo,
+            DIRECT_URL,
+            "POST",
+            GATEWAY_ORIGIN,
+            CALL_BODY,
+        )
+
+        assert response.status_code == 403
+        (span,) = [s for s in spans.get_finished_spans() if s.name == "GET /validate"]
+        attributes = span.attributes
+        assert attributes["mcpgw.authorization.outcome"] == "denied"
+        assert attributes["mcp.method.name"] == "tools/call"
+        assert attributes["gen_ai.tool.name"] == "delete_everything"
+        assert attributes["mcpgw.server"] == "test-server"
+        assert attributes["mcpgw.request.id"]
+        assert "mcpgw.forward.outcome" not in attributes
