@@ -15,7 +15,9 @@ Security invariants:
 - A Keycloak-exchanged token is verified and refused if it would also be
   accepted by this gateway: legacy exchange keeps the audience client's
   default-scope audiences, so the forwarded token must not become a gateway
-  credential in the upstream's hands.
+  credential in the upstream's hands. A token exchanged at a generic OIDC IdP
+  gets the same check, since nothing about such an IdP guarantees how it
+  narrows ``aud``.
 """
 
 import asyncio
@@ -29,7 +31,7 @@ from registry.utils.url_guard import CREDENTIALED_OAUTH_PROFILE, validate_url
 
 logger = logging.getLogger(__name__)
 
-# OAuth grant types for the two supported IdPs.
+# OAuth grant types for the supported IdPs.
 _ENTRA_JWT_BEARER_GRANT = "urn:ietf:params:oauth:grant-type:jwt-bearer"
 _RFC8693_TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange"  # nosec B105 - OAuth grant-type URN, not a secret
 _RFC8693_ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"  # nosec B105 - OAuth token-type URN, not a secret
@@ -83,7 +85,7 @@ class OboUnsupportedIdpError(OboExchangeError):
 
 
 def _idp_kind(idp_provider: object) -> str:
-    """Classify the gateway's IdP provider object as 'entra' or 'keycloak'.
+    """Classify the gateway's IdP provider object as 'entra', 'keycloak' or 'oidc'.
 
     Detection is by class name so this module does not import the provider
     classes (avoiding a heavier import graph in the hot path).
@@ -93,7 +95,14 @@ def _idp_kind(idp_provider: object) -> str:
         return "entra"
     if "keycloak" in name:
         return "keycloak"
+    if name == "oidcprovider":
+        return "oidc"
     return "unsupported"
+
+
+def _is_resource_url(target_audience: str) -> bool:
+    """True if the target is an absolute https URL (an RFC 8707 resource indicator)."""
+    return target_audience.strip().lower().startswith("https://")
 
 
 def _coerce_expires_in(value: object) -> int | None:
@@ -173,6 +182,64 @@ def _keycloak_exchange_body(
     return body
 
 
+def _oidc_exchange_body(
+    subject_token: str,
+    target_audience: str,
+    scopes: list[str],
+) -> dict[str, str]:
+    """Build the RFC 8693 token-exchange body for a generic OIDC IdP.
+
+    The target goes in ``resource`` (RFC 8707) when it is an absolute https
+    URL, which is how an MCP server identifies itself in its protected
+    resource metadata. A bare client id goes in ``audience`` instead (RFC 8693,
+    section 2.1), for IdPs that name APIs that way. Client authentication is
+    added by the caller, per the IdP's discovery document. ``scope`` is sent
+    only when the server entry configures scopes.
+    """
+    body: dict[str, str] = {
+        "grant_type": _RFC8693_TOKEN_EXCHANGE_GRANT,
+        "subject_token": subject_token,
+        "subject_token_type": _RFC8693_ACCESS_TOKEN_TYPE,
+        "requested_token_type": _RFC8693_ACCESS_TOKEN_TYPE,
+    }
+    if _is_resource_url(target_audience):
+        body["resource"] = target_audience.strip()
+    else:
+        body["audience"] = target_audience.strip()
+    if scopes:
+        body["scope"] = " ".join(scopes)
+    return body
+
+
+def _oidc_client_auth(
+    idp_provider: object,
+    client_id: str,
+    client_secret: str,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Return the form fields and headers that authenticate the gateway to a generic OIDC IdP.
+
+    The method (``client_secret_basic`` or ``client_secret_post``) comes from
+    the IdP's discovery document through the provider.
+
+    Raises:
+        OboConfigError: The IdP supports neither method, or discovery failed.
+    """
+    try:
+        from providers.oidc import client_auth_request_parts
+    except ImportError:
+        from auth_server.providers.oidc import client_auth_request_parts
+
+    select = getattr(idp_provider, "token_endpoint_auth_method", None)
+    if not callable(select):
+        raise OboConfigError("IdP provider cannot report its client authentication method")
+    try:
+        method = select()
+        return client_auth_request_parts(client_id, client_secret, method)
+    except ValueError as exc:
+        logger.error("obo_exchange: no usable client authentication method: %s", exc)
+        raise OboConfigError("IdP client authentication method is not supported") from exc
+
+
 def _sanitize_idp_text(value: object) -> str:
     """Return IdP-supplied text that is safe to log or carry in an error.
 
@@ -201,7 +268,7 @@ def _map_token_error(
 ) -> OboExchangeError:
     """Map an IdP token-endpoint error response to a typed exception.
 
-    ``kind`` is the IdP family (``entra``/``keycloak``). Codes whose meaning is
+    ``kind`` is the IdP family (``entra``/``keycloak``/``oidc``). Codes whose meaning is
     provider-independent are mapped here; codes whose cause and fix are
     Keycloak-specific go through ``_map_keycloak_token_error`` so their
     remediation never reaches an operator running Entra.
@@ -267,7 +334,25 @@ def _map_keycloak_token_error(
     return None
 
 
-def _keycloak_verifier(idp_provider: object) -> _ExchangedTokenVerifier:
+def _discovered_url(idp_provider: object, attribute: str) -> str:
+    """Read an endpoint URL from the provider, which may resolve it through discovery.
+
+    A provider that reads its endpoints from the IdP's discovery document
+    (the generic OIDC provider) raises ``ValueError`` when discovery fails.
+    That is an outage, not a misconfiguration, so it stays inside the typed
+    error family.
+
+    Raises:
+        OboExchangeError: The provider could not resolve the URL.
+    """
+    try:
+        return getattr(idp_provider, attribute, "") or ""
+    except ValueError as exc:
+        logger.error("obo_exchange: IdP discovery failed resolving %s", attribute)
+        raise OboExchangeError("IdP discovery failed") from exc
+
+
+def _exchanged_token_verifier(idp_provider: object) -> _ExchangedTokenVerifier:
     """Return the provider's exchanged-token verifier, checked before anything is sent.
 
     Without a verifier, or with a JWKS endpoint the security policy blocks, the
@@ -278,7 +363,7 @@ def _keycloak_verifier(idp_provider: object) -> _ExchangedTokenVerifier:
     without pinning anything.
 
     Args:
-        idp_provider: The gateway's Keycloak provider.
+        idp_provider: The gateway's Keycloak or generic OIDC provider.
 
     Returns:
         The provider's ``exchanged_token_gateway_audiences`` method.
@@ -290,7 +375,7 @@ def _keycloak_verifier(idp_provider: object) -> _ExchangedTokenVerifier:
     verifier = getattr(idp_provider, "exchanged_token_gateway_audiences", None)
     if not callable(verifier):
         raise OboConfigError("IdP provider cannot verify exchanged tokens")
-    jwks_url = getattr(idp_provider, "jwks_url", "") or ""
+    jwks_url = _discovered_url(idp_provider, "jwks_url")
     try:
         validate_url(
             jwks_url,
@@ -309,7 +394,7 @@ async def _refuse_gateway_valid_token(
     target_audience: str,
     subject_token: str,
 ) -> None:
-    """Fail closed unless an exchanged Keycloak token is safe to forward upstream.
+    """Fail closed unless an exchanged token is safe to forward upstream.
 
     The exchanged token leaves the gateway, so it must not also be a credential
     for the gateway itself: an upstream that received it could replay it
@@ -385,7 +470,7 @@ def _gateway_credentials(
     """
     client_id = getattr(idp_provider, "client_id", "") or ""
     client_secret = getattr(idp_provider, "client_secret", "") or ""
-    token_url = getattr(idp_provider, "token_url", "") or ""
+    token_url = _discovered_url(idp_provider, "token_url")
     if not token_url or not client_id or not client_secret:
         raise OboConfigError("gateway IdP credentials/token_url not configured for OBO exchange")
     if not target_audience.strip():
@@ -438,6 +523,9 @@ def _exchange_body(
         return _keycloak_exchange_body(
             client_id, client_secret, subject_token, target_audience, scopes
         )
+    if kind == "oidc":
+        # Client authentication is added by obo_exchange (body or header).
+        return _oidc_exchange_body(subject_token, target_audience, scopes)
     raise OboUnsupportedIdpError(
         f"OBO exchange not supported for IdP provider {type(idp_provider).__name__!r}"
     )
@@ -446,6 +534,7 @@ def _exchange_body(
 async def _post_token_request(
     token_url: str,
     body: dict[str, str],
+    headers: dict[str, str] | None = None,
 ) -> httpx.Response:
     """POST the exchange to the IdP token endpoint through the SSRF-guarded client.
 
@@ -460,6 +549,8 @@ async def _post_token_request(
     Args:
         token_url: The validated IdP token endpoint.
         body: The form body from ``_exchange_body``.
+        headers: Extra request headers (an HTTP Basic client credential for
+            an IdP that asks for ``client_secret_basic``).
 
     Returns:
         The token endpoint's response.
@@ -485,6 +576,7 @@ async def _post_token_request(
             client,
             token_url,
             data=body,
+            headers=headers or {},
             timeout=_TOKEN_EXCHANGE_TIMEOUT_SECONDS,
             on_reset=lambda: record_egress_conn_reset("obo"),
         )
@@ -593,19 +685,23 @@ async def obo_exchange(
     user; the optional OBO cache (``obo_token_cache``) keys it per ``egress_user``.
     """
     kind = _idp_kind(idp_provider)
-    verifier = _keycloak_verifier(idp_provider) if kind == "keycloak" else None
+    verifier = _exchanged_token_verifier(idp_provider) if kind in ("keycloak", "oidc") else None
     client_id, client_secret, token_url = _gateway_credentials(idp_provider, target_audience)
     scopes = scopes or []
     body = _exchange_body(
         idp_provider, kind, client_id, client_secret, subject_token, target_audience, scopes
     )
+    headers: dict[str, str] = {}
+    if kind == "oidc":
+        auth_fields, headers = _oidc_client_auth(idp_provider, client_id, client_secret)
+        body.update(auth_fields)
     logger.info(
         "obo_exchange: idp=%s target_audience=%s scopes=%s",
         kind,
         target_audience,
         scopes or "[.default]",
     )
-    resp = await _post_token_request(token_url, body)
+    resp = await _post_token_request(token_url, body, headers)
     if resp.status_code != 200:
         raise _token_error(resp, kind)
     access_token, expires_in = _access_token_from(resp)

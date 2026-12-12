@@ -250,9 +250,9 @@ app:
   # global.gatewayProxyAllowPrivateTargets.
   gatewayProxyAllowPrivateTargets: false
 # Authentication Provider Configuration
-# Choose ONE provider: keycloak, entra, okta, auth0, cognito, or pingfederate
+# Choose ONE provider: keycloak, entra, okta, auth0, cognito, pingfederate, or oidc
 authProvider:
-  # Provider type: "keycloak", "entra", "okta", "auth0", "cognito", or "pingfederate"
+  # Provider type: "keycloak", "entra", "okta", "auth0", "cognito", "pingfederate", or "oidc"
   type: keycloak
 # Keycloak integration (used when authProvider.type = "keycloak")
 keycloak:
@@ -421,6 +421,26 @@ pingfederate:
   applicationIdUri: ""
   groupsClaim: "groups"
   m2mAllowedAudiences: "" # Optional: comma/space-separated M2M audience allowlist; empty = only client ids accepted (fail closed)
+# Generic OpenID Connect provider (used when authProvider.type = "oidc").
+# For an IdP with no dedicated provider that implements OpenID Connect
+# Discovery; every endpoint comes from <issuer>/.well-known/openid-configuration.
+# The registry does not manage users or groups at this IdP. See docs/idp/oidc.md.
+oidc:
+  issuer: "" # Exactly as in the tokens' 'iss' claim, e.g. https://idp.example.com
+  clientId: ""
+  clientSecret: "" # (secret) Prefer clientSecretExistingSecret
+  clientSecretExistingSecret: ""
+  clientSecretExistingSecretKey: "OIDC_CLIENT_SECRET" # pragma: allowlist secret
+  m2mClientId: "" # Optional: client-credentials client; no fallback to clientId
+  m2mClientSecret: "" # (secret)
+  m2mClientSecretExistingSecret: ""
+  m2mClientSecretExistingSecretKey: "OIDC_M2M_CLIENT_SECRET" # pragma: allowlist secret
+  allowedAudiences: "" # Optional: comma/space-separated aud allowlist; empty = the gateway's canonical resource URL
+  groupsClaim: "groups" # Must be a JSON array of strings in the token
+  usernameClaim: "preferred_username"
+  emailClaim: "email"
+  scopes: "openid profile email" # Browser login scopes; must include openid
+  allowedAlgs: "RS256 ES256 PS256" # none and HS* are always refused
 # IdP user-to-group fallback (issue #1127)
 # Comma-separated list of IdP providers (e.g. pingfederate) for which the
 # registry's local idp_user_groups collection is consulted to populate empty
