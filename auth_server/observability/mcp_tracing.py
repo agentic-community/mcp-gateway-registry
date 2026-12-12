@@ -437,6 +437,23 @@ class McpSpanContext:
                 self.attributes[key] = cleaned
 
     @_never_raises
+    def rename_span(
+        self,
+        method: str,
+        prefix: str,
+        server: str | None,
+    ) -> None:
+        """Name the request's span after the server it targets, e.g. ``POST /mcp-proxy/otel-echo``.
+
+        The auto-instrumentation names the span after the route pattern, which is the
+        same for every server. ``server`` must come from the verified hop token, never
+        from the URL, so the name is bounded by the registered servers.
+        """
+        cleaned = clean_attribute(server)
+        if cleaned and self.recording:
+            self.span.update_name(f"{method} {prefix}/{cleaned}")
+
+    @_never_raises
     def link_to(
         self,
         context: SpanContext | None,
@@ -522,6 +539,8 @@ class McpSpanContext:
             # Telemetry must never fail a request.
             logger.warning("MCP span recording failed in finish", exc_info=True)
         finally:
+            # Idempotent: restores the httpx instrumentation if the caller never did.
+            self.upstream_finished()
             self._end_upstream_span()
 
     def _end_upstream_span(self) -> None:
