@@ -331,7 +331,7 @@ class TestBackendSessionInternalAPI:
         mock = AsyncMock()
         mock.create_client_session = AsyncMock()
         mock.validate_client_session = AsyncMock(return_value=True)
-        mock.get_backend_session = AsyncMock(return_value=("backend-sess-xyz", False))
+        mock.get_backend_session = AsyncMock(return_value=("backend-sess-xyz", False, None))
         mock.store_backend_session = AsyncMock()
         mock.delete_backend_session = AsyncMock()
         return mock
@@ -438,7 +438,7 @@ class TestBackendSessionInternalAPI:
     @pytest.mark.asyncio
     async def test_get_backend_session_found(self, mock_repo):
         """Test get returns backend session ID."""
-        mock_repo.get_backend_session.return_value = ("backend-sess-xyz", False)
+        mock_repo.get_backend_session.return_value = ("backend-sess-xyz", False, None)
 
         with patch(
             "registry.api.internal_routes.get_backend_session_repository",
@@ -457,7 +457,7 @@ class TestBackendSessionInternalAPI:
         a single missed client-session gate cannot leak another user's live
         backend session ID.
         """
-        mock_repo.get_backend_session.return_value = ("backend-sess-xyz", False)
+        mock_repo.get_backend_session.return_value = ("backend-sess-xyz", False, None)
 
         with patch(
             "registry.api.internal_routes.get_backend_session_repository",
@@ -493,7 +493,7 @@ class TestBackendSessionInternalAPI:
     @pytest.mark.asyncio
     async def test_get_stateless_backend_session(self, mock_repo):
         """A successful sessionless initialize survives an L1 cache miss."""
-        mock_repo.get_backend_session.return_value = (None, True)
+        mock_repo.get_backend_session.return_value = (None, True, None)
         with patch(
             "registry.api.internal_routes.get_backend_session_repository",
             return_value=mock_repo,
@@ -545,6 +545,7 @@ class TestBackendSessionInternalAPI:
                 user_id="admin",
                 virtual_server_path="/virtual/my-server",
                 stateless=False,
+                protocol_version=None,
             )
 
     @pytest.mark.asyncio
@@ -569,7 +570,52 @@ class TestBackendSessionInternalAPI:
             user_id="alice",
             virtual_server_path="",
             stateless=True,
+            protocol_version=None,
         )
+
+    @pytest.mark.asyncio
+    async def test_store_backend_session_forwards_protocol_version(self, mock_repo):
+        """MCP protocol version is persisted with stateful and stateless sessions."""
+        with patch(
+            "registry.api.internal_routes.get_backend_session_repository",
+            return_value=mock_repo,
+        ):
+            from registry.api.internal_routes import store_backend_session
+
+            request = StoreSessionRequest(
+                backend_session_id=None,
+                stateless=True,
+                client_session_id="vs-abc123",
+                user_id="alice",
+                virtual_server_path="/virtual/my-server",
+                protocol_version="2025-06-18",
+            )
+            result = await store_backend_session("vs-abc123:/_vs_backend_weather_", request)
+            assert result == {"status": "stored"}
+            mock_repo.store_backend_session.assert_awaited_once_with(
+                client_session_id="vs-abc123",
+                backend_key="/_vs_backend_weather_",
+                backend_session_id=None,
+                user_id="alice",
+                virtual_server_path="/virtual/my-server",
+                stateless=True,
+                protocol_version="2025-06-18",
+            )
+
+    @pytest.mark.asyncio
+    async def test_get_backend_session_returns_protocol_version(self, mock_repo):
+        """GET returns stored protocol_version for both stateful and stateless backends."""
+        mock_repo.get_backend_session.return_value = (None, True, "2025-06-18")
+        with patch(
+            "registry.api.internal_routes.get_backend_session_repository",
+            return_value=mock_repo,
+        ):
+            from registry.api.internal_routes import get_backend_session
+
+            result = await get_backend_session("vs-abc123:/_vs_backend_weather_", user_id="alice")
+        assert result.stateless is True
+        assert result.backend_session_id is None
+        assert result.protocol_version == "2025-06-18"
 
     @pytest.mark.asyncio
     async def test_store_rejects_mismatched_client_session_id(self, mock_repo):
@@ -626,3 +672,32 @@ class TestBackendSessionInternalAPI:
             with pytest.raises(HTTPException) as exc_info:
                 await create_client_session(request)
             assert exc_info.value.status_code == 503
+
+    def test_store_session_request_rejects_invalid_protocol_version(self):
+        """StoreSessionRequest rejects non-date or >10-char protocol_version values."""
+        from pydantic import ValidationError
+
+        for bad_pv in ("not-a-date", "2025/06/18", "2025-06-18-extra"):
+            with pytest.raises(ValidationError):
+                StoreSessionRequest(
+                    backend_session_id="backend-sess-xyz",
+                    client_session_id="vs-abc123",
+                    user_id="admin",
+                    virtual_server_path="/virtual/my-server",
+                    protocol_version=bad_pv,
+                )
+
+    @pytest.mark.asyncio
+    async def test_get_backend_session_returns_stateful_protocol_version(self, mock_repo):
+        """GET returns stored protocol_version unpacked from the 3-tuple."""
+        mock_repo.get_backend_session.return_value = ("backend-sess-xyz", False, "2025-11-25")
+        with patch(
+            "registry.api.internal_routes.get_backend_session_repository",
+            return_value=mock_repo,
+        ):
+            from registry.api.internal_routes import get_backend_session
+
+            result = await get_backend_session("vs-abc123:/_vs_backend_weather_", user_id="admin")
+        assert result.backend_session_id == "backend-sess-xyz"
+        assert result.stateless is False
+        assert result.protocol_version == "2025-11-25"
