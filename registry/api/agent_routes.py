@@ -51,6 +51,7 @@ from ..schemas.agent_models import (
     AgentInterface,
     AgentProvider,
     AgentRegistrationRequest,
+    BatchItemOp,
     PullCardFieldChange,
     PullCardResponse,
 )
@@ -455,10 +456,16 @@ async def _apply_agent_enabled_state(
         enabled: The new enabled state.
 
     Returns:
-        True when the state was changed, False when the agent could not be
-        found to change it.
+        True when the state was changed, False when it could not be changed
+        (the agent was not found, or the state write failed; the failure is
+        logged).
     """
-    if not await agent_service.toggle_agent(path, enabled):
+    try:
+        changed = await agent_service.toggle_agent(path, enabled)
+    except Exception:
+        logger.exception(f"Failed to set enabled={enabled} for agent {path}")
+        return False
+    if not changed:
         return False
 
     if enabled:
@@ -528,6 +535,67 @@ def _split_agent_patch(
         fields["metadata"] = merged_metadata
 
     return fields, enabled
+
+
+# Top-level fields that a batch patch item cannot set to null. The worker rebuilds
+# each item's intent after the job is reloaded from MongoDB by dropping None
+# values, so a null here would be silently ignored rather than applied.
+_BATCH_PATCH_NULL_REFUSED: tuple[str, ...] = ("metadata", "is_enabled")
+
+
+def _refuse_batch_patch_nulls(
+    items: list[AgentBatchItem],
+) -> None:
+    """Refuse a batch patch item that sends metadata or is_enabled as null.
+
+    Checked at submit time, while the request is freshly parsed and
+    ``model_fields_set`` still says which fields the caller sent. Single PATCH
+    clears metadata on null and refuses ``is_enabled: null``; a batch item
+    could do neither after the reload, so it is refused here (issue #2178).
+
+    Raises:
+        HTTPException: 422 naming the item index and the field.
+    """
+    for index, item in enumerate(items):
+        if item.op != BatchItemOp.patch:
+            continue
+        for field in _BATCH_PATCH_NULL_REFUSED:
+            if field in item.card.model_fields_set and getattr(item.card, field) is None:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=(
+                        f"items[{index}]: a batch patch item cannot send '{field}' as "
+                        "null. To remove metadata keys, send each key as null inside "
+                        "metadata. To clear all metadata, use PATCH /api/agents/{path}. "
+                        "To keep the enabled state, leave is_enabled out."
+                    ),
+                )
+
+
+def _enabled_state_failure_response(
+    path: str,
+    fields: dict[str, Any],
+    user_context: dict[str, Any],
+) -> JSONResponse:
+    """Build the 500 for a PATCH whose enabled-state change failed.
+
+    The message says whether the other fields were saved, so a client knows
+    whether to resend them.
+    """
+    logger.error(
+        "patch_agent enabled state not changed path=%s user=%s fields_saved=%s",
+        path,
+        user_context["username"],
+        bool(fields),
+    )
+    if fields:
+        detail = "Agent fields were saved but its enabled state could not be changed"
+    else:
+        detail = "Agent enabled state could not be changed"
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": detail},
+    )
 
 
 async def _save_agent_patch_fields(
@@ -2343,6 +2411,8 @@ async def submit_agent_batch(
             detail=f"batch exceeds max {settings.batch_max_operations_per_job} items",
         )
 
+    _refuse_batch_patch_nulls(body.items)
+
     try:
         job, replayed = await agent_batch_service.submit(
             body,
@@ -3015,24 +3085,16 @@ async def patch_agent(
     if fields:
         await _save_agent_patch_fields(http_request, path, existing_agent, fields, user_context)
 
-    if enabled is not None and not await _apply_agent_enabled_state(path, enabled):
-        logger.error(
-            "patch_agent enabled state not changed path=%s user=%s",
-            path,
-            user_context["username"],
-        )
-        return JSONResponse(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            content={
-                "detail": "Agent fields were saved but its enabled state could not be changed"
-            },
-        )
+    state_changed = True
+    if enabled is not None:
+        state_changed = await _apply_agent_enabled_state(path, enabled)
 
     updated = await agent_service.get_agent_info(path)
 
-    # Fired after the state change so the payload carries the new enabled state.
-    # An enable-only PATCH fires no webhook, like the toggle endpoint.
-    if fields:
+    # Fired after the state change so the payload carries the new enabled state,
+    # and whenever fields were saved, even if the state change then failed. An
+    # enable-only PATCH fires no webhook, like the toggle endpoint.
+    if fields and updated:
         asyncio.create_task(
             send_registration_webhook(
                 event_type="update",
@@ -3041,6 +3103,9 @@ async def patch_agent(
                 performed_by=user_context.get("username"),
             )
         )
+
+    if not state_changed:
+        return _enabled_state_failure_response(path, fields, user_context)
 
     logger.info(
         "patch_agent success path=%s user=%s fields=%s enabled=%s if_match_supplied=%s",
