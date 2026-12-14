@@ -442,6 +442,13 @@ CONFIG_GROUPS: dict[str, dict[str, Any]] = {
             ("openapi_mcp_reconcile_interval_seconds", "Reconcile Interval (s)", False),
         ],
     },
+    "skills": {
+        "title": "Skills",
+        "order": 32,
+        "fields": [
+            ("skill_frontmatter_validation_enabled", "SKILL.md Frontmatter Validation", False),
+        ],
+    },
     "update_check": {
         "title": "Update Check",
         "order": 24,
