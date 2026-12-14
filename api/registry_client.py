@@ -3133,7 +3133,11 @@ class RegistryClient:
             path: Agent path (e.g. /code-reviewer)
             patch: Mapping of fields to change. Use camelCase aliases for A2A
                 fields (e.g. {"protocolVersion": "1.1"}); a JSON null clears
-                an optional field.
+                an optional field. ``metadata`` is merged into the stored
+                metadata key by key (a key set to None removes it; nested
+                objects merge). ``is_enabled`` enables or disables the agent
+                after the other fields are saved and needs the toggle_agent
+                permission.
             if_match: Optional weak ETag from a prior GET/PATCH for optimistic
                 concurrency. When supplied and stale, the server returns 412.
 

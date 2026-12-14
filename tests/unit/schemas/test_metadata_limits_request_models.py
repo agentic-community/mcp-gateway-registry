@@ -104,10 +104,22 @@ class TestAgentRegistrationRequestLimits:
             with pytest.raises(ValidationError, match="10241 bytes"):
                 AgentBatchRequest(items=[item])
 
-    def test_patch_cannot_carry_metadata(self):
-        """PATCH /api/agents/{path} has no metadata field, so it cannot grow metadata."""
-        with pytest.raises(ValidationError, match="metadata"):
-            AgentCardPatch(metadata={"k": "v"})
+    def test_patch_accepts_metadata_at_the_limit(self):
+        """PATCH /api/agents/{path} carries a metadata merge patch (issue #2178)."""
+        patch = AgentCardPatch(metadata=_metadata_of_size(MAX_METADATA_BYTES))
+
+        assert metadata_serialized_size(patch.metadata) == MAX_METADATA_BYTES
+
+    def test_patch_rejects_metadata_one_byte_over(self):
+        """The patch itself is capped; the handler also caps the merged result."""
+        with pytest.raises(ValidationError, match="10241 bytes"):
+            AgentCardPatch(metadata=_metadata_of_size(MAX_METADATA_BYTES + 1))
+
+    def test_patch_accepts_null_metadata(self):
+        """null for the whole field means "clear the metadata" to the handler."""
+        patch = AgentCardPatch(metadata=None)
+
+        assert patch.metadata is None
 
     def test_stored_agent_card_is_not_checked(self):
         """An agent stored before the limits existed must still load."""
