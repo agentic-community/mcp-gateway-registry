@@ -83,10 +83,15 @@ from ..services.visibility import (
     redact_scan_result_for_non_admin,
 )
 from ..services.webhook_service import send_registration_webhook
+from ..utils.merge_patch import apply_merge_patch
 from ..utils.metadata import (
     flatten_metadata_to_text,
     parse_and_validate_metadata_fields,
     project_metadata,
+)
+from ..utils.metadata_limits import (
+    MetadataLimitError,
+    validate_metadata_limits,
 )
 from ..utils.request_utils import get_client_ip
 from ..utils.url_guard import (
@@ -428,6 +433,186 @@ async def _refresh_agent_health(
         logger.info(f"Agent '{path}' health refreshed on enable: {result['status']}")
     except Exception as e:
         logger.warning(f"Failed to refresh health for agent {path} on enable: {e}")
+
+
+async def _apply_agent_enabled_state(
+    path: str,
+    enabled: bool,
+) -> bool:
+    """Enable or disable an agent with the toggle endpoint's side effects.
+
+    Shared by ``POST /api/agents/{path}/toggle``, ``PATCH /api/agents/{path}``
+    and batch patch items (issue #2178), so every way of enabling an agent
+    behaves the same. The caller checks permissions first.
+
+    On enable, the backend is probed and its health persisted so the nginx
+    reverse-proxy block is generated: a freshly enabled agent defaults to
+    "unknown", which the generator treats as not healthy and skips. nginx is
+    then marked dirty so the debounced reload regenerates with that status.
+
+    Args:
+        path: Normalized agent path.
+        enabled: The new enabled state.
+
+    Returns:
+        True when the state was changed, False when the agent could not be
+        found to change it.
+    """
+    if not await agent_service.toggle_agent(path, enabled):
+        return False
+
+    if enabled:
+        await _refresh_agent_health(path)
+        from ..core.nginx_service import nginx_reload_scheduler
+
+        nginx_reload_scheduler.mark_dirty()
+
+    try:
+        agent_card = await agent_service.get_agent_info(path)
+        search_repo = get_search_repository()
+        await search_repo.index_agent(path, agent_card, enabled)
+    except Exception as e:
+        logger.warning(f"Failed to update search index for {path}: {e}")
+    return True
+
+
+def _split_agent_patch(
+    existing_agent: AgentCard,
+    patch_dict: dict[str, Any],
+) -> tuple[dict[str, Any], bool | None]:
+    """Separate the enabled state from a PATCH body and merge its metadata.
+
+    ``is_enabled`` is stored on the card, so merging it like a plain field
+    would write it straight to the document and skip the toggle permission
+    and side effects. It is returned separately for
+    ``_apply_agent_enabled_state``. ``metadata`` is applied as an RFC 7396
+    merge patch onto the stored metadata, and the shared size and nesting
+    limits are checked on the result (issue #2178).
+
+    Args:
+        existing_agent: The stored agent.
+        patch_dict: The supplied PATCH fields (not modified).
+
+    Returns:
+        The field patch, with ``metadata`` already merged when supplied, and
+        the requested enabled state, or None when it was not supplied.
+
+    Raises:
+        HTTPException: 422 when ``is_enabled`` is null or the merged metadata
+            breaks a limit.
+    """
+    fields = dict(patch_dict)
+
+    enabled = None
+    if "is_enabled" in fields:
+        enabled = fields.pop("is_enabled")
+        if enabled is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="is_enabled must be true or false",
+            )
+
+    if "metadata" in fields:
+        metadata_patch = fields["metadata"]
+        if metadata_patch is None:
+            merged_metadata = {}
+        else:
+            merged_metadata = apply_merge_patch(existing_agent.metadata or {}, metadata_patch)
+        try:
+            validate_metadata_limits(merged_metadata)
+        except MetadataLimitError as e:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(e),
+            ) from e
+        fields["metadata"] = merged_metadata
+
+    return fields, enabled
+
+
+async def _save_agent_patch_fields(
+    http_request: Request,
+    path: str,
+    existing_agent: AgentCard,
+    fields: dict[str, Any],
+    user_context: dict[str, Any],
+) -> None:
+    """Validate a PATCH's field changes and persist them (the PUT-parity path).
+
+    Runs the card validation, the lifecycle status permission, the
+    reverse-proxy split and the registration gate on the merged card, then
+    saves it. ``fields`` never carries ``is_enabled``; see ``_split_agent_patch``.
+
+    Raises:
+        HTTPException: 403 lifecycle permission or gate denial, 422 invalid card.
+    """
+    merged_dict = {**existing_agent.model_dump(), **fields}
+    try:
+        merged_agent = AgentCard(**merged_dict)
+    except ValidationError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=e.errors(),
+        ) from e
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid agent card: {str(e)}",
+        ) from e
+
+    # Defence in depth: re-pin server-managed fields from the existing card.
+    for field in REGISTRANT_ONLY_FIELDS:
+        setattr(merged_agent, field, getattr(existing_agent, field))
+
+    # Lifecycle status change requires change_lifecycle_status (Issue #1330).
+    _check_agent_lifecycle_status_permission(existing_agent, merged_agent, user_context)
+
+    from ..utils.agent_validator import agent_validator
+
+    validation_result = await agent_validator.validate_agent_card(
+        merged_agent,
+        verify_endpoint=False,
+    )
+    if not validation_result.is_valid:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "message": "Agent card validation failed",
+                "errors": validation_result.errors,
+            },
+        )
+
+    # Re-apply the reverse-proxy url/proxy_pass_url split so a PATCH of url keeps
+    # the advertised gateway url in sync with the stored backend (idempotent when
+    # url already points at the gateway).
+    try:
+        _apply_a2a_reverse_proxy_split(merged_agent, path)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid agent card: {e}",
+        ) from e
+
+    # Registration gate (parity with PUT)
+    gate_result = await check_registration_gate(
+        asset_type="agent",
+        operation="update",
+        source_api=f"/api/agents/{path}",
+        registration_payload=merged_agent.model_dump(mode="json"),
+        raw_headers=http_request.scope.get("headers", []),
+    )
+    if not gate_result.allowed:
+        logger.warning(
+            f"Registration gate denied agent patch '{merged_agent.name}': "
+            f"{gate_result.error_message}"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Registration denied by policy gate: {gate_result.error_message}",
+        )
+
+    # Persist (update_agent sets updated_at and re-indexes search internally)
+    await agent_service.update_agent(path, merged_agent.model_dump())
 
 
 # A2A-spec fields the pull-card diff considers. Registry-extension fields
@@ -1933,29 +2118,13 @@ async def toggle_agent(
                 detail="You do not have access to this agent",
             )
 
-    success = await agent_service.toggle_agent(path, enabled)
+    success = await _apply_agent_enabled_state(path, enabled)
 
     if not success:
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={"detail": "Failed to toggle agent state"},
         )
-
-    # On enable, probe the backend and persist health so the nginx reverse-proxy
-    # block is actually generated: a freshly enabled agent defaults to "unknown",
-    # which the generator treats as not-healthy and skips. Re-mark nginx dirty so
-    # the (debounced) reload regenerates with the refreshed status.
-    if enabled:
-        await _refresh_agent_health(path)
-        from ..core.nginx_service import nginx_reload_scheduler
-
-        nginx_reload_scheduler.mark_dirty()
-
-    try:
-        search_repo = get_search_repository()
-        await search_repo.index_agent(path, agent_card, enabled)
-    except Exception as e:
-        logger.warning(f"Failed to update search index for {path}: {e}")
 
     logger.info(
         f"Agent '{agent_card.name}' ({path}) toggled to {enabled} by user "
@@ -2736,6 +2905,17 @@ async def patch_agent(
     required. Registrant-only fields are rejected by the AgentCardPatch
     validator before this handler runs.
 
+    `metadata` is merged into the stored metadata per RFC 7396: a key sets
+    that key, a key sent as null removes it, nested objects merge, and keys
+    not named are kept. `"metadata": null` clears it. The size and nesting
+    limits apply to the merged result.
+
+    `is_enabled` (or `isEnabled`) enables or disables the agent after the
+    other fields are saved, with the same effects as
+    `POST /api/agents/{path}/toggle`. It needs the toggle permission as well
+    as modify; without it the request is refused with 403 and nothing is
+    written. An enable-only PATCH changes no other field.
+
     Concurrency: if `If-Match` is supplied the request is rejected with 412
     when the stored updated_at no longer matches. If absent, PATCH is
     last-write-wins (same race window as PUT); clients that care must send
@@ -2748,12 +2928,23 @@ async def patch_agent(
         HTTPException: 400 empty/malformed, 403 unauthorized/federated,
             404 not found, 412 precondition failed, 422 validation.
     """
+    # Record a requested enable or disable on the audit event, so enables made
+    # through PATCH can be filtered like toggle events (issue #2178).
+    requested_enabled = (
+        patch_body.is_enabled if "is_enabled" in patch_body.model_fields_set else None
+    )
+    audit_description = f"Patch agent {path}"
+    audit_metadata = None
+    if requested_enabled is not None:
+        audit_description += " and enable" if requested_enabled else " and disable"
+        audit_metadata = {"is_enabled": requested_enabled}
     set_audit_action(
         http_request,
         "update",
         "agent",
         resource_id=path,
-        description=f"Patch agent {path}",
+        description=audit_description,
+        metadata=audit_metadata,
     )
 
     path = _normalize_path(path)
@@ -2808,94 +2999,55 @@ async def patch_agent(
                 detail="If-Match does not match current agent version",
             )
 
-    # Merge supplied fields onto the existing card
     patch_dict = patch_body.model_dump(exclude_unset=True, by_alias=False)
     if not patch_dict:
         raise HTTPException(status_code=400, detail="Empty patch body")
 
-    merged_dict = {**existing_agent.model_dump(), **patch_dict}
-    try:
-        merged_agent = AgentCard(**merged_dict)
-    except ValidationError as e:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=e.errors(),
-        ) from e
-    except ValueError as e:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Invalid agent card: {str(e)}",
-        ) from e
+    # is_enabled is applied through the toggle logic after the fields are saved,
+    # and metadata is merged per RFC 7396 (issue #2178).
+    fields, enabled = _split_agent_patch(existing_agent, patch_dict)
+    if enabled is not None:
+        # Checked before any write, so a 403 leaves the agent untouched. The
+        # ownership check above already covers the toggle route's
+        # owner-or-accessible rule.
+        _check_agent_permission("toggle", existing_agent.name, user_context)
 
-    # Defence in depth: re-pin server-managed fields from the existing card.
-    for field in REGISTRANT_ONLY_FIELDS:
-        setattr(merged_agent, field, getattr(existing_agent, field))
+    if fields:
+        await _save_agent_patch_fields(http_request, path, existing_agent, fields, user_context)
 
-    # Lifecycle status change requires change_lifecycle_status (Issue #1330).
-    _check_agent_lifecycle_status_permission(existing_agent, merged_agent, user_context)
-
-    from ..utils.agent_validator import agent_validator
-
-    validation_result = await agent_validator.validate_agent_card(
-        merged_agent,
-        verify_endpoint=False,
-    )
-    if not validation_result.is_valid:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail={
-                "message": "Agent card validation failed",
-                "errors": validation_result.errors,
+    if enabled is not None and not await _apply_agent_enabled_state(path, enabled):
+        logger.error(
+            "patch_agent enabled state not changed path=%s user=%s",
+            path,
+            user_context["username"],
+        )
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "detail": "Agent fields were saved but its enabled state could not be changed"
             },
         )
 
-    # Re-apply the reverse-proxy url/proxy_pass_url split so a PATCH of url keeps
-    # the advertised gateway url in sync with the stored backend (idempotent when
-    # url already points at the gateway).
-    try:
-        _apply_a2a_reverse_proxy_split(merged_agent, path)
-    except ValueError as e:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Invalid agent card: {e}",
-        ) from e
-
-    # Registration gate (parity with PUT)
-    gate_result = await check_registration_gate(
-        asset_type="agent",
-        operation="update",
-        source_api=f"/api/agents/{path}",
-        registration_payload=merged_agent.model_dump(mode="json"),
-        raw_headers=http_request.scope.get("headers", []),
-    )
-    if not gate_result.allowed:
-        logger.warning(
-            f"Registration gate denied agent patch '{merged_agent.name}': "
-            f"{gate_result.error_message}"
-        )
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Registration denied by policy gate: {gate_result.error_message}",
-        )
-
-    # Persist (update_agent sets updated_at and re-indexes search internally)
-    await agent_service.update_agent(path, merged_agent.model_dump())
-
     updated = await agent_service.get_agent_info(path)
 
-    asyncio.create_task(
-        send_registration_webhook(
-            event_type="update",
-            registration_type="agent",
-            card_data=updated.model_dump(mode="json"),
-            performed_by=user_context.get("username"),
+    # Fired after the state change so the payload carries the new enabled state.
+    # An enable-only PATCH fires no webhook, like the toggle endpoint.
+    if fields:
+        asyncio.create_task(
+            send_registration_webhook(
+                event_type="update",
+                registration_type="agent",
+                card_data=updated.model_dump(mode="json"),
+                performed_by=user_context.get("username"),
+            )
         )
-    )
 
     logger.info(
-        "patch_agent success path=%s user=%s if_match_supplied=%s",
+        "patch_agent success path=%s user=%s fields=%s enabled=%s if_match_supplied=%s",
         path,
         user_context["username"],
+        sorted(fields),
+        enabled,
         if_match is not None,
     )
 

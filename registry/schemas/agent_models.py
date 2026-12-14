@@ -1696,6 +1696,39 @@ class AgentCardPatch(BaseModel):
     # these without an explicit declaration.
     is_proxied: bool | None = Field(default=None, alias="isProxied")
     proxy_target_url: str | None = Field(default=None, alias="proxyTargetUrl")
+    # Issue #2178. The handler applies metadata as an RFC 7396 merge patch onto
+    # the stored metadata, and applies is_enabled through the toggle logic after
+    # the other fields are saved; neither is merged like a plain field.
+    metadata: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "RFC 7396 merge patch applied to the stored metadata: a key sets that "
+            "key, a key sent as null removes it, nested objects merge, keys not "
+            "named are kept. null for the whole field clears the metadata."
+        ),
+    )
+    is_enabled: bool | None = Field(
+        default=None,
+        alias="isEnabled",
+        description=(
+            "Enable or disable the agent after the other fields are saved. Needs "
+            "the toggle agent permission as well as modify."
+        ),
+    )
+
+    @field_validator("metadata", mode="after")
+    @classmethod
+    def _cap_metadata_patch(
+        cls,
+        v: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        """Refuse a metadata patch over the shared size or nesting limit.
+
+        The handler checks the merged result as well. Checking the patch first
+        also bounds the recursion of the merge.
+        """
+        validate_metadata_limits(v, subject="metadata patch")
+        return v
 
     @field_validator("proxy_target_url")
     @classmethod

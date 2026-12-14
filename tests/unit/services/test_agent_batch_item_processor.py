@@ -378,6 +378,119 @@ class TestDoPatch:
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+class TestBatchPatchMetadataAndEnable:
+    """Batch patch items merge metadata and apply is_enabled (issue #2178)."""
+
+    async def test_enable_requires_toggle_permission(self):
+        item = _item({"op": "patch", "path": "/agents/existing", "card": {"is_enabled": True}})
+        with patch.object(
+            proc.agent_service, "get_agent_info", AsyncMock(return_value=_existing())
+        ):
+            ok, reason = await proc._authorize(item, "alice", False, ADMIN_PERMS)
+        assert ok is False
+        assert "toggle_agent" in reason
+
+    async def test_enable_allowed_with_toggle_permission(self):
+        item = _item({"op": "patch", "path": "/agents/existing", "card": {"is_enabled": True}})
+        perms = {**ADMIN_PERMS, "toggle_agent": ["all"]}
+        with patch.object(
+            proc.agent_service, "get_agent_info", AsyncMock(return_value=_existing())
+        ):
+            ok, _ = await proc._authorize(item, "alice", False, perms)
+        assert ok is True
+
+    async def test_patch_without_enabled_needs_no_toggle_permission(self):
+        item = _item({"op": "patch", "path": "/agents/existing", "card": {"description": "d"}})
+        with patch.object(
+            proc.agent_service, "get_agent_info", AsyncMock(return_value=_existing())
+        ):
+            ok, _ = await proc._authorize(item, "alice", False, ADMIN_PERMS)
+        assert ok is True
+
+    async def _run_patch(self, card, stored_metadata=None):
+        """Run _do_patch on a Mongo-reloaded item; return result, calls, saved data, webhook."""
+        request = AgentBatchRequest(
+            items=[{"op": "patch", "path": "/agents/existing", "card": card}]
+        )
+        item = AgentBatchRequest(**request.model_dump(mode="json")).items[0]
+        existing = _existing()
+        existing.metadata = stored_metadata or {}
+        calls: list[str] = []
+        saved: dict = {}
+
+        async def _update(path, data):
+            calls.append("update_agent")
+            saved.update(data)
+
+        async def _enable(path, enabled):
+            calls.append(f"enable:{enabled}")
+            return True
+
+        with (
+            patch.object(
+                proc.agent_service,
+                "get_agent_info",
+                AsyncMock(side_effect=[existing, existing]),
+            ),
+            patch.object(proc, "_validate", AsyncMock(return_value=(True, []))),
+            patch.object(proc, "_run_gate", AsyncMock(return_value=(True, ""))),
+            patch.object(proc.agent_service, "update_agent", AsyncMock(side_effect=_update)),
+            patch(
+                "registry.api.agent_routes._apply_agent_enabled_state",
+                AsyncMock(side_effect=_enable),
+            ),
+            patch.object(proc, "_fire_webhook") as fire,
+        ):
+            result = await proc._do_patch(0, item, "alice")
+        return result, calls, saved, fire
+
+    async def test_metadata_merges_by_key_after_reload(self):
+        result, calls, saved, _ = await self._run_patch(
+            {"metadata": {"owner": "batch", "legacy_id": None}},
+            stored_metadata={"team": "core", "legacy_id": "A-12"},
+        )
+        assert result.status == 200
+        assert saved["metadata"] == {"team": "core", "owner": "batch"}
+        assert calls == ["update_agent"]
+
+    async def test_fields_then_enable_in_order(self):
+        result, calls, _, fire = await self._run_patch({"description": "d", "is_enabled": True})
+        assert result.status == 200
+        assert calls == ["update_agent", "enable:True"]
+        assert fire.call_args.args[0] == "update"
+
+    async def test_enable_only_skips_update_and_webhook(self):
+        result, calls, _, fire = await self._run_patch({"is_enabled": False})
+        assert result.status == 200
+        assert calls == ["enable:False"]
+        fire.assert_not_called()
+
+    async def test_enable_failure_returns_500(self):
+        item = _item({"op": "patch", "path": "/agents/existing", "card": {"is_enabled": True}})
+        with (
+            patch.object(proc.agent_service, "get_agent_info", AsyncMock(return_value=_existing())),
+            patch(
+                "registry.api.agent_routes._apply_agent_enabled_state",
+                AsyncMock(return_value=False),
+            ),
+        ):
+            result = await proc._do_patch(0, item, "alice")
+        assert result.status == 500
+        assert result.error["code"] == "enable_failed"
+
+    async def test_merged_metadata_over_limit_is_item_error(self):
+        item = _item(
+            {"op": "patch", "path": "/agents/existing", "card": {"metadata": {"b": "y" * 6000}}}
+        )
+        existing = _existing()
+        existing.metadata = {"a": "x" * 6000}
+        with patch.object(proc.agent_service, "get_agent_info", AsyncMock(return_value=existing)):
+            result = await proc.process_item(0, item, "alice", True, ADMIN_PERMS)
+        assert result.status == 422
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 class TestDoDelete:
     async def test_not_found_returns_404(self):
         item = _item({"op": "delete", "path": "/agents/x"})

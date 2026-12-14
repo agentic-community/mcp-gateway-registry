@@ -162,7 +162,9 @@ Key consequences:
 - A **disabled** asset does **not** appear in search results and does not receive traffic,
   regardless of its lifecycle status. So even an asset whose status is `active` stays hidden while it is disabled.
 - After reviewing the security findings, an **admin can enable** the asset (via the toggle
-  endpoint or the UI). Only then does it become discoverable.
+  endpoint, the UI, or for an agent `PATCH /api/agents/{path}` with `"is_enabled": true`).
+  Only then does it become discoverable. Enabling through PATCH needs the same `toggle_agent`
+  permission as the toggle endpoint.
 - Promoting lifecycle status (`draft` → `active`) does **not** enable a disabled asset, and
   enabling an asset does **not** change its lifecycle status. An asset must be both `is_enabled = true` **and** at a visible lifecycle status (`active` or `beta`) to show up in search.
 

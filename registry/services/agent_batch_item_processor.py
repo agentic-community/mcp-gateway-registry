@@ -97,6 +97,13 @@ async def _authorize(
     if not user_has_asset_permission("agent", action, existing.name, ctx):
         return False, f"{action}_agent permission required for {existing.name}"
 
+    # A patch that sets the enabled state also needs the toggle permission, as
+    # single-card PATCH does (issue #2178). A None value means "not supplied"
+    # in batch items, which are reloaded from MongoDB with every field set.
+    wants_toggle = item.op == BatchItemOp.patch and item.card.is_enabled is not None
+    if wants_toggle and not user_has_asset_permission("agent", "toggle", existing.name, ctx):
+        return False, f"toggle_agent permission required for {existing.name}"
+
     # Ownership half: admins bypass; otherwise the submitter must own the agent.
     if not is_admin and existing.registered_by != submitted_by:
         verb = "delete" if item.op == BatchItemOp.delete else "modify"
@@ -292,8 +299,17 @@ async def _do_patch(
     item: _PatchItem,
     submitted_by: str,
 ) -> AgentBatchItemResult:
-    """Apply a JSON Merge Patch to an existing agent (PATCH parity)."""
-    from ..api.agent_routes import _apply_a2a_reverse_proxy_split, _normalize_path
+    """Apply a JSON Merge Patch to an existing agent (PATCH parity).
+
+    ``metadata`` merges per RFC 7396 and ``is_enabled`` goes through the toggle
+    logic after the fields are saved, as in single-card PATCH (issue #2178).
+    ``_authorize`` has already checked the toggle permission.
+    """
+    from ..api.agent_routes import (
+        _apply_agent_enabled_state,
+        _normalize_path,
+        _split_agent_patch,
+    )
 
     path = _normalize_path(item.path)
     existing = await agent_service.get_agent_info(path)
@@ -315,7 +331,43 @@ async def _do_patch(
     if not patch_dict:
         return _result(index, item.op, path, 400, "empty_patch", "empty patch body")
 
-    merged_dict = {**existing.model_dump(), **patch_dict}
+    fields, enabled = _split_agent_patch(existing, patch_dict)
+    if fields:
+        error = await _save_patch_fields(index, item, path, existing, fields)
+        if error is not None:
+            return error
+
+    if enabled is not None and not await _apply_agent_enabled_state(path, enabled):
+        return _result(
+            index,
+            item.op,
+            path,
+            500,
+            "enable_failed",
+            "agent fields were saved but its enabled state could not be changed",
+        )
+
+    # Fired after the state change so the payload carries the new enabled state.
+    if fields:
+        updated = await agent_service.get_agent_info(path)
+        _fire_webhook("update", updated.model_dump(mode="json"), submitted_by)
+    return _result(index, item.op, path, 200)
+
+
+async def _save_patch_fields(
+    index: int,
+    item: _PatchItem,
+    path: str,
+    existing: AgentCard,
+    fields: dict[str, Any],
+) -> AgentBatchItemResult | None:
+    """Validate and persist a batch patch's field changes.
+
+    Returns an error result, or None when the fields were saved.
+    """
+    from ..api.agent_routes import _apply_a2a_reverse_proxy_split
+
+    merged_dict = {**existing.model_dump(), **fields}
     try:
         merged = AgentCard(**merged_dict)
     except Exception as e:
@@ -340,10 +392,7 @@ async def _do_patch(
         await agent_service.update_agent(path, merged.model_dump())
     except ValueError as e:
         return _result(index, item.op, path, 422, "validation_error", str(e))
-
-    updated = await agent_service.get_agent_info(path)
-    _fire_webhook("update", updated.model_dump(mode="json"), submitted_by)
-    return _result(index, item.op, path, 200)
+    return None
 
 
 async def _do_replace(
