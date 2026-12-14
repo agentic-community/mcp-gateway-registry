@@ -481,6 +481,91 @@ class TestPatchAgentEnable:
         assert response.status_code == 500
         assert "fields were saved" in response.json()["detail"]
 
+    def test_disable_without_toggle_permission_returns_403_and_writes_nothing(self, client):
+        body = {"description": "should not save", "is_enabled": False}
+
+        response, mocks, _ = self._patch(client, body, is_enabled=True)
+
+        assert response.status_code == 403
+        assert "toggle" in response.json()["detail"]
+        assert mocks.calls == []
+
+    def test_state_change_failure_still_fires_webhook_for_saved_fields(self, toggle_client):
+        from contextlib import ExitStack
+
+        mocks = _PatchMocks(_agent_with_metadata({}))
+        with ExitStack() as stack:
+            named = mocks.start(stack)
+            named["svc"].toggle_agent = AsyncMock(return_value=False)
+            response = toggle_client.patch(
+                "/agents/existing", json={"description": "saved", "is_enabled": True}
+            )
+
+        assert response.status_code == 500
+        assert "update_agent" in mocks.calls
+        named["webhook"].assert_called_once()
+
+    def test_enable_only_failure_says_nothing_was_saved(self, toggle_client):
+        from contextlib import ExitStack
+
+        mocks = _PatchMocks(_agent_with_metadata({}))
+        with ExitStack() as stack:
+            named = mocks.start(stack)
+            named["svc"].toggle_agent = AsyncMock(return_value=False)
+            response = toggle_client.patch("/agents/existing", json={"is_enabled": True})
+
+        assert response.status_code == 500
+        assert response.json()["detail"] == "Agent enabled state could not be changed"
+        named["webhook"].assert_not_called()
+
+    def test_state_write_error_returns_structured_500(self, toggle_client):
+        from contextlib import ExitStack
+
+        mocks = _PatchMocks(_agent_with_metadata({}))
+        with ExitStack() as stack:
+            named = mocks.start(stack)
+            named["svc"].toggle_agent = AsyncMock(side_effect=RuntimeError("db down"))
+            response = toggle_client.patch(
+                "/agents/existing", json={"description": "saved", "is_enabled": True}
+            )
+
+        assert response.status_code == 500
+        assert "fields were saved" in response.json()["detail"]
+        assert "db down" not in response.text
+
+
+@pytest.mark.unit
+class TestBatchSubmitRefusesTopLevelNulls:
+    """Batch patch items cannot express a top-level null (issue #2178)."""
+
+    @pytest.mark.parametrize("field", ["metadata", "is_enabled"])
+    def test_top_level_null_returns_422(self, client, field):
+        items = [{"op": "patch", "path": "/agents/x", "card": {"description": "d", field: None}}]
+        with patch("registry.api.agent_routes.agent_batch_service") as svc:
+            svc.submit = AsyncMock(return_value=(_job(), False))
+            response = client.post("/agents/batch", json={"items": items})
+
+        assert response.status_code == 422
+        assert f"items[0]: a batch patch item cannot send '{field}' as null" in response.text
+        svc.submit.assert_not_called()
+
+    def test_nested_metadata_null_is_accepted(self, client):
+        items = [{"op": "patch", "path": "/agents/x", "card": {"metadata": {"old_key": None}}}]
+        with patch("registry.api.agent_routes.agent_batch_service") as svc:
+            svc.submit = AsyncMock(return_value=(_job(), False))
+            response = client.post("/agents/batch", json={"items": items})
+
+        assert response.status_code == 202
+        svc.submit.assert_awaited_once()
+
+    def test_items_without_the_fields_are_accepted(self, client):
+        items = [{"op": "patch", "path": "/agents/x", "card": {"description": "d"}}]
+        with patch("registry.api.agent_routes.agent_batch_service") as svc:
+            svc.submit = AsyncMock(return_value=(_job(), False))
+            response = client.post("/agents/batch", json={"items": items})
+
+        assert response.status_code == 202
+
 
 @pytest.mark.unit
 class TestToggleRouteUnchanged:

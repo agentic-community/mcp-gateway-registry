@@ -145,7 +145,9 @@ curl -sS -X PATCH "https://your-registry.example.com/api/servers/my-server" \
 To reject an asset instead, set its status to `deprecated` the same way. Search hides `draft` and `deprecated` assets by default, so promoting to `active` is what makes an asset "visible to all".
 
 > The same flow applies to agents and skills. Use `agent-patch` / the agent and skill PATCH
-> endpoints, or the UI, with the `change_lifecycle_status` permission.
+> endpoints, or the UI, with the `change_lifecycle_status` permission. Batch `patch` and
+> `replace` items in `POST /api/agents/batch` need the same permission to change an agent's
+> status; a `replace` item without a `status` sets `draft`, as `PUT` does.
 
 ### Important: failed security scan ≠ draft status
 
