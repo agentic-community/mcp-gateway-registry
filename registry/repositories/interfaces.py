@@ -1993,7 +1993,7 @@ class BackendSessionRepositoryBase(ABC):
         client_session_id: str,
         backend_key: str,
         user_id: str | None = None,
-    ) -> tuple[str | None, bool] | None:
+    ) -> tuple[str | None, bool, str | None] | None:
         """Get initialized backend state and bump last_used_at atomically.
 
         Args:
@@ -2017,6 +2017,7 @@ class BackendSessionRepositoryBase(ABC):
         user_id: str,
         virtual_server_path: str,
         stateless: bool = False,
+        protocol_version: str | None = None,
     ) -> None:
         """Store or update a backend session (upsert).
 
@@ -2027,6 +2028,7 @@ class BackendSessionRepositoryBase(ABC):
             user_id: User identity for audit
             virtual_server_path: Virtual server path
             stateless: Whether initialize succeeded without a session ID
+            protocol_version: MCP protocol version returned by backend initialize
         """
         pass
 

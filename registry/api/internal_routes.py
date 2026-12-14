@@ -193,8 +193,12 @@ async def get_backend_session(
     if backend_session is None:
         raise HTTPException(status_code=404, detail="Backend session not found")
 
-    backend_session_id, stateless = backend_session
-    return GetBackendSessionResponse(backend_session_id=backend_session_id, stateless=stateless)
+    backend_session_id, stateless, protocol_version = backend_session
+    return GetBackendSessionResponse(
+        backend_session_id=backend_session_id,
+        stateless=stateless,
+        protocol_version=protocol_version,
+    )
 
 
 @router.put(
@@ -232,6 +236,7 @@ async def store_backend_session(
         user_id=request.user_id,
         virtual_server_path=request.virtual_server_path,
         stateless=request.stateless,
+        protocol_version=request.protocol_version,
     )
 
     return {"status": "stored"}

@@ -98,7 +98,7 @@ class DocumentDBBackendSessionRepository(BackendSessionRepositoryBase):
         client_session_id: str,
         backend_key: str,
         user_id: str | None = None,
-    ) -> tuple[str | None, bool] | None:
+    ) -> tuple[str | None, bool, str | None] | None:
         """Get backend session ID and atomically bump last_used_at.
 
         Uses find_one_and_update so the TTL is refreshed on every access,
@@ -139,11 +139,13 @@ class DocumentDBBackendSessionRepository(BackendSessionRepositoryBase):
 
         if result:
             session_id = result.get("backend_session_id")
+            raw_pv = result.get("protocol_version")
+            protocol_version = raw_pv if isinstance(raw_pv, str) and raw_pv else None
             stateless = result.get("stateless", False)
             if (stateless is True and session_id is None) or (
                 stateless is False and isinstance(session_id, str) and session_id
             ):
-                return session_id, stateless
+                return session_id, stateless, protocol_version
         return None
 
     async def store_backend_session(
@@ -154,6 +156,7 @@ class DocumentDBBackendSessionRepository(BackendSessionRepositoryBase):
         user_id: str,
         virtual_server_path: str,
         stateless: bool = False,
+        protocol_version: str | None = None,
     ) -> None:
         """Store or update a backend session (upsert).
 
@@ -179,6 +182,7 @@ class DocumentDBBackendSessionRepository(BackendSessionRepositoryBase):
             "stateless": stateless,
             "user_id": user_id,
             "virtual_server_path": virtual_server_path,
+            "protocol_version": protocol_version,
             "created_at": now,
             "last_used_at": now,
         }
