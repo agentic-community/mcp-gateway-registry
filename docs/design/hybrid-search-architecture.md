@@ -230,7 +230,7 @@ For the terms that are used:
 - The exact matches keep their relative order. Every other result keeps its position relative to the others and its score. An exact match scoring below the best remaining result is raised to that score, so scores stay non-increasing down the list.
 - The per-type soft cap in step 6 still applies: when more exact matches of one type than the cap are waiting alongside other types, the extra ones follow through backfill.
 - Tokenization, keyword scores, tool grading and the vector side are unchanged. A query whose parts are all too short to keep (`A1-B2`) uses the joined term as its keyword, where before it had no keyword at all.
-- On the DocumentDB path, keyword candidates for such a query are fetched with exact matches first, so the named asset is a candidate even when many assets share its prefix. A query without a joined term fetches them as before.
+- On the DocumentDB path, a separate query fetches the documents that hold the term, so the named asset is a candidate even when the keyword query's limit of 10 leaves it out. Those documents join the results after fusion, so the keyword candidates and every other result's rank and score are exactly as without the feature. A query without such a term runs no extra query.
 
 `SEARCH_EXACT_TERM_FIRST_ENABLED=false` turns this off and restores the previous ranking exactly. One INFO line per search reports how many results were listed first, never the query or the term.
 

@@ -947,6 +947,78 @@ def _build_keyword_match_filter(
     return match_filter
 
 
+def _build_exact_match_filter(
+    exact_regex: str,
+) -> dict:
+    """Build the find() filter for documents holding a joined term in an identifier field.
+
+    Same fields as _build_exact_match_stage() and _doc_identifier_texts()
+    (issue #2184).
+
+    Args:
+        exact_regex: Pattern from _exact_term_regex(); its terms are re.escape'd.
+
+    Returns:
+        MongoDB filter dict
+    """
+    return {
+        "$or": [
+            {field: {"$regex": exact_regex, "$options": "i"}}
+            for field in ("path", "name", "metadata_text", "tags")
+        ]
+    }
+
+
+def _score_keyword_merge_doc(
+    kw_doc: dict[str, Any],
+    query_tokens: list[str],
+) -> None:
+    """Set text_boost and matching_tools on a document found outside the vector pipeline.
+
+    Uses the same weights as the pipeline's boost stage: path (+5), name (+3),
+    description (+2), tags (+1.5), and +1 per matching tool.
+
+    Args:
+        kw_doc: The document, changed in place.
+        query_tokens: Tokenized query from _tokenize_query().
+    """
+    kw_text_boost = 0.0
+    doc_name = (kw_doc.get("name") or "").lower()
+    doc_path = (kw_doc.get("path") or "").lower()
+    doc_desc = (kw_doc.get("description") or "").lower()
+    doc_tags = [(t or "").lower() for t in kw_doc.get("tags", [])]
+
+    for token in query_tokens:
+        token_lower = token.lower()
+        if token_lower in doc_path:
+            kw_text_boost += 5.0  # Path match
+        if token_lower in doc_name:
+            kw_text_boost += 3.0  # Name match
+        if token_lower in doc_desc:
+            kw_text_boost += 2.0  # Description match
+        if any(token_lower in tag for tag in doc_tags):
+            kw_text_boost += 1.5  # Tags match
+
+    matching_tools = []
+    for tool in kw_doc.get("tools", []):
+        t_name = tool.get("name") or ""
+        t_desc = tool.get("description") or ""
+        tool_score = _score_tool_relevance(t_name, t_desc, query_tokens)
+        if tool_score > 0:
+            kw_text_boost += 1.0
+            matching_tools.append(
+                {
+                    "tool_name": t_name,
+                    "description": t_desc,
+                    "relevance_score": tool_score,
+                    "match_context": t_desc or f"Tool: {t_name}",
+                }
+            )
+
+    kw_doc["text_boost"] = kw_text_boost
+    kw_doc["matching_tools"] = matching_tools
+
+
 def _build_exact_match_stage(
     exact_regex: str,
 ) -> dict:
@@ -3140,26 +3212,30 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                     entity_types=entity_types,
                 )
                 keyword_limit = max(max_results, 10)
-                if exact_pattern is not None:
-                    # With a joined term, take the best candidates, exact matches
-                    # first, instead of an arbitrary first few: otherwise the named
-                    # asset can be missing when many assets share its prefix
-                    # (issue #2184).
-                    keyword_pipeline = [
-                        {"$match": keyword_match_filter},
-                        text_boost_stage,
-                        _build_exact_match_stage(exact_pattern.pattern),
-                        {"$sort": {"exact_match": -1, "text_boost": -1}},
-                        {"$limit": keyword_limit},
-                    ]
-                    keyword_cursor = collection.aggregate(keyword_pipeline)
-                    return await keyword_cursor.to_list(length=keyword_limit)
                 keyword_cursor = collection.find(keyword_match_filter).limit(keyword_limit)
                 return await keyword_cursor.to_list(length=keyword_limit)
 
-            results, keyword_results = await asyncio.gather(
+            async def _run_exact_query() -> list[dict[str, Any]]:
+                # Issue #2184: fetch the documents that hold the query's joined term
+                # in an identifier field, so the named asset is a candidate even
+                # when the keyword query's limit above leaves it out. A separate
+                # query, so the keyword candidates stay exactly as before.
+                if exact_pattern is None:
+                    return []
+                conditions = [
+                    _build_keyword_match_filter(token_regex=token_regex, entity_types=entity_types),
+                    _build_exact_match_filter(exact_pattern.pattern),
+                ]
+                if status_filter:
+                    conditions.append(status_filter)
+                exact_limit = max(max_results, 10)
+                exact_cursor = collection.find({"$and": conditions}).limit(exact_limit)
+                return await exact_cursor.to_list(length=exact_limit)
+
+            results, keyword_results, exact_results = await asyncio.gather(
                 collection.aggregate(pipeline).to_list(length=k_candidates),
                 _run_keyword_query(),
+                _run_exact_query(),
             )
             result_ids: set[str] = {doc.get("_id") for doc in results}
 
@@ -3212,46 +3288,8 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
             keyword_added_count = 0
             for kw_doc in keyword_results:
                 if kw_doc.get("_id") not in result_ids:
-                    # Calculate text_boost for keyword-matched docs
-                    # Use same weights as pipeline: path(+5), name(+3),
-                    # description(+2), tags(+1.5), tools(+1 each)
-                    kw_text_boost = 0.0
-                    doc_name = (kw_doc.get("name") or "").lower()
-                    doc_path = (kw_doc.get("path") or "").lower()
-                    doc_desc = (kw_doc.get("description") or "").lower()
-                    doc_tags = [(t or "").lower() for t in kw_doc.get("tags", [])]
-
-                    for token in query_tokens:
-                        token_lower = token.lower()
-                        if token_lower in doc_path:
-                            kw_text_boost += 5.0  # Path match
-                        if token_lower in doc_name:
-                            kw_text_boost += 3.0  # Name match
-                        if token_lower in doc_desc:
-                            kw_text_boost += 2.0  # Description match
-                        if any(token_lower in tag for tag in doc_tags):
-                            kw_text_boost += 1.5  # Tags match
-
-                    # Calculate matching_tools for keyword-matched docs
-                    tools = kw_doc.get("tools", [])
-                    matching_tools = []
-                    for tool in tools:
-                        t_name = tool.get("name") or ""
-                        t_desc = tool.get("description") or ""
-                        tool_score = _score_tool_relevance(t_name, t_desc, query_tokens)
-                        if tool_score > 0:
-                            kw_text_boost += 1.0
-                            matching_tools.append(
-                                {
-                                    "tool_name": t_name,
-                                    "description": t_desc,
-                                    "relevance_score": tool_score,
-                                    "match_context": t_desc or f"Tool: {t_name}",
-                                }
-                            )
-
-                    kw_doc["text_boost"] = kw_text_boost
-                    kw_doc["matching_tools"] = matching_tools
+                    _score_keyword_merge_doc(kw_doc, query_tokens)
+                    kw_text_boost = kw_doc["text_boost"]
 
                     results.append(kw_doc)
                     result_ids.add(kw_doc.get("_id"))
@@ -3272,11 +3310,20 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
             # Combine vector and keyword signals using configured fusion method
             vector_ranked_docs = list(results)
             # Flag exact matches on vector candidates and keyword-merge docs alike
-            # (issue #2184). The keyword ranking below is not changed, so every
-            # other result keeps its fused score; the promotion step reorders.
+            # (issue #2184). Exact matches the other queries did not return are
+            # kept out of fusion and added after it, so every other candidate's
+            # rank and fused score stay as they were; the promotion step reorders.
+            exact_only_docs: list[dict[str, Any]] = []
             if exact_pattern is not None:
                 for doc in results:
                     doc["exact_match"] = _is_exact_match(doc, exact_pattern)
+                for exact_doc in exact_results:
+                    if exact_doc.get("_id") in result_ids:
+                        continue
+                    _score_keyword_merge_doc(exact_doc, query_tokens)
+                    exact_doc["exact_match"] = True
+                    exact_only_docs.append(exact_doc)
+                    result_ids.add(exact_doc.get("_id"))
             keyword_ranked_docs = sorted(
                 [doc for doc in results if doc.get("text_boost", 0.0) > 0],
                 key=lambda d: d.get("text_boost", 0.0),
@@ -3308,6 +3355,7 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                 scored_results.sort(key=lambda x: x[1], reverse=True)
 
             if exact_pattern is not None:
+                scored_results.extend((doc, 0.0) for doc in exact_only_docs)
                 scored_results = _promote_exact_matches(scored_results)
                 _log_exact_promotion("Hybrid", scored_results)
 
