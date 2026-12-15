@@ -1302,6 +1302,13 @@ variable "allow_caller_supplied_asset_id" {
   default     = false
 }
 
+# Search: exact matches for hyphenated and dotted query terms first (issue #2184)
+variable "search_exact_term_first_enabled" {
+  description = "List search results holding a hyphenated or dotted query term in their name, path, tags or metadata first. false restores the previous ranking. Default: true."
+  type        = bool
+  default     = true
+}
+
 # SKILL.md frontmatter validation on skill register and update
 variable "skill_frontmatter_validation_enabled" {
   description = "Reject a skill registration (or a URL-changing update) with 400 when the SKILL.md frontmatter name differs from its folder or the registry name, the description is empty, or the MCP Skills extension could not list it. OFF by default. Default: false."

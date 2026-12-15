@@ -146,6 +146,164 @@ def _tokens_match_text(
     return any(token in text_lower for token in tokens)
 
 
+# Joined terms (issue #2184): letters and digits joined by "-" or ".", such as
+# "abcasd-s1" or "v1.2-beta". A result holding one as a whole word in an
+# identifier field is listed first. _tokenize_query() is deliberately left as it
+# is, because its tokens also drive keyword scores and tool grading.
+_JOINED_TERM_PATTERN: re.Pattern[str] = re.compile(r"[a-z0-9_]+(?:[-.][a-z0-9_]+)+")
+
+# At most this many joined terms are used per query, which also bounds the size
+# of the exact-match regex sent to the database.
+MAX_JOINED_TERMS: int = 10
+
+
+def _joined_terms(
+    query: str,
+) -> list[str]:
+    """Return the query's joined terms, lowercased and without duplicates.
+
+    A joined term must contain a letter, so a decimal such as "1.5" is not one.
+    Leading and trailing "." and "_" are stripped, so a term at the end of a
+    sentence ("ABCASD-S1.") still counts. Order follows the query.
+
+    Args:
+        query: The search query string.
+
+    Returns:
+        Up to MAX_JOINED_TERMS terms, for example ["abcasd-s1"].
+
+    Example:
+        >>> _joined_terms("Where is ABCASD-S1 deployed.")
+        ['abcasd-s1']
+    """
+    found: list[str] = []
+    for match in _JOINED_TERM_PATTERN.finditer(query.lower()):
+        term = match.group(0).strip("._")
+        if not _JOINED_TERM_PATTERN.fullmatch(term):
+            continue
+        if any(char.isalpha() for char in term) and term not in found:
+            found.append(term)
+        if len(found) == MAX_JOINED_TERMS:
+            break
+    return found
+
+
+def _exact_terms_for_search(
+    query: str,
+) -> list[str]:
+    """Return the joined terms to rank first, or [] when the feature is off.
+
+    Every new ranking branch is behind a non-empty result here, so with
+    SEARCH_EXACT_TERM_FIRST_ENABLED=false search runs exactly as before.
+    """
+    if not settings.search_exact_term_first_enabled:
+        return []
+    return _joined_terms(query)
+
+
+def _exact_term_regex(
+    terms: list[str],
+) -> str:
+    """Build the whole-word regex for joined terms; every term is re.escape'd.
+
+    A term must not sit inside a longer word: "abcasd-s1" does not match
+    "abcasd-s10" or "xabcasd-s1". Written without lookarounds so every
+    supported database's regex engine accepts it. Use with case-insensitive
+    matching.
+    """
+    alternation = "|".join(re.escape(term) for term in terms)
+    return f"(^|[^a-zA-Z0-9])({alternation})([^a-zA-Z0-9]|$)"
+
+
+def _doc_identifier_texts(
+    doc: dict[str, Any],
+) -> list[str]:
+    """Return the identifier fields a joined term is looked for in.
+
+    Keep in step with _build_exact_match_stage(), which reads the same fields
+    in the database. Description and tools are excluded on purpose: they hold
+    prose, where hyphenated words such as "real-time" are common.
+    """
+    texts = [doc.get("path") or "", doc.get("name") or "", doc.get("metadata_text") or ""]
+    for tag in doc.get("tags") or []:
+        if isinstance(tag, str):
+            texts.append(tag)
+    return texts
+
+
+def _is_exact_match(
+    doc: dict[str, Any],
+    exact_pattern: re.Pattern[str],
+) -> bool:
+    """True when an identifier field of the document holds a joined term as a whole word."""
+    return any(text and exact_pattern.search(text) for text in _doc_identifier_texts(doc))
+
+
+def _apply_exact_terms(
+    query: str,
+    query_tokens: list[str],
+) -> tuple[list[str], re.Pattern[str] | None]:
+    """Return the tokens to search with and the exact-term pattern.
+
+    The tokens are returned unchanged, except when they are empty and the query
+    has joined terms (for example "A1-B2", whose parts are too short to keep):
+    then the joined terms become the tokens. Such a query found nothing before.
+
+    Args:
+        query: The search query string.
+        query_tokens: Output of _tokenize_query(query).
+
+    Returns:
+        (tokens, pattern). pattern is None when there is no joined term or the
+        feature is off, and every exact-match branch is skipped.
+    """
+    exact_terms = _exact_terms_for_search(query)
+    if not exact_terms:
+        return query_tokens, None
+    tokens = query_tokens or list(exact_terms)
+    return tokens, re.compile(_exact_term_regex(exact_terms), re.IGNORECASE)
+
+
+def _log_exact_promotion(
+    search_path: str,
+    scored_results: list[tuple[dict, float]],
+) -> None:
+    """Log how many exact matches were listed first. Counts only: never the query or terms."""
+    promoted = sum(1 for doc, _ in scored_results if doc.get("exact_match"))
+    logger.info(
+        "%s search: %d of %d results hold a joined query term and are listed first",
+        search_path,
+        promoted,
+        len(scored_results),
+    )
+
+
+def _promote_exact_matches(
+    scored_results: list[tuple[dict, float]],
+) -> list[tuple[dict, float]]:
+    """List exact matches first, keeping each group's order and non-increasing scores.
+
+    Only reorders: the same documents come back. An exact match scoring below
+    the best other result is raised to that score, so the list stays sorted by
+    score and score normalization still maps the top result to 1.0.
+
+    Args:
+        scored_results: (doc, score) tuples sorted best first; a doc's
+            "exact_match" key marks an exact match.
+
+    Returns:
+        The reordered list, or the input unchanged when it has no exact match
+        or only exact matches.
+    """
+    exact = [(doc, score) for doc, score in scored_results if doc.get("exact_match")]
+    others = [(doc, score) for doc, score in scored_results if not doc.get("exact_match")]
+    if not exact or not others:
+        return scored_results
+    floor = others[0][1]
+    promoted = [(doc, max(score, floor)) for doc, score in exact]
+    return promoted + others
+
+
 # Maximum possible text_boost sum for lexical scoring normalization
 # path(5.0) + name(3.0) + description(2.0) + tag(1.5) + metadata(1.0) + tool(1.0) = 13.5
 MAX_LEXICAL_BOOST: float = 13.5
@@ -765,6 +923,59 @@ def _build_keyword_match_filter(
     if entity_types:
         match_filter["entity_type"] = {"$in": entity_types}
     return match_filter
+
+
+def _build_exact_match_stage(
+    exact_regex: str,
+) -> dict:
+    """Build the $addFields stage that sets exact_match (issue #2184).
+
+    exact_match is true when path, name, metadata_text or any tag holds a
+    joined query term as a whole word. Keep in step with _doc_identifier_texts(),
+    which checks the same fields in Python.
+
+    Args:
+        exact_regex: Pattern from _exact_term_regex(); its terms are re.escape'd.
+
+    Returns:
+        MongoDB $addFields pipeline stage dict
+    """
+
+    def _field_matches(field: str) -> dict:
+        return {
+            "$regexMatch": {
+                "input": {"$ifNull": [field, ""]},
+                "regex": exact_regex,
+                "options": "i",
+            }
+        }
+
+    tag_matches = {
+        "$gt": [
+            {
+                "$size": {
+                    "$filter": {
+                        "input": {"$ifNull": ["$tags", []]},
+                        "as": "tag",
+                        "cond": _field_matches("$$tag"),
+                    }
+                }
+            },
+            0,
+        ]
+    }
+    return {
+        "$addFields": {
+            "exact_match": {
+                "$or": [
+                    _field_matches("$path"),
+                    _field_matches("$name"),
+                    _field_matches("$metadata_text"),
+                    tag_matches,
+                ]
+            }
+        }
+    }
 
 
 def _build_text_boost_stage(
@@ -2198,7 +2409,7 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
             )
 
             # Tokenize query for keyword matching
-            query_tokens = _tokenize_query(query)
+            query_tokens, exact_pattern = _apply_exact_terms(query, _tokenize_query(query))
             logger.debug("Client-side search tokenized query into %d tokens", len(query_tokens))
 
             # Score each document on BOTH axes independently for RRF
@@ -2255,6 +2466,8 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
 
                 doc["_matching_tools"] = matching_tools
                 doc["text_boost"] = text_boost
+                if exact_pattern is not None:
+                    doc["exact_match"] = _is_exact_match(doc, exact_pattern)
 
                 if text_boost > 0:
                     keyword_scored.append((doc, text_boost))
@@ -2296,6 +2509,10 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                         relevance_score = min(1.0, text_boost * 0.1)
                         scored_tuples.append((doc, relevance_score))
                 scored_tuples.sort(key=lambda x: x[1], reverse=True)
+
+            if exact_pattern is not None:
+                scored_tuples = _promote_exact_matches(scored_tuples)
+                _log_exact_promotion("Client-side", scored_tuples)
 
             selected = _distribute_results(scored_tuples, max_results)
 
@@ -2482,7 +2699,7 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
             Grouped search results dict with servers, tools, agents lists
         """
         collection = await self._get_collection()
-        query_tokens = _tokenize_query(query)
+        query_tokens, exact_pattern = _apply_exact_terms(query, _tokenize_query(query))
 
         if not query_tokens:
             logger.info("Lexical search: no valid tokens in query, returning no results")
@@ -2518,13 +2735,24 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
         if status_filter:
             pipeline.append({"$match": status_filter})
 
-        pipeline.extend(
-            [
-                text_boost_stage,
-                {"$sort": {"text_boost": -1}},
-                {"$limit": max(max_results * 3, 50)},
-            ]
-        )
+        if exact_pattern is not None:
+            # Exact matches first, so the limit below can never cut them (issue #2184).
+            pipeline.extend(
+                [
+                    text_boost_stage,
+                    _build_exact_match_stage(exact_pattern.pattern),
+                    {"$sort": {"exact_match": -1, "text_boost": -1}},
+                    {"$limit": max(max_results * 3, 50)},
+                ]
+            )
+        else:
+            pipeline.extend(
+                [
+                    text_boost_stage,
+                    {"$sort": {"text_boost": -1}},
+                    {"$limit": max(max_results * 3, 50)},
+                ]
+            )
 
         cursor = collection.aggregate(pipeline)
         results = await cursor.to_list(length=max(max_results * 3, 50))
@@ -2575,6 +2803,12 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
             scored_tuples.append((doc, relevance_score))
 
         scored_tuples.sort(key=lambda x: x[1], reverse=True)
+
+        # exact_match is set only when the query had a joined term (issue #2184);
+        # without one this leaves the list as it is.
+        if any(doc.get("exact_match") for doc, _ in scored_tuples):
+            scored_tuples = _promote_exact_matches(scored_tuples)
+            _log_exact_promotion("Lexical", scored_tuples)
         selected = _distribute_results(scored_tuples, max_results)
 
         # Group selected results by entity type
@@ -2813,7 +3047,7 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
             # that would allow NoSQL regex injection / ReDoS. Instead the keyword-boost
             # and keyword-merge stages are skipped and results come from vector search
             # alone (fail-safe: no unbounded/attacker-controlled pattern reaches Mongo).
-            query_tokens = _tokenize_query(query)
+            query_tokens, exact_pattern = _apply_exact_terms(query, _tokenize_query(query))
             escaped_tokens = [re.escape(token) for token in query_tokens]
             has_keyword_tokens = bool(escaped_tokens)
             token_regex = "|".join(escaped_tokens)
@@ -2884,6 +3118,20 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                     entity_types=entity_types,
                 )
                 keyword_limit = max(max_results, 10)
+                if exact_pattern is not None:
+                    # With a joined term, take the best candidates, exact matches
+                    # first, instead of an arbitrary first few: otherwise the named
+                    # asset can be missing when many assets share its prefix
+                    # (issue #2184).
+                    keyword_pipeline = [
+                        {"$match": keyword_match_filter},
+                        text_boost_stage,
+                        _build_exact_match_stage(exact_pattern.pattern),
+                        {"$sort": {"exact_match": -1, "text_boost": -1}},
+                        {"$limit": keyword_limit},
+                    ]
+                    keyword_cursor = collection.aggregate(keyword_pipeline)
+                    return await keyword_cursor.to_list(length=keyword_limit)
                 keyword_cursor = collection.find(keyword_match_filter).limit(keyword_limit)
                 return await keyword_cursor.to_list(length=keyword_limit)
 
@@ -3001,6 +3249,12 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
 
             # Combine vector and keyword signals using configured fusion method
             vector_ranked_docs = list(results)
+            # Flag exact matches on vector candidates and keyword-merge docs alike
+            # (issue #2184). The keyword ranking below is not changed, so every
+            # other result keeps its fused score; the promotion step reorders.
+            if exact_pattern is not None:
+                for doc in results:
+                    doc["exact_match"] = _is_exact_match(doc, exact_pattern)
             keyword_ranked_docs = sorted(
                 [doc for doc in results if doc.get("text_boost", 0.0) > 0],
                 key=lambda d: d.get("text_boost", 0.0),
@@ -3030,6 +3284,10 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                     )
                     scored_results.append((doc, relevance_score))
                 scored_results.sort(key=lambda x: x[1], reverse=True)
+
+            if exact_pattern is not None:
+                scored_results = _promote_exact_matches(scored_results)
+                _log_exact_promotion("Hybrid", scored_results)
 
             selected_results = _distribute_results(scored_results, max_results)
 

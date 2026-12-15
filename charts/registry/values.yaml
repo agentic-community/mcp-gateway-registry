@@ -200,6 +200,10 @@ app:
   # frontmatter name differs from its folder or the registry name, the description is
   # empty, or the MCP Skills extension could not list it. OFF by default.
   skillFrontmatterValidationEnabled: false
+  # List search results holding a hyphenated or dotted query term (for example
+  # ABCASD-S1) in their name, path, tags or metadata first. false restores the
+  # previous ranking exactly (issue #2184). ON by default.
+  searchExactTermFirstEnabled: true
   # Registration gate / admission control (issue #809)
   # Calls an external endpoint to approve or deny registrations and updates
   # BEFORE they are persisted. Fail-closed when gate is unreachable.
