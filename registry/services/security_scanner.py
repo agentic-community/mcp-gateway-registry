@@ -47,12 +47,13 @@ _SCANNER_ADMISSION_ENV = "MCP_GATEWAY_SCAN_ADMISSION"  # nosec B105 - env var na
 # Python source run inside the scanner subprocess, after the litellm stand-in. It fixes
 # when mcp-scanner falls back from MCP 2026-07-28 to the initialize handshake.
 #
-# mcp-scanner 4.8.7 sends server/discover first. When that fails it falls back to
-# initialize only for one exact message, "Bad Request: Missing session ID". A server on
-# the mcp 1.x Python SDK (FastMCP 2/3, the gateway's own mcpgw) checks the
-# MCP-Protocol-Version header first and answers -32600 "Bad Request: Unsupported
-# protocol version: 2026-07-28. Supported versions: ...", so the scan failed and,
-# with SECURITY_BLOCK_ON_SCAN_FAILURE on, the registry disabled the server.
+# mcp-scanner sends server/discover first and falls back to initialize only for some
+# errors. 4.8.7 fell back for one exact message, "Bad Request: Missing session ID", so
+# a server on the mcp 1.x Python SDK (FastMCP 2/3, the gateway's own mcpgw), which
+# answers -32600 "Bad Request: Unsupported protocol version: 2026-07-28. Supported
+# versions: ...", failed the scan and, with SECURITY_BLOCK_ON_SCAN_FAILURE on, the
+# registry disabled the server. 4.8.8 falls back for that answer too, but still not
+# for a generic -32602 "Invalid params", so the patch is still needed.
 #
 # The 2026-07-28 spec's rule is: only the errors that 2026-07-28 itself defines
 # (-32020 HeaderMismatch, -32021 MissingRequiredClientCapability, -32022
