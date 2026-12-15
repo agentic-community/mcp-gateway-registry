@@ -467,6 +467,17 @@ class Settings(BaseSettings):
     # handles missing embeddings gracefully.
     search_fusion_method: str = "rrf"
 
+    # Exact matches for hyphenated and dotted query terms rank first (issue #2184).
+    search_exact_term_first_enabled: bool = Field(
+        default=True,
+        description=(
+            "List results whose name, path, tags or metadata contain a hyphenated or "
+            "dotted query term (for example ABCASD-S1) as a whole word before other "
+            "results. Set false to restore the previous ranking exactly, without an "
+            "image rollback."
+        ),
+    )
+
     # Debug aid: log the raw user search query. Off by default because a query is
     # free text a user typed and can contain PII. Turning it on logs the query at
     # INFO in both the registry and mcpgw, and each logs a startup warning so it

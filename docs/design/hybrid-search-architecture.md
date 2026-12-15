@@ -215,6 +215,19 @@ RRF score for 'Context7' (type=mcp_server): 0.032787, text_boost=8.0
 RRF score for 'AI Registry tools' (type=mcp_server): 0.016529, text_boost=5.0
 ```
 
+### 5a. Exact Matches for Hyphenated and Dotted Terms
+
+Tokenization (step 1) splits `ABCASD-S1` into `abcasd` and `s1`, then drops `s1` for being short, so on its own a search for an identifier would only look for `abcasd`. When a query contains a **joined term** (letters and digits joined by `-` or `.` and containing a letter, such as `ABCASD-S1`, `v1.2-beta` or `mcp.example.com`), results that hold the whole term are listed first:
+
+- The term must appear as a whole word in an identifier field: `path`, `name`, a tag, or the metadata text. `ABCASD-S1` does not match `ABCASD-S10` or `XABCASD-S1`, and matching ignores case.
+- Descriptions and tools are not considered, because prose contains hyphenated words such as `real-time` that would otherwise reorder ordinary queries.
+- The exact matches keep their relative order. Every other result keeps its position relative to the others and its score. An exact match scoring below the best remaining result is raised to that score, so scores stay non-increasing down the list.
+- The per-type soft cap in step 6 still applies: when more exact matches of one type than the cap are waiting alongside other types, the extra ones follow through backfill.
+- Tokenization, keyword scores, tool grading and the vector side are unchanged. A query whose parts are all too short to keep (`A1-B2`) uses the joined term as its keyword, where before it had no keyword at all.
+- On the DocumentDB path, keyword candidates for such a query are fetched with exact matches first, so the named asset is a candidate even when many assets share its prefix. A query without a joined term fetches them as before.
+
+`SEARCH_EXACT_TERM_FIRST_ENABLED=false` turns this off and restores the previous ranking exactly. One INFO line per search reports how many results were listed first, never the query or the term.
+
 ### 6. Result Distribution
 
 The `max_results` parameter (range 1-50, default 10) controls how many total results are returned. Results are distributed across entity types using **global ranking with competitive soft caps**.

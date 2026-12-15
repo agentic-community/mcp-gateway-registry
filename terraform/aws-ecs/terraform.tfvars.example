@@ -714,6 +714,11 @@ registry_api_token = "m3zT65wREARMVDToKosg_DgNkKqS_434hNxy3sslGPY"
 # OFF by default. Default: false
 # skill_frontmatter_validation_enabled = false
 
+# Search: list results whose name, path, tags or metadata contain a hyphenated or
+# dotted query term (for example ABCASD-S1) first. false restores the previous
+# ranking exactly. Default: true
+# search_exact_term_first_enabled = true
+
 # ============================================================================
 # REGISTRATION GATE / ADMISSION CONTROL (Issue #809)
 # ============================================================================
