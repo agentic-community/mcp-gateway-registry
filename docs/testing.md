@@ -135,7 +135,7 @@ uv run python cli/mcp_client.py --url http://localhost/mcpgw/mcp call \
 
 ## Python Agent Testing
 
-The Python agent (`agents/agent.py`) provides advanced AI capabilities with LangGraph-based multi-turn conversations.
+The Python agent (`agents/agent.py`) provides advanced AI capabilities with LangGraph-based multi-turn conversations. It has its own environment, defined in `agents/pyproject.toml`, so LangChain and LangGraph are not installed with the registry. Run it with `uv run --project agents python agents/agent.py`; the first run installs that environment.
 
 ### Prerequisites
 ```bash
@@ -149,26 +149,26 @@ pip install -r requirements.txt
 #### Non-Interactive Mode
 ```bash
 # Simple query with default settings
-uv run python agents/agent.py --prompt "What time is it in Tokyo?"
+uv run --project agents python agents/agent.py --prompt "What time is it in Tokyo?"
 
 # Use specific model provider
-uv run python agents/agent.py --provider anthropic --prompt "Get the current time"
+uv run --project agents python agents/agent.py --provider anthropic --prompt "Get the current time"
 
 # Use Amazon Bedrock
-uv run python agents/agent.py --provider bedrock --model anthropic.claude-3-5-sonnet-20240620-v1:0 \
+uv run --project agents python agents/agent.py --provider bedrock --model anthropic.claude-3-5-sonnet-20240620-v1:0 \
   --prompt "What tools are available?"
 ```
 
 #### Interactive Mode
 ```bash
 # Start interactive conversation
-uv run python agents/agent.py --interactive
+uv run --project agents python agents/agent.py --interactive
 
 # Interactive with specific model
-uv run python agents/agent.py --interactive --provider anthropic
+uv run --project agents python agents/agent.py --interactive --provider anthropic
 
 # Interactive with verbose output
-uv run python agents/agent.py --interactive --verbose
+uv run --project agents python agents/agent.py --interactive --verbose
 ```
 
 ### Authentication Options
@@ -176,25 +176,25 @@ uv run python agents/agent.py --interactive --verbose
 #### Using Agent Credentials
 ```bash
 # Load credentials from .oauth-tokens/{agent-name}.json
-uv run python agents/agent.py --agent-name test-agent --prompt "List available tools"
+uv run --project agents python agents/agent.py --agent-name test-agent --prompt "List available tools"
 ```
 
 #### Using JWT Token
 ```bash
 # Use pre-generated JWT token
-uv run python agents/agent.py --jwt-token "your-jwt-token" --prompt "Get current time"
+uv run --project agents python agents/agent.py --jwt-token "your-jwt-token" --prompt "Get current time"
 ```
 
 #### Using Session Cookie
 ```bash
 # Use session cookie authentication
-uv run python agents/agent.py --use-session-cookie --prompt "What tools are available?"
+uv run --project agents python agents/agent.py --use-session-cookie --prompt "What tools are available?"
 ```
 
 #### Using Direct Access Token
 ```bash
 # Override with direct access token
-uv run python agents/agent.py --access-token "your-token" --prompt "List services"
+uv run --project agents python agents/agent.py --access-token "your-token" --prompt "List services"
 ```
 
 ### Advanced Agent Examples
@@ -202,21 +202,21 @@ uv run python agents/agent.py --access-token "your-token" --prompt "List service
 #### Tool Filtering
 ```bash
 # Filter to use specific MCP tool
-uv run python agents/agent.py --mcp-tool-name current_time_by_timezone \
+uv run --project agents python agents/agent.py --mcp-tool-name current_time_by_timezone \
   --prompt "What time is it in Paris?"
 ```
 
 #### Custom MCP Registry URL
 ```bash
 # Use different registry
-uv run python agents/agent.py --mcp-registry-url https://your-registry.com \
+uv run --project agents python agents/agent.py --mcp-registry-url https://your-registry.com \
   --prompt "List available services"
 ```
 
 #### Verbose Debugging
 ```bash
 # Enable HTTP debugging
-uv run python agents/agent.py --verbose --prompt "Test connection"
+uv run --project agents python agents/agent.py --verbose --prompt "Test connection"
 ```
 
 ## Authentication Testing
@@ -242,7 +242,7 @@ uv run python cli/mcp_client.py ping
 ### Testing Different Scopes
 ```bash
 # Test with specific scopes (agent.py)
-uv run python agents/agent.py --scopes "read:tools" "execute:tools" \
+uv run --project agents python agents/agent.py --scopes "read:tools" "execute:tools" \
   --prompt "List and execute time tools"
 ```
 
@@ -321,7 +321,7 @@ uv run python cli/mcp_client.py call --tool nonexistent --args '{}'
 #### Agent Verbose Mode
 ```bash
 # Enable verbose HTTP debugging
-uv run python agents/agent.py --verbose --prompt "test"
+uv run --project agents python agents/agent.py --verbose --prompt "test"
 ```
 
 ### Health Checks
@@ -369,7 +369,7 @@ jobs:
 
       - name: Test agent
         run: |
-          uv run python agents/agent.py --prompt "system health check"
+          uv run --project agents python agents/agent.py --prompt "system health check"
 ```
 
 ### Docker Container Testing

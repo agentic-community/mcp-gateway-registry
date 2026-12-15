@@ -37,6 +37,7 @@ jobs:
           - "servers/mcpgw"
           - "servers/openapi-mcp"
           - "servers/realserverfaketools"
+          - "agents"
           - "agents/a2a"
 
     steps:
