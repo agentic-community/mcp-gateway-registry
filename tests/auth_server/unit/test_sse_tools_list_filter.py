@@ -70,6 +70,21 @@ class TestFilterSseToolsListBody:
         data = [ln for ln in out.split("\n") if ln.startswith("data: ")][0]
         assert json.loads(data[len("data: ") :])["result"]["tools"] == [{"name": "a"}]
 
+    async def test_preserves_crlf_line_endings(self):
+        """A CRLF upstream gets CRLF back on the rewritten data line, not a mix."""
+        body = f"event: message\r\ndata: {json.dumps(_tools_payload('a', 'b'))}\r\n\r\n"
+
+        with patch(
+            "auth_server.server.filter_tools_list_response",
+            new=AsyncMock(return_value=[{"name": "a"}]),
+        ):
+            out = await _filter_sse_tools_list_body(body, SERVER, SCOPES)
+
+        assert out is not None
+        assert "\n" not in out.replace("\r\n", "")
+        data = out.split("\r\n")[1]
+        assert json.loads(data[len("data: ") :])["result"]["tools"] == [{"name": "a"}]
+
     async def test_unparseable_payload_fails_closed(self):
         """None tells the caller to refuse, never to forward what it cannot inspect."""
         body = "event: message\ndata: {not json at all\n\n"

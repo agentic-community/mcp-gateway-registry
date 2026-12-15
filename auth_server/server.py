@@ -3220,7 +3220,9 @@ async def _filter_sse_tools_list_body(
         parsed["result"] = result
         filtered_any = True
         indent = line[: len(line) - len(stripped)]
-        out.append(f"{indent}data: {json.dumps(parsed)}")
+        # Keep a CRLF upstream's "\r", which split("\n") leaves on the line.
+        ending = "\r" if line.endswith("\r") else ""
+        out.append(f"{indent}data: {json.dumps(parsed)}{ending}")
 
     if not filtered_any:
         # No tools array anywhere: an error result or a notification frame. There
