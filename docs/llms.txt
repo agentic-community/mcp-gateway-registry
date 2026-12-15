@@ -1746,7 +1746,7 @@ uv run python cli/mcp_client.py --operation call --tool-name get_stock_aggregate
 **Python Agent**: `agents/agent.py`
 ```bash
 # Full-featured agent with AI capabilities
-uv run python agents/agent.py --user-query "What time is it in Tokyo?"
+uv run --project agents python agents/agent.py --user-query "What time is it in Tokyo?"
 ```
 
 ### 10.2. Anthropic API Testing

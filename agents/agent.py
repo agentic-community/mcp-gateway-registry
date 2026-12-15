@@ -11,28 +11,28 @@ Authentication:
 
 Usage Examples:
     # Using token from api/.token file (simple cat):
-    python agents/agent.py \
+    uv run --project agents python agents/agent.py \
         --mcp-registry-url https://mcpgateway.ddns.net/mcpgw/mcp \
         --jwt-token "$(cat api/.token)" \
         --provider bedrock \
         --prompt "What time is it in New York?"
 
     # Using token from .oauth-tokens/ingress.json (requires jq):
-    python agents/agent.py \
+    uv run --project agents python agents/agent.py \
         --mcp-registry-url https://mcpgateway.ddns.net/mcpgw/mcp \
         --jwt-token "$(jq -r '.access_token' .oauth-tokens/ingress.json)" \
         --provider bedrock \
         --prompt "What time is it in New York?"
 
     # Interactive mode for multi-turn conversations:
-    python agents/agent.py \
+    uv run --project agents python agents/agent.py \
         --mcp-registry-url https://mcpgateway.ddns.net/mcpgw/mcp \
         --jwt-token "$(cat api/.token)" \
         --provider bedrock \
         --interactive
 
     # With verbose logging for debugging:
-    python agents/agent.py \
+    uv run --project agents python agents/agent.py \
         --mcp-registry-url https://mcpgateway.ddns.net/mcpgw/mcp \
         --jwt-token "$(cat api/.token)" \
         --provider bedrock \
@@ -49,11 +49,9 @@ Environment Variables:
 """
 
 import argparse
-import ast
 import asyncio
 import json
 import logging
-import operator as _operator
 import os
 import re
 import ssl
@@ -86,6 +84,7 @@ from registry_client import (
     RegistryClient,
     _format_tool_result,
 )
+from safe_eval import safe_eval_arithmetic
 
 # Configure logging with basicConfig
 logging.basicConfig(
@@ -381,13 +380,13 @@ def parse_arguments() -> argparse.Namespace:
         epilog="""
 Examples:
     # Using token from api/.token file:
-    python agents/agent.py --jwt-token "$(cat api/.token)" --prompt "What time is it?"
+    uv run --project agents python agents/agent.py --jwt-token "$(cat api/.token)" --prompt "What time is it?"
 
     # Using token from .oauth-tokens/ingress.json:
-    python agents/agent.py --jwt-token "$(jq -r '.access_token' .oauth-tokens/ingress.json)" --prompt "What time is it?"
+    uv run --project agents python agents/agent.py --jwt-token "$(jq -r '.access_token' .oauth-tokens/ingress.json)" --prompt "What time is it?"
 
     # Interactive mode:
-    python agents/agent.py --jwt-token "$(cat api/.token)" --interactive
+    uv run --project agents python agents/agent.py --jwt-token "$(cat api/.token)" --interactive
 """,
     )
 
@@ -455,70 +454,6 @@ Examples:
     return args
 
 
-_SAFE_OPERATORS: dict = {
-    ast.Add: _operator.add,
-    ast.Sub: _operator.sub,
-    ast.Mult: _operator.mul,
-    ast.Div: _operator.truediv,
-    ast.Pow: _operator.pow,
-    ast.FloorDiv: _operator.floordiv,
-    ast.Mod: _operator.mod,
-}
-
-_SAFE_UNARY_OPERATORS: dict = {
-    ast.UAdd: _operator.pos,
-    ast.USub: _operator.neg,
-}
-
-
-def _safe_eval_arithmetic(expression: str) -> int | float:
-    """Safely evaluate an arithmetic expression using AST node whitelisting.
-
-    Only numeric literals and basic arithmetic operators are permitted.
-    Function calls, attribute access, names, and all other non-arithmetic
-    constructs raise ValueError immediately.
-
-    Args:
-        expression: A pre-validated arithmetic expression string.
-
-    Returns:
-        The numeric result of the expression.
-
-    Raises:
-        ValueError: If the expression contains unsupported operations.
-        ZeroDivisionError: If the expression divides by zero.
-    """
-
-    def _eval_node(node: ast.AST) -> int | float:
-        if isinstance(node, ast.Expression):
-            return _eval_node(node.body)
-        if isinstance(node, ast.Constant) and isinstance(node.value, int | float):
-            return node.value
-        if isinstance(node, ast.BinOp):
-            op_func = _SAFE_OPERATORS.get(type(node.op))
-            if op_func is None:
-                raise ValueError(f"Unsupported operator: {type(node.op).__name__}")
-
-            # Special handling for exponentiation to prevent DoS
-            if isinstance(node.op, ast.Pow):
-                left_val = _eval_node(node.left)
-                right_val = _eval_node(node.right)
-                if abs(right_val) > 100:
-                    raise ValueError("Exponent too large (max 100)")
-                return op_func(left_val, right_val)
-
-            return op_func(_eval_node(node.left), _eval_node(node.right))
-        if isinstance(node, ast.UnaryOp):
-            op_func = _SAFE_UNARY_OPERATORS.get(type(node.op))
-            if op_func is None:
-                raise ValueError(f"Unsupported unary operator: {type(node.op).__name__}")
-            return op_func(_eval_node(node.operand))
-        raise ValueError(f"Unsupported expression type: {type(node).__name__}")
-
-    tree = ast.parse(expression, mode="eval")
-    return _eval_node(tree)
-
-
 @tool
 def calculator(expression: str) -> str:
     """
@@ -555,7 +490,7 @@ def calculator(expression: str) -> str:
         expression = expression.replace("^", "**")
 
         # Safely evaluate using AST node whitelisting (no arbitrary code execution)
-        result = _safe_eval_arithmetic(expression)
+        result = safe_eval_arithmetic(expression)
         return str(result)
     except Exception as e:
         return f"Error evaluating expression: {str(e)}"

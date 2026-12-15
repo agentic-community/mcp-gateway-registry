@@ -1,0 +1,35 @@
+[project]
+name = "mcp-registry-agent"
+version = "0.1.0"
+description = "Reference LangGraph agent that discovers and calls MCP tools through the registry (agents/agent.py)"
+requires-python = ">=3.14"
+# Only what agents/agent.py and its local modules (registry_client.py, safe_eval.py)
+# import. The registry image does not install any of this: LangChain and LangGraph
+# live here, not in the root pyproject.toml. The A2A travel and flight agents have
+# their own project in agents/a2a.
+dependencies = [
+    "aiohttp>=3.11.12",
+    "certifi>=2026.10.19",
+    "httpx2>=2.16",
+    "langchain-anthropic>=1.4.6",
+    "langchain-aws>=0.2.23",
+    "langchain-core>=1.3.3",
+    "langgraph>=0.4.3",
+    "mcp>=2.3.0,<3",
+    "pydantic>=2.11.3",
+    "pyyaml>=6.0.0",
+]
+
+[tool.uv]
+# Scripts only, not an installable package.
+package = false
+# Keep the lock on the langsmith and langgraph-sdk releases that depend on
+# meteorjson (Trail of Bits' temporary fork of orjson, maintained to 2027-05-31)
+# rather than orjson. Older releases resolve orjson. Drop these floors once the
+# upstream packages move back to orjson or to a successor.
+constraint-dependencies = [
+    "langsmith>=0.16.12",
+    "langgraph-sdk>=0.4.17",
+]
+# Same certifi cutoff as the root project (eMudhra certificate compromise).
+exclude-newer-package = { certifi = "2026-10-22T00:00:00Z" }
