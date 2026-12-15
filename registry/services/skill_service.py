@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import logging
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import (
     Any,
@@ -45,6 +46,9 @@ from ..schemas.skill_models import (
     FileHash,
     SkillCard,
     SkillInfo,
+    SkillMcpManifest,
+    SkillMcpManifestList,
+    SkillMcpStatus,
     SkillMetadata,
     SkillRegistrationRequest,
     SkillResource,
@@ -61,11 +65,24 @@ from ..utils.url_guard import (
 from ..utils.url_utils import (
     GIT_COMMIT_SHA_PATTERN,
     extract_repository_url,
+    skill_md_folder_name,
     translate_skill_url,
 )
 from ._asset_id import resolve_asset_id
 from .github_auth import github_auth_provider as _github_auth
-from .skill_frontmatter import extract_skill_md_metadata
+from .skill_frontmatter import (
+    extract_skill_md_metadata,
+    parse_frontmatter_for_mcp,
+    read_registration_frontmatter,
+)
+from .skill_mcp import (
+    baseline_gaps,
+    frontmatter_serve_problem,
+    mcp_manifest_from_doc,
+    mcp_skip_reason_key,
+    mcp_skip_reason_text,
+)
+from .skill_mcp import problem_text as _problem_text
 from .visibility import can_skip_read_visibility
 
 # Configure logging
@@ -76,8 +93,23 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+# Fields the MCP manifests list and status read from each skill document.
+MCP_MANIFEST_FIELDS: list[str] = [
+    "name",
+    "tags",
+    "is_enabled",
+    "resource_manifest",
+    "content_integrity",
+    "skill_md_content",
+]
+
+
 # Constants
 URL_VALIDATION_TIMEOUT: int = 10
+# Matches the ``version`` limit on SkillRegistrationRequest.
+MAX_SKILL_VERSION_CHARS: int = 32
+# Longest name quoted back in a frontmatter validation error.
+MAX_REPORTED_NAME_CHARS: int = 64
 
 # Upper bound on GitLab tree-API pages fetched during resource discovery, so a
 # server that keeps echoing the x-next-page header cannot loop indefinitely.
@@ -883,92 +915,342 @@ async def _check_skill_health(
         }
 
 
+async def _fetch_bytes_for_hash(
+    client: httpx.AsyncClient,
+    url: str,
+    rel_path: str,
+    auth_scheme: str,
+    auth_credential: str | None,
+    auth_header_name: str | None,
+) -> bytes | None:
+    """Fetch one skill file through the SSRF guard for hashing.
+
+    Returns:
+        The exact response bytes, or None when the URL is unsafe, a redirect
+        hop is unsafe, or the fetch fails.
+    """
+    if not _is_safe_url(url):
+        return None
+    fetch_url, fetch_headers = _build_fetch_headers(
+        url,
+        auth_scheme,
+        auth_credential,
+        auth_header_name,
+    )
+    try:
+        if auth_scheme == "global_credentials":
+            fetch_headers = await _github_auth.get_auth_headers(
+                fetch_url, allow_global_credentials=True
+            )
+        resp = await client.get(
+            fetch_url,
+            headers=fetch_headers,
+            follow_redirects=True,
+            timeout=URL_VALIDATION_TIMEOUT,
+        )
+        unsafe_hop = _unsafe_redirect_target(resp)
+        if unsafe_hop is not None:
+            logger.warning("Integrity fetch blocked unsafe redirect to %s", redact_url(unsafe_hop))
+            return None
+        if resp.status_code >= 400:
+            logger.warning("Integrity fetch failed for %s: HTTP %s", rel_path, resp.status_code)
+            return None
+        return resp.content
+    except UrlValidationError as e:
+        logger.warning("Integrity fetch blocked by SSRF guard for %s: %s", rel_path, e)
+        return None
+    except httpx.RequestError as e:
+        logger.warning("Integrity fetch error for %s: %s", rel_path, e)
+        return None
+
+
+def _file_hash(
+    rel_path: str,
+    content: bytes,
+) -> FileHash:
+    """Build the baseline entry for one file's exact bytes."""
+    return FileHash(
+        path=rel_path,
+        sha256=hashlib.sha256(content).hexdigest(),
+        size_bytes=len(content),
+    )
+
+
+def _composite_hash(
+    file_hashes: list[FileHash],
+) -> str:
+    """SHA-256 of the sorted path:hash pairs, the baseline's single fingerprint."""
+    sorted_entries = sorted(file_hashes, key=lambda h: h.path)
+    composite_input = "".join(f"{h.path}:{h.sha256}" for h in sorted_entries)
+    return hashlib.sha256(composite_input.encode()).hexdigest()
+
+
+def _manifest_paths(
+    resource_manifest: "SkillResourceManifest | None",
+) -> list[str]:
+    """Every companion file path in a manifest, across all four buckets."""
+    if not resource_manifest:
+        return []
+    all_resources = (
+        resource_manifest.references
+        + resource_manifest.scripts
+        + resource_manifest.agents
+        + resource_manifest.assets
+    )
+    return [res.path for res in all_resources]
+
+
+async def _hash_resource_files(
+    client: httpx.AsyncClient,
+    skill_md_url: str,
+    paths: list[str],
+    auth_scheme: str,
+    auth_credential: str | None,
+    auth_header_name: str | None,
+) -> tuple[list[FileHash], list[str]]:
+    """Hash companion files one at a time.
+
+    Returns:
+        (hashes for files that were fetched, paths that could not be fetched)
+    """
+    from ..utils.url_utils import derive_resource_url
+
+    hashed: list[FileHash] = []
+    failed: list[str] = []
+    for rel_path in paths:
+        res_url = derive_resource_url(skill_md_url, rel_path)
+        content = await _fetch_bytes_for_hash(
+            client, res_url, rel_path, auth_scheme, auth_credential, auth_header_name
+        )
+        if content is None:
+            failed.append(rel_path)
+            continue
+        hashed.append(_file_hash(rel_path, content))
+    return hashed, failed
+
+
 async def _compute_content_integrity(
     skill_md_url: str,
     resource_manifest: "SkillResourceManifest | None",
     auth_scheme: str = "none",
     auth_credential: str | None = None,
     auth_header_name: str | None = None,
+    skill_md_check: Callable[[bytes], None] | None = None,
 ) -> ContentIntegrity | None:
     """Compute SHA-256 hashes for SKILL.md and all companion resources.
+
+    ``skill_md_check``, when given, is called with the SKILL.md bytes before
+    anything is hashed, so it validates the same bytes the baseline records.
+    Whatever it raises propagates.
+
+    Also parses the SKILL.md frontmatter from the same bytes it hashes, for
+    the MCP Skills extension.
 
     Returns a ContentIntegrity record with per-file hashes and a composite
     hash, or None if the SKILL.md cannot be fetched.
     """
-    file_hashes: list[FileHash] = []
-
-    async def _hash_url(
-        client: httpx.AsyncClient,
-        url: str,
-        rel_path: str,
-    ) -> FileHash | None:
-        if not _is_safe_url(url):
+    async with guarded_async_client() as client:
+        skill_md_bytes = await _fetch_bytes_for_hash(
+            client, skill_md_url, "SKILL.md", auth_scheme, auth_credential, auth_header_name
+        )
+        if skill_md_bytes is None:
             return None
-        fetch_url, fetch_headers = _build_fetch_headers(
-            url,
+        if skill_md_check is not None:
+            try:
+                skill_md_check(skill_md_bytes)
+            except SkillValidationError:
+                raise
+            except Exception as e:
+                logger.exception("SKILL.md frontmatter check failed unexpectedly")
+                if settings.skill_frontmatter_validation_enabled:
+                    raise SkillValidationError(
+                        "SKILL.md frontmatter could not be checked; see the registry log"
+                    ) from e
+        resource_hashes, _failed = await _hash_resource_files(
+            client,
+            skill_md_url,
+            _manifest_paths(resource_manifest),
             auth_scheme,
             auth_credential,
             auth_header_name,
         )
-        try:
-            if auth_scheme == "global_credentials":
-                fetch_headers = await _github_auth.get_auth_headers(
-                    fetch_url, allow_global_credentials=True
-                )
-            resp = await client.get(
-                fetch_url,
-                headers=fetch_headers,
-                follow_redirects=True,
-                timeout=URL_VALIDATION_TIMEOUT,
-            )
-            unsafe_hop = _unsafe_redirect_target(resp)
-            if unsafe_hop is not None:
-                logger.warning(
-                    "Integrity fetch blocked unsafe redirect to %s", redact_url(unsafe_hop)
-                )
-                return None
-            if resp.status_code >= 400:
-                logger.warning("Integrity fetch failed for %s: HTTP %s", rel_path, resp.status_code)
-                return None
-            digest = hashlib.sha256(resp.content).hexdigest()
-            return FileHash(path=rel_path, sha256=digest, size_bytes=len(resp.content))
-        except UrlValidationError as e:
-            logger.warning("Integrity fetch blocked by SSRF guard for %s: %s", rel_path, e)
-            return None
-        except httpx.RequestError as e:
-            logger.warning("Integrity fetch error for %s: %s", rel_path, e)
-            return None
 
-    async with guarded_async_client() as client:
-        skill_md_hash = await _hash_url(client, skill_md_url, "SKILL.md")
-        if not skill_md_hash:
-            return None
-        file_hashes.append(skill_md_hash)
-
-        if resource_manifest:
-            from ..utils.url_utils import derive_resource_url
-
-            all_resources = (
-                resource_manifest.references
-                + resource_manifest.scripts
-                + resource_manifest.agents
-                + resource_manifest.assets
-            )
-            for res in all_resources:
-                res_url = derive_resource_url(skill_md_url, res.path)
-                fh = await _hash_url(client, res_url, res.path)
-                if fh:
-                    file_hashes.append(fh)
-
-    sorted_entries = sorted(file_hashes, key=lambda h: h.path)
-    composite_input = "".join(f"{h.path}:{h.sha256}" for h in sorted_entries)
-    composite_hash = hashlib.sha256(composite_input.encode()).hexdigest()
-
+    file_hashes = [_file_hash("SKILL.md", skill_md_bytes)] + resource_hashes
+    parsed = await asyncio.to_thread(parse_frontmatter_for_mcp, skill_md_bytes)
     return ContentIntegrity(
-        composite_hash=composite_hash,
+        composite_hash=_composite_hash(file_hashes),
         file_hashes=file_hashes,
         computed_at=datetime.now(UTC),
+        skill_md_frontmatter=parsed.frontmatter,
+        skill_md_frontmatter_problem=_problem_text(parsed.problem, parsed.detail),
     )
+
+
+def _validate_skill_md_frontmatter(
+    skill_md: bytes,
+    raw_url: str,
+    registry_name: str,
+) -> str | None:
+    """Check the SKILL.md frontmatter strictly and return the version it declares.
+
+    The frontmatter ``name`` must equal the name of the folder that holds
+    SKILL.md, and ``description`` must not be empty. A SKILL.md at the root of
+    its repository has no folder, so only the description is checked there.
+
+    Args:
+        skill_md: The exact SKILL.md bytes fetched from ``raw_url``.
+        raw_url: The URL the bytes came from.
+
+    Returns:
+        The frontmatter ``version`` (or ``metadata.version``), else None.
+
+    Raises:
+        SkillValidationError: If the frontmatter is missing, unreadable, names
+            a different folder or has no description, or declares a version
+            longer than ``MAX_SKILL_VERSION_CHARS``.
+    """
+    try:
+        text = skill_md.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise SkillValidationError("SKILL.md is not valid UTF-8 text") from e
+
+    frontmatter = read_registration_frontmatter(text)
+    if not frontmatter.has_block:
+        raise SkillValidationError(
+            "SKILL.md must start with a '---' frontmatter block that sets name and description"
+        )
+    if not frontmatter.parsed:
+        raise SkillValidationError("SKILL.md frontmatter is not valid plain YAML")
+
+    problems: list[str] = []
+    folder = skill_md_folder_name(raw_url)
+    if frontmatter.name is None:
+        problems.append("frontmatter 'name' is missing")
+    elif folder is None:
+        logger.info(
+            "SKILL.md is at the repository root, so its name is not checked against a folder"
+        )
+    elif frontmatter.name != folder:
+        problems.append(
+            f"frontmatter name '{frontmatter.name[:MAX_REPORTED_NAME_CHARS]}' "
+            f"must match the folder that holds SKILL.md ('{folder[:MAX_REPORTED_NAME_CHARS]}')"
+        )
+    if frontmatter.description is None:
+        problems.append("frontmatter 'description' is missing or empty")
+    version_problem = _version_problem(frontmatter.version)
+    if version_problem:
+        problems.append(version_problem)
+    serve_problem = frontmatter_serve_problem(skill_md, registry_name)
+    if serve_problem:
+        problems.append(f"the MCP Skills extension could not list it: {serve_problem}")
+    if problems:
+        raise SkillValidationError("Invalid SKILL.md: " + "; ".join(problems))
+    return frontmatter.version
+
+
+def _version_problem(
+    version: str | None,
+) -> str | None:
+    """Say why a frontmatter version cannot be stored, else None."""
+    if not version:
+        return None
+    if len(version) > MAX_SKILL_VERSION_CHARS:
+        return f"frontmatter version is longer than {MAX_SKILL_VERSION_CHARS} characters"
+    if any(ord(char) < 32 or ord(char) == 127 for char in version):
+        return "frontmatter version contains control characters"
+    return None
+
+
+def _declared_frontmatter_version(
+    skill_md: bytes,
+) -> str | None:
+    """Read the frontmatter version without validating anything else.
+
+    Args:
+        skill_md: The exact SKILL.md bytes.
+
+    Returns:
+        The version, or None when there is none, the file is unreadable, or
+        the version is longer than ``MAX_SKILL_VERSION_CHARS``.
+    """
+    try:
+        version = read_registration_frontmatter(skill_md.decode("utf-8")).version
+    except UnicodeDecodeError:
+        return None
+    problem = _version_problem(version)
+    if problem:
+        logger.warning("Ignoring the SKILL.md frontmatter version: %s", problem)
+        return None
+    return version
+
+
+def _check_skill_md_frontmatter(
+    skill_md: bytes,
+    raw_url: str,
+    registry_name: str,
+) -> str | None:
+    """Return the version the SKILL.md declares, validating it when the setting is on.
+
+    With ``SKILL_FRONTMATTER_VALIDATION_ENABLED`` off, nothing is rejected and
+    only the version is read. With it on, see ``_validate_skill_md_frontmatter``.
+
+    Args:
+        skill_md: The exact SKILL.md bytes fetched from ``raw_url``.
+        raw_url: The URL the bytes came from.
+        registry_name: The name the skill is registered under.
+
+    Returns:
+        The frontmatter version, else None.
+
+    Raises:
+        SkillValidationError: Only with the setting on, when the frontmatter fails validation.
+    """
+    if settings.skill_frontmatter_validation_enabled:
+        return _validate_skill_md_frontmatter(skill_md, raw_url, registry_name)
+    return _declared_frontmatter_version(skill_md)
+
+
+def _request_version(
+    request: SkillRegistrationRequest,
+) -> str | None:
+    """The version the registration request carries, from ``version`` or ``metadata``."""
+    if request.version:
+        return request.version
+    if request.metadata:
+        return request.metadata.get("version")
+    return None
+
+
+def _apply_frontmatter_version(
+    request: SkillRegistrationRequest,
+    frontmatter_version: str | None,
+) -> SkillRegistrationRequest:
+    """Fill the request's ``version`` from the SKILL.md frontmatter when it has none.
+
+    The request wins when it carries a version. A differing frontmatter value
+    is logged and not applied.
+
+    Args:
+        request: The registration request.
+        frontmatter_version: The version the SKILL.md declares, if any.
+
+    Returns:
+        ``request``, or a copy with ``version`` set.
+    """
+    if not frontmatter_version:
+        return request
+    request_version = _request_version(request)
+    if request_version:
+        if request_version != frontmatter_version:
+            logger.warning(
+                "Skill %s: request version '%s' differs from SKILL.md frontmatter version "
+                "'%s'; using the request value",
+                request.name,
+                request_version,
+                frontmatter_version,
+            )
+        return request
+    return request.model_copy(update={"version": frontmatter_version})
 
 
 async def _refresh_skill_content(
@@ -986,8 +1268,16 @@ async def _refresh_skill_content(
     except Exception as e:
         logger.warning("Resource discovery error for %s: %s", redact_url(raw_url), type(e).__name__)
         manifest = None
+    declared_versions: list[str | None] = []
     integrity = await _compute_content_integrity(
-        raw_url, manifest, auth_scheme, credential, header_name
+        raw_url,
+        manifest,
+        auth_scheme,
+        credential,
+        header_name,
+        skill_md_check=lambda skill_md: declared_versions.append(
+            _check_skill_md_frontmatter(skill_md, raw_url, merged.name)
+        ),
     )
     if integrity is None:
         raise SkillUrlValidationError(raw_url, "Could not compute replacement content integrity")
@@ -1003,6 +1293,36 @@ async def _refresh_skill_content(
         content_version=skill_md_hash[:16],
         content_updated_at=integrity.computed_at.isoformat(),
     )
+    _fill_update_version(existing, updates, declared_versions[0] if declared_versions else None)
+
+
+def _fill_update_version(
+    existing: SkillCard,
+    updates: dict[str, Any],
+    frontmatter_version: str | None,
+) -> None:
+    """Set ``metadata.version`` for an update that replaces SKILL.md.
+
+    The update's own version wins, whether it arrives as ``version`` or as
+    ``metadata.version``. Otherwise the stored version stays, and the new
+    SKILL.md's frontmatter version is used only when the skill has none.
+
+    Args:
+        existing: The skill before the update.
+        updates: The update payload, changed in place.
+        frontmatter_version: The version the replacement SKILL.md declares.
+    """
+    metadata = updates.get("metadata")
+    if metadata is None:
+        metadata = existing.metadata.model_dump(mode="json") if existing.metadata else {}
+    # The PUT route stores only ``metadata.version``, so carry a top-level one there.
+    requested = updates.get("version") or metadata.get("version")
+    if requested:
+        if requested != metadata.get("version"):
+            updates["metadata"] = {**metadata, "version": requested}
+        return
+    if frontmatter_version:
+        updates["metadata"] = {**metadata, "version": frontmatter_version}
 
 
 def _decrypt_skill_auth(
@@ -1366,6 +1686,7 @@ class SkillService:
 
         Raises:
             SkillUrlValidationError: If URL validation fails
+            SkillValidationError: If the SKILL.md frontmatter fails validation
             SkillAlreadyExistsError: If skill name exists
         """
         # Generate path
@@ -1401,7 +1722,18 @@ class SkillService:
             logger.warning("Resource discovery failed for %s: %s", request.name, e)
 
         # Compute content integrity (SKILL.md + all resources)
+        # The frontmatter check runs on these same bytes, so what is validated is
+        # what the baseline (and the MCP listing) records.
         content_integrity = None
+        declared_versions: list[str | None] = []
+        skill_md_check = None
+        if validate_url:
+
+            def skill_md_check(skill_md: bytes) -> None:
+                declared_versions.append(
+                    _check_skill_md_frontmatter(skill_md, raw_url, request.name)
+                )
+
         try:
             content_integrity = await _compute_content_integrity(
                 raw_url,
@@ -1409,9 +1741,18 @@ class SkillService:
                 auth_scheme=getattr(request, "auth_scheme", "none"),
                 auth_credential=getattr(request, "auth_credential", None),
                 auth_header_name=getattr(request, "auth_header_name", None),
+                skill_md_check=skill_md_check,
             )
+        except SkillValidationError:
+            raise
         except Exception as e:
             logger.warning("Content integrity computation failed for %s: %s", request.name, e)
+        if validate_url and settings.skill_frontmatter_validation_enabled and not declared_versions:
+            raise SkillValidationError(
+                "SKILL.md could not be fetched for frontmatter validation; try again"
+            )
+        if declared_versions:
+            request = _apply_frontmatter_version(request, declared_versions[0])
 
         # Build SkillCard. _build_skill_card validates custom_headers against the
         # gateway header policy (reserved-name block + count cap) and raises
@@ -1542,6 +1883,7 @@ class SkillService:
         user_context: dict[str, Any] | None,
         include_disabled: bool = False,
         tag: str | None = None,
+        apply_view_all: bool = True,
     ) -> list[SkillInfo]:
         """List skills filtered by user's visibility access.
 
@@ -1549,6 +1891,10 @@ class SkillService:
             user_context: User context with groups and username
             include_disabled: Whether to include disabled skills
             tag: Filter by tag
+            apply_view_all: Let read-only admins (view_all) see every skill. The
+                MCP manifests list passes False: it leads into a content read,
+                and the content endpoint never honors view_all. Admins still
+                see every skill either way.
 
         Returns:
             List of SkillInfo visible to user
@@ -1566,7 +1912,9 @@ class SkillService:
 
         # Admins and holders of the read-only view_all permission (issue #2099)
         # see every skill. This method serves read paths only.
-        if can_skip_read_visibility(user_context):
+        if apply_view_all and can_skip_read_visibility(user_context):
+            return all_skills
+        if (user_context or {}).get("is_admin"):
             return all_skills
 
         # Discovery gate (list_skills). accessible_skills is derived at auth time
@@ -1598,6 +1946,134 @@ class SkillService:
                     filtered.append(skill)
 
         return filtered
+
+    async def list_mcp_manifests_for_user(
+        self,
+        user_context: dict[str, Any] | None,
+    ) -> SkillMcpManifestList:
+        """List the caller's skills in the shape the MCP Skills extension needs.
+
+        The candidates are exactly the skills the caller could read through the
+        content endpoint: the list_skills discovery grant, then visibility, with
+        no view_all widening. Each candidate is listed only when an MCP client
+        can verify it (see ``skill_mcp.mcp_skip_reason_key``).
+
+        Two database reads whatever the skill count: the visibility-filtered
+        list, then one bulk fetch of the integrity records.
+
+        Raises:
+            RuntimeError: The bulk fetch returned nothing for a non-empty
+                candidate list, which means the read failed. Raising keeps a
+                storage failure from looking like "no skills".
+        """
+        readable = await self.list_skills_for_user(
+            user_context,
+            include_disabled=False,
+            apply_view_all=False,
+        )
+        if not readable:
+            return SkillMcpManifestList()
+        docs = await self._get_repo().list_by_paths(
+            [skill.path for skill in readable],
+            fields=MCP_MANIFEST_FIELDS,
+        )
+        if not docs:
+            raise RuntimeError(
+                f"Could not read integrity records for {len(readable)} skills; "
+                "check the skills collection and registry logs"
+            )
+        manifests: list[SkillMcpManifest] = []
+        skipped = 0
+        for skill in readable:
+            doc = docs.get(skill.path)
+            reason_key = mcp_skip_reason_key(doc)
+            if reason_key is not None:
+                logger.debug(f"MCP manifests: skipping {skill.path}: {reason_key}")
+                skipped += 1
+                continue
+            manifests.append(mcp_manifest_from_doc(doc))
+        logger.info(f"MCP manifests: {len(manifests)} listed, {skipped} skipped")
+        return SkillMcpManifestList(skills=manifests, skipped_count=skipped)
+
+    async def get_mcp_status(
+        self,
+        path: str,
+        include_detail: bool,
+    ) -> SkillMcpStatus:
+        """Say whether one skill is served over MCP, and why not.
+
+        The caller has already checked that the user may read the skill.
+
+        Args:
+            path: Normalized skill path.
+            include_detail: Include file paths, the ambiguous value or names in
+                the reason. Pass False for callers who cannot read the content.
+
+        Returns:
+            The status. A skill that does not exist reads as not served.
+        """
+        docs = await self._get_repo().list_by_paths([path], fields=MCP_MANIFEST_FIELDS)
+        doc = docs.get(path)
+        reason_key = mcp_skip_reason_key(doc)
+        if reason_key is None:
+            return SkillMcpStatus(path=path, served=True)
+        return SkillMcpStatus(
+            path=path,
+            served=False,
+            reason=mcp_skip_reason_text(doc, reason_key, include_detail),
+        )
+
+    async def sync_baseline_with_manifest(
+        self,
+        skill: SkillCard,
+    ) -> tuple[list[str], list[str]]:
+        """Hash files new to the manifest and drop hashes of removed files.
+
+        Called after refresh-resources stores a new manifest. Existing hashes
+        and the drift flag are left alone, so drift detection on existing files
+        keeps working. A new file gets the same trust-on-first-use as at
+        registration. A skill with no baseline is left for the baseline
+        backfill.
+
+        Returns:
+            (new files that were hashed, new files that could not be fetched)
+        """
+        raw_url = skill.skill_md_raw_url or skill.skill_md_url
+        if skill.content_integrity is None or not raw_url or skill.skill_md_content:
+            return [], []
+        doc = {
+            "resource_manifest": (
+                skill.resource_manifest.model_dump() if skill.resource_manifest else None
+            ),
+            "content_integrity": skill.content_integrity.model_dump(),
+        }
+        missing, extra = baseline_gaps(doc)
+        if not missing and not extra:
+            return [], []
+        auth_scheme, auth_credential, auth_header_name = _decrypt_skill_auth(skill)
+        async with guarded_async_client() as client:
+            hashed, failed = await _hash_resource_files(
+                client,
+                str(raw_url),
+                missing,
+                auth_scheme,
+                auth_credential,
+                auth_header_name,
+            )
+        removed = set(extra)
+        kept = [h for h in skill.content_integrity.file_hashes if h.path not in removed]
+        file_hashes = kept + hashed
+        integrity = skill.content_integrity.model_copy(
+            update={"file_hashes": file_hashes, "composite_hash": _composite_hash(file_hashes)}
+        )
+        await self.update_skill(
+            skill.path, {"content_integrity": integrity.model_dump(mode="json")}
+        )
+        logger.info(
+            f"Baseline synced for {skill.path}: {len(hashed)} hashed, "
+            f"{len(failed)} unreachable, {len(extra)} removed"
+        )
+        return [h.path for h in hashed], failed
 
     async def get_skills_paginated(
         self,

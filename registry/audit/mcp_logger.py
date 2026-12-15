@@ -98,8 +98,9 @@ class MCPLogger:
                 if tool_name:
                     result["tool_name"] = str(tool_name)
 
-            # Extract resource_uri for resources/read
-            if method == "resources/read":
+            # Extract resource_uri for resources/read, and the skill:// URI
+            # for skills/get (MCP Skills extension).
+            if method in ("resources/read", "skills/get"):
                 resource_uri = params.get("uri")
                 if resource_uri:
                     result["resource_uri"] = str(resource_uri)

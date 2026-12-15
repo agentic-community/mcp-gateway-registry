@@ -31,12 +31,6 @@ else
   KEYCLOAK_URL=""
 fi
 
-KC_PW="${CDK_KEYCLOAK_ADMIN_PASSWORD:-}"
-if [ "$AUTH_PROVIDER" = "keycloak" ] && [ -z "$KC_PW" ]; then
-  _log_error "CDK_KEYCLOAK_ADMIN_PASSWORD not set"
-  exit 1
-fi
-
 PASS=0 FAIL=0
 _check() {
   local label="$1" exit_code="$2" detail="${3:-}"
@@ -147,10 +141,14 @@ else
   _check "mcp-gateway-web client secret in SM" 0
 fi
 
-TOKEN=$(curl -s -X POST "$KEYCLOAK_URL/realms/mcp-gateway/protocol/openid-connect/token" \
-  -d "username=admin&password=$KC_PW&grant_type=password&client_id=mcp-gateway-web&client_secret=$WEB_SECRET&scope=openid" \
-  | jq -r '.access_token // empty')
-[ -n "$TOKEN" ] && _check "Admin token issued" 0 || { _check "Admin token issued" 1; FAIL=$((FAIL+1)); }
+# The realm refuses the password grant for every client (the mcp-reject-implicit-ropc
+# client policy), so this script cannot sign in as admin itself. Sign in to the
+# registry UI as admin, use "Get JWT Token", and export the access token:
+#   export VALIDATE_ADMIN_TOKEN=<access_token>
+TOKEN="${VALIDATE_ADMIN_TOKEN:-}"
+if [ -z "$TOKEN" ]; then
+  _log_info "VALIDATE_ADMIN_TOKEN not set: skipping the token and agent CRUD checks"
+fi
 
 if [ -n "$TOKEN" ]; then
   # Decode JWT payload (base64-url, padded)
@@ -169,37 +167,41 @@ fi
 # ----------------------------------------------------------------------
 echo
 _log_info "Agent CRUD"
-H="Authorization: Bearer $TOKEN"
-TEST_AGENT="validate-test-agent"
-PAYLOAD="{\"name\":\"$TEST_AGENT\",\"url\":\"http://example.com\",\"supportedProtocol\":\"a2a\",\"visibility\":\"public\",\"description\":\"validate.sh smoke test\",\"version\":\"1.0.0\"}"
+if [ -n "$TOKEN" ]; then
+  H="Authorization: Bearer $TOKEN"
+  TEST_AGENT="validate-test-agent"
+  PAYLOAD="{\"name\":\"$TEST_AGENT\",\"url\":\"http://example.com\",\"supportedProtocol\":\"a2a\",\"visibility\":\"public\",\"description\":\"validate.sh smoke test\",\"version\":\"1.0.0\"}"
 
-# Best-effort cleanup of any leftover test agent before we start.
-curl -s -o /dev/null -X DELETE "$REGISTRY_URL/api/agents/$TEST_AGENT" -H "$H"
+  # Best-effort cleanup of any leftover test agent before we start.
+  curl -s -o /dev/null -X DELETE "$REGISTRY_URL/api/agents/$TEST_AGENT" -H "$H"
 
-reg_code=$(curl -s -o /tmp/.validate.body -w "%{http_code}" -X POST "$REGISTRY_URL/api/agents/register" \
-  -H "$H" -H "Content-Type: application/json" -d "$PAYLOAD")
-if [ "$reg_code" = "201" ]; then
-  _check "POST /api/agents/register" 0
+  reg_code=$(curl -s -o /tmp/.validate.body -w "%{http_code}" -X POST "$REGISTRY_URL/api/agents/register" \
+    -H "$H" -H "Content-Type: application/json" -d "$PAYLOAD")
+  if [ "$reg_code" = "201" ]; then
+    _check "POST /api/agents/register" 0
+  else
+    _check "POST /api/agents/register" 1 "$reg_code: $(awk 'NR==1 {print substr($0,1,120)}' /tmp/.validate.body)"
+  fi
+
+  if [ "$reg_code" = "201" ]; then
+    list_count=$(curl -s "$REGISTRY_URL/api/agents" -H "$H" | jq -r --arg n "$TEST_AGENT" '[.agents[] | select(.name==$n)] | length')
+    _check "GET /api/agents lists test agent" "$([ "$list_count" = "1" ] && echo 0 || echo 1)"
+
+    get_code=$(curl -s -o /dev/null -w "%{http_code}" "$REGISTRY_URL/api/agents/$TEST_AGENT" -H "$H")
+    _check "GET /api/agents/{path}" "$([ "$get_code" = "200" ] && echo 0 || echo 1)" "$get_code"
+
+    toggle_code=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$REGISTRY_URL/api/agents/$TEST_AGENT/toggle?enabled=true" -H "$H")
+    _check "POST .../toggle?enabled=true" "$([ "$toggle_code" = "200" ] && echo 0 || echo 1)" "$toggle_code"
+
+    rate_code=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$REGISTRY_URL/api/agents/$TEST_AGENT/rate" \
+      -H "$H" -H "Content-Type: application/json" -d '{"rating":5}')
+    _check "POST .../rate" "$([ "$rate_code" = "200" ] && echo 0 || echo 1)" "$rate_code"
+
+    del_code=$(curl -s -o /dev/null -w "%{http_code}" -X DELETE "$REGISTRY_URL/api/agents/$TEST_AGENT" -H "$H")
+    _check "DELETE /api/agents/{path}" "$([ "$del_code" = "204" ] && echo 0 || echo 1)" "$del_code"
+  fi
 else
-  _check "POST /api/agents/register" 1 "$reg_code: $(awk 'NR==1 {print substr($0,1,120)}' /tmp/.validate.body)"
-fi
-
-if [ "$reg_code" = "201" ]; then
-  list_count=$(curl -s "$REGISTRY_URL/api/agents" -H "$H" | jq -r --arg n "$TEST_AGENT" '[.agents[] | select(.name==$n)] | length')
-  _check "GET /api/agents lists test agent" "$([ "$list_count" = "1" ] && echo 0 || echo 1)"
-
-  get_code=$(curl -s -o /dev/null -w "%{http_code}" "$REGISTRY_URL/api/agents/$TEST_AGENT" -H "$H")
-  _check "GET /api/agents/{path}" "$([ "$get_code" = "200" ] && echo 0 || echo 1)" "$get_code"
-
-  toggle_code=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$REGISTRY_URL/api/agents/$TEST_AGENT/toggle?enabled=true" -H "$H")
-  _check "POST .../toggle?enabled=true" "$([ "$toggle_code" = "200" ] && echo 0 || echo 1)" "$toggle_code"
-
-  rate_code=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$REGISTRY_URL/api/agents/$TEST_AGENT/rate" \
-    -H "$H" -H "Content-Type: application/json" -d '{"rating":5}')
-  _check "POST .../rate" "$([ "$rate_code" = "200" ] && echo 0 || echo 1)" "$rate_code"
-
-  del_code=$(curl -s -o /dev/null -w "%{http_code}" -X DELETE "$REGISTRY_URL/api/agents/$TEST_AGENT" -H "$H")
-  _check "DELETE /api/agents/{path}" "$([ "$del_code" = "204" ] && echo 0 || echo 1)" "$del_code"
+  _log_info "Skipped: no VALIDATE_ADMIN_TOKEN"
 fi
 
 # ----------------------------------------------------------------------

@@ -1923,6 +1923,11 @@ module "ecs_service_registry" {
           name  = "ALLOW_CALLER_SUPPLIED_ASSET_ID"
           value = tostring(var.allow_caller_supplied_asset_id)
         },
+        # SKILL.md frontmatter validation on skill register and update
+        {
+          name  = "SKILL_FRONTMATTER_VALIDATION_ENABLED"
+          value = tostring(var.skill_frontmatter_validation_enabled)
+        },
         # Registration gate / admission control (issue #809)
         {
           name  = "REGISTRATION_GATE_ENABLED"
@@ -2802,6 +2807,12 @@ module "ecs_service_mcpgw" {
           # the registry reads, so both containers agree. Issue #1752.
           name  = "SEARCH_LOG_QUERY_TEXT"
           value = tostring(var.search_log_query_text)
+        },
+        {
+          # Serve the MCP Skills extension (skills/list, skills/get, skill://).
+          # Off by default. See docs/skills-over-mcp.md. Issue #1989.
+          name  = "MCPGW_SKILLS_EXTENSION_ENABLED"
+          value = tostring(var.mcpgw_skills_extension_enabled)
         },
         # Egress httpx client connection pooling (mcpgw registry API + Keycloak
         # M2M hops). Keep the keepalive expiry below the shortest upstream/LB idle timeout.

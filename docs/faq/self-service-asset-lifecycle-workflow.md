@@ -145,7 +145,9 @@ curl -sS -X PATCH "https://your-registry.example.com/api/servers/my-server" \
 To reject an asset instead, set its status to `deprecated` the same way. Search hides `draft` and `deprecated` assets by default, so promoting to `active` is what makes an asset "visible to all".
 
 > The same flow applies to agents and skills. Use `agent-patch` / the agent and skill PATCH
-> endpoints, or the UI, with the `change_lifecycle_status` permission.
+> endpoints, or the UI, with the `change_lifecycle_status` permission. Batch `patch` and
+> `replace` items in `POST /api/agents/batch` need the same permission to change an agent's
+> status; a `replace` item without a `status` sets `draft`, as `PUT` does.
 
 ### Important: failed security scan ≠ draft status
 
@@ -162,7 +164,9 @@ Key consequences:
 - A **disabled** asset does **not** appear in search results and does not receive traffic,
   regardless of its lifecycle status. So even an asset whose status is `active` stays hidden while it is disabled.
 - After reviewing the security findings, an **admin can enable** the asset (via the toggle
-  endpoint or the UI). Only then does it become discoverable.
+  endpoint, the UI, or for an agent `PATCH /api/agents/{path}` with `"is_enabled": true`).
+  Only then does it become discoverable. Enabling through PATCH needs the same `toggle_agent`
+  permission as the toggle endpoint.
 - Promoting lifecycle status (`draft` → `active`) does **not** enable a disabled asset, and
   enabling an asset does **not** change its lifecycle status. An asset must be both `is_enabled = true` **and** at a visible lifecycle status (`active` or `beta`) to show up in search.
 

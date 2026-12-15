@@ -217,19 +217,19 @@ variable "keycloak_log_level" {
 variable "registry_image_uri" {
   description = "Container image URI for registry service (defaults to pre-built image from public ECR)"
   type        = string
-  default     = "public.ecr.aws/p3v1o3c6/registry:1.39.0"
+  default     = "public.ecr.aws/p3v1o3c6/registry:1.40.0"
 }
 
 variable "auth_server_image_uri" {
   description = "Container image URI for auth server service (defaults to pre-built image from public ECR)"
   type        = string
-  default     = "public.ecr.aws/p3v1o3c6/auth-server:1.39.0"
+  default     = "public.ecr.aws/p3v1o3c6/auth-server:1.40.0"
 }
 
 variable "mcpgw_image_uri" {
   description = "Container image URI for mcpgw service (defaults to pre-built image from public ECR)"
   type        = string
-  default     = "public.ecr.aws/p3v1o3c6/mcpgw:1.39.0"
+  default     = "public.ecr.aws/p3v1o3c6/mcpgw:1.40.0"
 }
 
 variable "keycloak_image_uri" {
@@ -820,6 +820,16 @@ variable "search_log_query_text" {
 }
 
 # =============================================================================
+# MCP SKILLS EXTENSION (mcpgw)
+# =============================================================================
+
+variable "mcpgw_skills_extension_enabled" {
+  description = "Serve the MCP Skills extension (SEP-2640) from the AI Registry tools server (mcpgw): skills/list, skills/get, and skill:// resources. Run scripts/backfill-skills-mcp-methods.py and scripts/backfill-skill-mcp-baselines.py before turning it on, and leave it off with REGISTRY_MODE=MCP_SERVERS_ONLY. See docs/skills-over-mcp.md."
+  type        = bool
+  default     = false
+}
+
+# =============================================================================
 # SECURITY SCANNING CONFIGURATION
 # =============================================================================
 
@@ -1396,6 +1406,16 @@ variable "batch_worker_lease_heartbeat_seconds" {
 
 variable "allow_caller_supplied_asset_id" {
   description = "Allow callers to supply their own asset id on the public server/agent/skill registration routes. Fail-closed: OFF by default (supplied id rejected, ids auto-generate). Federation is not affected. Default: false."
+  type        = bool
+  default     = false
+}
+
+# =============================================================================
+# SKILL.MD FRONTMATTER VALIDATION
+# =============================================================================
+
+variable "skill_frontmatter_validation_enabled" {
+  description = "Reject a skill registration (or a URL-changing update) with 400 when the SKILL.md frontmatter name differs from its folder or the registry name, the description is empty, or the MCP Skills extension could not list it. OFF by default. Default: false."
   type        = bool
   default     = false
 }
@@ -2426,10 +2446,10 @@ variable "mcpgw_extra_env" {
   validation {
     condition = alltrue([
       for entry in var.mcpgw_extra_env : (
-        !contains(["SEARCH_LOG_QUERY_TEXT", "SSRF_ALLOWED_CIDRS"], upper(trimspace(entry.name)))
+        !contains(["SEARCH_LOG_QUERY_TEXT", "SSRF_ALLOWED_CIDRS", "MCPGW_SKILLS_EXTENSION_ENABLED"], upper(trimspace(entry.name)))
       )
     ])
-    error_message = "mcpgw_extra_env must not override Terraform-managed variables (SEARCH_LOG_QUERY_TEXT, SSRF_ALLOWED_CIDRS; use the search_log_query_text / ssrf_allowed_cidrs variables instead)."
+    error_message = "mcpgw_extra_env must not override Terraform-managed variables (SEARCH_LOG_QUERY_TEXT, SSRF_ALLOWED_CIDRS, MCPGW_SKILLS_EXTENSION_ENABLED; use the search_log_query_text / ssrf_allowed_cidrs / mcpgw_skills_extension_enabled variables instead)."
   }
 }
 

@@ -98,6 +98,8 @@ const MCP_METHODS = [
   'resources/read',
   'prompts/list',
   'prompts/get',
+  'skills/list',
+  'skills/get',
 ];
 
 const HTTP_VERBS = ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE', 'http:*'];

@@ -41,19 +41,19 @@ variable "task_execution_role_arn" {
 variable "registry_image_uri" {
   description = "Container image URI for registry service (defaults to pre-built image from public ECR)"
   type        = string
-  default     = "public.ecr.aws/p3v1o3c6/registry:1.39.0"
+  default     = "public.ecr.aws/p3v1o3c6/registry:1.40.0"
 }
 
 variable "auth_server_image_uri" {
   description = "Container image URI for auth server service (defaults to pre-built image from public ECR)"
   type        = string
-  default     = "public.ecr.aws/p3v1o3c6/auth-server:1.39.0"
+  default     = "public.ecr.aws/p3v1o3c6/auth-server:1.40.0"
 }
 
 variable "mcpgw_image_uri" {
   description = "Container image URI for mcpgw service (defaults to pre-built image from public ECR)"
   type        = string
-  default     = "public.ecr.aws/p3v1o3c6/mcpgw:1.39.0"
+  default     = "public.ecr.aws/p3v1o3c6/mcpgw:1.40.0"
 }
 
 variable "enable_demo_servers" {
@@ -551,6 +551,14 @@ variable "bind_host" {
 # this defaults to false and both the registry and mcpgw warn at startup when on.
 variable "search_log_query_text" {
   description = "Log the raw user search query at INFO in the registry and mcpgw (debug only)"
+  type        = bool
+  default     = false
+}
+
+# Serve the MCP Skills extension (SEP-2640) from mcpgw: skills/list, skills/get,
+# and skill:// resources. Off by default. See docs/skills-over-mcp.md.
+variable "mcpgw_skills_extension_enabled" {
+  description = "Serve the MCP Skills extension (skills/list, skills/get, skill:// resources) from the mcpgw server"
   type        = bool
   default     = false
 }
@@ -1290,6 +1298,13 @@ variable "batch_worker_lease_heartbeat_seconds" {
 # Caller-supplied asset id (issue #1276)
 variable "allow_caller_supplied_asset_id" {
   description = "Allow callers to supply their own asset id on public registration routes. Fail-closed: OFF by default. Federation is not affected. Default: false."
+  type        = bool
+  default     = false
+}
+
+# SKILL.md frontmatter validation on skill register and update
+variable "skill_frontmatter_validation_enabled" {
+  description = "Reject a skill registration (or a URL-changing update) with 400 when the SKILL.md frontmatter name differs from its folder or the registry name, the description is empty, or the MCP Skills extension could not list it. OFF by default. Default: false."
   type        = bool
   default     = false
 }

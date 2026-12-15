@@ -226,6 +226,16 @@ tests:
       - failedTemplate:
           errorPattern: "\"SEARCH_LOG_QUERY_TEXT\" is a reserved variable"
 
+  - it: fails when extraEnv contains the skills extension flag (MCPGW_SKILLS_EXTENSION_ENABLED)
+    set:
+      app.secretKey: test-key
+      extraEnv:
+        - name: MCPGW_SKILLS_EXTENSION_ENABLED
+          value: "true"
+    asserts:
+      - failedTemplate:
+          errorPattern: "\"MCPGW_SKILLS_EXTENSION_ENABLED\" is a reserved variable"
+
   - it: fails when extraEnv contains a reserved envFrom-sourced name (SECRET_KEY)
     set:
       app.secretKey: test-key

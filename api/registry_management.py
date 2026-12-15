@@ -281,7 +281,9 @@ Local Development (running against local Docker Compose setup):
 """
 
 import argparse
+import base64
 import getpass
+import hashlib
 import json
 import logging
 import os
@@ -319,6 +321,9 @@ logging.basicConfig(
     format="%(asctime)s,p%(process)s,{%(filename)s:%(lineno)d},%(levelname)s,%(message)s",
 )
 logger = logging.getLogger(__name__)
+
+# Page size when walking all skills for skill-mcp-manifests --show-skipped.
+SKILL_LIST_PAGE_LIMIT: int = 200
 
 # Used when neither --registry-url nor REGISTRY_URL is set: the local Compose stack.
 DEFAULT_REGISTRY_URL: str = "http://localhost"
@@ -4095,6 +4100,91 @@ def cmd_skill_health(args: argparse.Namespace) -> int:
         return 1
 
 
+def _print_skill_content_bytes(
+    client: Any,
+    path: str,
+    resource: str | None,
+) -> int:
+    """Print the size and SHA-256 of a skill file's exact bytes (encoding=base64)."""
+    response = client.get_skill_content_bytes(path, resource=resource)
+    content = base64.b64decode(response.content_base64, validate=True)
+    print(
+        json.dumps(
+            {
+                "path": response.path,
+                "size_bytes": len(content),
+                "sha256": hashlib.sha256(content).hexdigest(),
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def _print_skipped_skills(
+    client: Any,
+    listed_paths: set[str],
+) -> None:
+    """Print each readable skill left out of the MCP list, with its reason."""
+    offset = 0
+    while True:
+        page = client.list_skills(limit=SKILL_LIST_PAGE_LIMIT, offset=offset)
+        for skill in page.skills:
+            if skill.path in listed_paths:
+                continue
+            status = client.get_skill_mcp_status(skill.path)
+            if not status.served:
+                print(f"  {skill.path}: {status.reason}")
+        if not page.has_next:
+            return
+        offset += page.limit
+
+
+def cmd_skill_mcp_manifests(args: argparse.Namespace) -> int:
+    """
+    Show which skills the MCP Skills extension serves to the caller.
+
+    Args:
+        args: Command arguments
+
+    Returns:
+        Exit code (0 for success, 1 for failure)
+    """
+    try:
+        client = _create_client(args)
+        result = client.list_skill_mcp_manifests()
+        print(f"Listed: {len(result.skills)}  Skipped: {result.skipped_count}")
+        for skill in result.skills:
+            print(f"  {skill.path} ({len(skill.files)} files)")
+        if getattr(args, "show_skipped", False) and result.skipped_count:
+            print("Skipped:")
+            _print_skipped_skills(client, {skill.path for skill in result.skills})
+        return 0
+    except Exception as e:
+        logger.error(f"Listing MCP manifests failed: {e}")
+        return 1
+
+
+def cmd_skill_mcp_status(args: argparse.Namespace) -> int:
+    """
+    Say whether one skill is served over the MCP Skills extension, and why not.
+
+    Args:
+        args: Command arguments
+
+    Returns:
+        Exit code (0 when served, 1 when not served or on failure)
+    """
+    try:
+        client = _create_client(args)
+        status = client.get_skill_mcp_status(args.path)
+        print(json.dumps(status.model_dump(), indent=2))
+        return 0 if status.served else 1
+    except Exception as e:
+        logger.error(f"MCP status failed: {e}")
+        return 1
+
+
 def cmd_skill_content(args: argparse.Namespace) -> int:
     """
     Get SKILL.md content for a skill.
@@ -4107,6 +4197,8 @@ def cmd_skill_content(args: argparse.Namespace) -> int:
     """
     try:
         client = _create_client(args)
+        if getattr(args, "encoding", "text") == "base64":
+            return _print_skill_content_bytes(client, args.path, getattr(args, "resource", None))
         response = client.get_skill_content(args.path)
 
         if hasattr(args, "raw") and args.raw:
@@ -8273,6 +8365,32 @@ Examples:
     )
     skill_content_parser.add_argument("--path", required=True, help="Skill path or name")
     skill_content_parser.add_argument("--raw", action="store_true", help="Output raw content only")
+    skill_content_parser.add_argument(
+        "--encoding",
+        choices=["text", "base64"],
+        default="text",
+        help="base64 fetches the exact bytes and prints their size and SHA-256",
+    )
+    skill_content_parser.add_argument(
+        "--resource",
+        help="Companion file path (with --encoding base64); default is SKILL.md",
+    )
+
+    # MCP Skills extension commands
+    skill_mcp_manifests_parser = subparsers.add_parser(
+        "skill-mcp-manifests",
+        help="Show which skills the MCP Skills extension serves to you",
+    )
+    skill_mcp_manifests_parser.add_argument(
+        "--show-skipped",
+        action="store_true",
+        help="Also print each skipped skill with the reason (one call per skill)",
+    )
+    skill_mcp_status_parser = subparsers.add_parser(
+        "skill-mcp-status",
+        help="Say whether a skill is served over the MCP Skills extension, and why not",
+    )
+    skill_mcp_status_parser.add_argument("--path", required=True, help="Skill path or name")
 
     # Skill search command
     skill_search_parser = subparsers.add_parser("skill-search", help="Search for skills")
@@ -9084,6 +9202,8 @@ Examples:
         "skill-toggle": cmd_skill_toggle,
         "skill-health": cmd_skill_health,
         "skill-content": cmd_skill_content,
+        "skill-mcp-manifests": cmd_skill_mcp_manifests,
+        "skill-mcp-status": cmd_skill_mcp_status,
         "skill-search": cmd_skill_search,
         "skill-rate": cmd_skill_rate,
         "skill-rating": cmd_skill_rating,

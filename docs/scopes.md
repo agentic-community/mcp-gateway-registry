@@ -128,6 +128,7 @@ Methods are standard MCP protocol operations that all servers support:
 - **`tools/call`**: Call a specific tool (requires additional tool-level validation)
 - **`resources/list`**, **`resources/templates/list`**, **`resources/read`**: List and read the server's resources
 - **`prompts/list`**, **`prompts/get`**: List and get the server's prompts
+- **`skills/list`**, **`skills/get`**: List the skills the server serves and get one skill's entry, through the [MCP Skills extension](skills-over-mcp.md). Only the AI Registry tools server serves skills today, and the caller also needs `resources/read` to fetch the skill's files and a `list_skills` grant to see any skill
 
 These make up the default method set (`STANDARD_METHODS` in `registry/services/scope_service.py`) that registering a server adds to the unrestricted scopes. A scope allows a method only when its `methods` list names it, or lists `*` / `all`.
 

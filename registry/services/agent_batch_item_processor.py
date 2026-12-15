@@ -31,6 +31,7 @@ from ..schemas.agent_models import (
     _ReplaceItem,
 )
 from .agent_service import agent_service
+from .lifecycle_events import user_can_change_lifecycle_status
 from .registration_gate_service import check_registration_gate
 from .webhook_service import send_registration_webhook
 
@@ -64,7 +65,9 @@ async def _authorize(
     helper so the batch path can never diverge from them again:
 
     - register: publish_agent.
-    - patch/replace: modify_agent scope AND (admin OR owner).
+    - patch/replace: modify_agent scope AND (admin OR owner), plus
+      change_lifecycle_status when the item changes the lifecycle status.
+    - patch with is_enabled: toggle_agent scope as well.
     - delete:        delete_agent scope AND (admin OR owner).
 
     The scope half routes through ``user_has_asset_permission("agent", ...)`` (the
@@ -97,12 +100,50 @@ async def _authorize(
     if not user_has_asset_permission("agent", action, existing.name, ctx):
         return False, f"{action}_agent permission required for {existing.name}"
 
+    # A patch that sets the enabled state also needs the toggle permission, as
+    # single-card PATCH does (issue #2178). A None value means "not supplied"
+    # in batch items, which are reloaded from MongoDB with every field set.
+    wants_toggle = item.op == BatchItemOp.patch and item.card.is_enabled is not None
+    if wants_toggle and not user_has_asset_permission("agent", "toggle", existing.name, ctx):
+        return False, f"toggle_agent permission required for {existing.name}"
+
     # Ownership half: admins bypass; otherwise the submitter must own the agent.
     if not is_admin and existing.registered_by != submitted_by:
         verb = "delete" if item.op == BatchItemOp.delete else "modify"
         return False, f"you can only {verb} agents you registered"
 
+    # Lifecycle status changes need change_lifecycle_status, as single-card
+    # PATCH and PUT require (issue #1330). Batch skipped this check before.
+    if _changes_lifecycle_status(item, existing) and not user_can_change_lifecycle_status(
+        existing.name, ctx
+    ):
+        return False, f"change_lifecycle_status permission required for {existing.name}"
+
     return True, ""
+
+
+def _changes_lifecycle_status(
+    item: AgentBatchItem,
+    existing: AgentCard,
+) -> bool:
+    """Whether a patch or replace item would change the agent's lifecycle status.
+
+    Mirrors ``_check_agent_lifecycle_status_permission`` in agent_routes: the
+    comparison is case-insensitive and a missing status counts as "active". A
+    patch keeps the stored status unless it sends one; a replace always sets
+    the request's status, which defaults to "draft" as in PUT.
+    """
+    if item.op == BatchItemOp.patch:
+        requested = item.card.status
+        if requested is None:
+            return False
+    elif item.op == BatchItemOp.replace:
+        requested = item.card.status
+    else:
+        return False
+    old_status = (existing.status or "active").lower()
+    new_status = (requested or "active").lower()
+    return new_status != old_status
 
 
 async def _validate(agent_card: AgentCard) -> tuple[bool, Any]:
@@ -292,8 +333,17 @@ async def _do_patch(
     item: _PatchItem,
     submitted_by: str,
 ) -> AgentBatchItemResult:
-    """Apply a JSON Merge Patch to an existing agent (PATCH parity)."""
-    from ..api.agent_routes import _apply_a2a_reverse_proxy_split, _normalize_path
+    """Apply a JSON Merge Patch to an existing agent (PATCH parity).
+
+    ``metadata`` merges per RFC 7396 and ``is_enabled`` goes through the toggle
+    logic after the fields are saved, as in single-card PATCH (issue #2178).
+    ``_authorize`` has already checked the toggle permission.
+    """
+    from ..api.agent_routes import (
+        _apply_agent_enabled_state,
+        _normalize_path,
+        _split_agent_patch,
+    )
 
     path = _normalize_path(item.path)
     existing = await agent_service.get_agent_info(path)
@@ -315,7 +365,46 @@ async def _do_patch(
     if not patch_dict:
         return _result(index, item.op, path, 400, "empty_patch", "empty patch body")
 
-    merged_dict = {**existing.model_dump(), **patch_dict}
+    fields, enabled = _split_agent_patch(existing, patch_dict)
+    if fields:
+        error = await _save_patch_fields(index, item, path, existing, fields)
+        if error is not None:
+            return error
+
+    state_changed = True
+    if enabled is not None:
+        state_changed = await _apply_agent_enabled_state(path, enabled)
+
+    # Fired after the state change so the payload carries the new enabled state,
+    # and whenever fields were saved, even if the state change then failed.
+    if fields:
+        updated = await agent_service.get_agent_info(path)
+        if updated:
+            _fire_webhook("update", updated.model_dump(mode="json"), submitted_by)
+
+    if not state_changed:
+        if fields:
+            message = "agent fields were saved but its enabled state could not be changed"
+        else:
+            message = "agent enabled state could not be changed"
+        return _result(index, item.op, path, 500, "enable_failed", message)
+    return _result(index, item.op, path, 200)
+
+
+async def _save_patch_fields(
+    index: int,
+    item: _PatchItem,
+    path: str,
+    existing: AgentCard,
+    fields: dict[str, Any],
+) -> AgentBatchItemResult | None:
+    """Validate and persist a batch patch's field changes.
+
+    Returns an error result, or None when the fields were saved.
+    """
+    from ..api.agent_routes import _apply_a2a_reverse_proxy_split
+
+    merged_dict = {**existing.model_dump(), **fields}
     try:
         merged = AgentCard(**merged_dict)
     except Exception as e:
@@ -340,10 +429,7 @@ async def _do_patch(
         await agent_service.update_agent(path, merged.model_dump())
     except ValueError as e:
         return _result(index, item.op, path, 422, "validation_error", str(e))
-
-    updated = await agent_service.get_agent_info(path)
-    _fire_webhook("update", updated.model_dump(mode="json"), submitted_by)
-    return _result(index, item.op, path, 200)
+    return None
 
 
 async def _do_replace(

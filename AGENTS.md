@@ -402,7 +402,11 @@ working in those areas.
   never from a naming convention: a slash-only filter left the slash-free
   `mcp-registry-admin`/`registry-admins` requestable on Helm, and each is a
   scope-document `_id` granting `server: "*"`. A provider that passes the
-  IdP's discovery document through inherits that IdP's DCR policy.
+  IdP's discovery document through inherits that IdP's DCR policy. Restrict
+  the grant types too: authorization code only. Refuse the implicit and
+  hybrid flows and the password grant at registration AND at the
+  authorization and token endpoints, so a client that already holds the flag
+  cannot use it.
 - **Response projection:** redaction + access checks must be uniform across the
   whole entity family (versions, bulk, discovery projections, search, admin-config
   reads) via one shared helper, not just the reported endpoint. Mutation success

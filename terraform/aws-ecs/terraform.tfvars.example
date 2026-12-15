@@ -708,6 +708,12 @@ registry_api_token = "m3zT65wREARMVDToKosg_DgNkKqS_434hNxy3sslGPY"
 # affected (peer ids are governed by the peer allowlist). Default: false
 # allow_caller_supplied_asset_id = false
 
+# Reject a skill registration (or an update that changes the SKILL.md URL) with
+# 400 when the SKILL.md frontmatter name differs from its folder or the registry
+# name, the description is empty, or the MCP Skills extension could not list it.
+# OFF by default. Default: false
+# skill_frontmatter_validation_enabled = false
+
 # ============================================================================
 # REGISTRATION GATE / ADMISSION CONTROL (Issue #809)
 # ============================================================================
@@ -1496,6 +1502,13 @@ aws_registry_federation_enabled = true
 # Note: this flag prevents new registrations only; it does not remove the server
 # if it was already registered in a previous run.
 # disable_ai_registry_tools_server = "false"
+
+# Serve the MCP Skills extension (SEP-2640) from the AI Registry tools server
+# (mcpgw): skills/list, skills/get, and skill:// resources. Default: false.
+# Run scripts/backfill-skills-mcp-methods.py and
+# scripts/backfill-skill-mcp-baselines.py before turning it on, and leave it off
+# with REGISTRY_MODE=MCP_SERVERS_ONLY. See docs/skills-over-mcp.md.
+# mcpgw_skills_extension_enabled = false
 
 # ============================================================================
 # GITHUB PRIVATE REPO AUTH (Issue #814)

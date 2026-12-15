@@ -44,6 +44,9 @@ STANDARD_METHODS: list[str] = [
     "resources/read",
     "prompts/list",
     "prompts/get",
+    # MCP Skills extension (SEP-2640), served by the AI Registry tools server.
+    "skills/list",
+    "skills/get",
 ]
 
 # PRIVILEGED_SCOPE_NAMES is imported from registry.auth.privileged_constants

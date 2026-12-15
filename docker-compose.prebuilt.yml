@@ -369,6 +369,7 @@ services:
       - BATCH_MAX_REQUEST_BYTES=${BATCH_MAX_REQUEST_BYTES:-4194304}
       # Caller-supplied asset id (Issue #1276)
       - ALLOW_CALLER_SUPPLIED_ASSET_ID=${ALLOW_CALLER_SUPPLIED_ASSET_ID:-false}
+      - SKILL_FRONTMATTER_VALIDATION_ENABLED=${SKILL_FRONTMATTER_VALIDATION_ENABLED:-false}
       # Registration duplicate-check advisory (Issue #1696)
       - DEDUP_REGISTRATION_HINT_ENABLED=${DEDUP_REGISTRATION_HINT_ENABLED:-true}
       # Unset by default: the registry picks the threshold calibrated for the
@@ -775,6 +776,9 @@ services:
       - OTEL_METRIC_EXPORT_INTERVAL_MS=${OTEL_METRIC_EXPORT_INTERVAL_MS:-15000}
       - OTEL_EXPORTER_PROMETHEUS_HOST=${OTEL_EXPORTER_PROMETHEUS_HOST:-0.0.0.0}
       - OTEL_EXPORTER_PROMETHEUS_PORT=${OTEL_EXPORTER_PROMETHEUS_PORT:-9464}
+      # Serve the MCP Skills extension (skills/list, skills/get, skill://). Off by
+      # default. See docs/skills-over-mcp.md before turning it on.
+      - MCPGW_SKILLS_EXTENSION_ENABLED=${MCPGW_SKILLS_EXTENSION_ENABLED:-false}
       # Egress httpx client connection pooling (mcpgw registry API + Keycloak
       # M2M hops). Keep keepalive_expiry below the shortest upstream/LB idle
       # timeout. Set identically to the registry/auth-server values.

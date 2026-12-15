@@ -132,27 +132,21 @@ curl -s -o /dev/null -w "join_group=%{http_code}\n" -X PUT \
   -H "Authorization: Bearer $ADMIN_TOKEN"       # -> 204
 ```
 
-Get a token for `rl-test-user` via the password (direct access) grant on the `mcp-gateway-web` client, and write it to a token file the test script reads:
+Get a token for `rl-test-user` from the registry, and save it as the token file the test script reads. The realm refuses the password grant for every client (the `mcp-reject-implicit-ropc` policy), so a user token comes from a real sign-in:
+
+1. Open the registry UI (`$REG`), sign out if needed, and sign in as `rl-test-user` with `$RL_TEST_USER_PASSWORD`.
+2. In the sidebar, choose **Get JWT Token**, then **Generate Token**.
+3. Use **Copy JSON**, or **Download JSON**, and save it as `.token-rl-test-user` in the repo root.
 
 ```bash
-# The web client is confidential, so its secret is needed for the password grant.
-export WEB_UUID=$(curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
-  "$KC_URL/admin/realms/$REALM/clients?clientId=mcp-gateway-web" | jq -r '.[0].id')
-export WEB_SECRET=$(curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
-  "$KC_URL/admin/realms/$REALM/clients/$WEB_UUID/client-secret" | jq -r '.value')
-
-# Uses $RL_TEST_USER_PASSWORD (guarded above). --data-urlencode keeps special
-# characters intact and keeps the secret off the visible command line.
-curl -s -X POST "$KC_URL/realms/$REALM/protocol/openid-connect/token" \
-  -H "Content-Type: application/x-www-form-urlencoded" \
-  -d "grant_type=password" -d "client_id=mcp-gateway-web" -d "client_secret=$WEB_SECRET" \
-  -d "username=rl-test-user" --data-urlencode "password=$RL_TEST_USER_PASSWORD" \
-  -d "scope=openid email profile" \
-  | jq -r '.access_token' > .token-rl-test-user
-echo "user token bytes: $(wc -c < .token-rl-test-user)"    # non-trivial => good
+# Paste the copied JSON, then press Ctrl-D.
+cat > .token-rl-test-user
+chmod 600 .token-rl-test-user
+# Non-empty output means the file holds a token.
+jq -r '.tokens.access_token // .access_token' .token-rl-test-user | cut -c1-12
 ```
 
-`call_mcp_tool.py` accepts a bare JWT in the token file, so `.token-rl-test-user` is ready to use with `--token-file .token-rl-test-user`.
+`call_mcp_tool.py` reads a bare JWT or this JSON (`.access_token` or `.tokens.access_token`), so `.token-rl-test-user` is ready to use with `--token-file .token-rl-test-user`.
 
 ### 0b. M2M client `rl-test-m2m` (client_credentials grant)
 

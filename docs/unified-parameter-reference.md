@@ -121,7 +121,7 @@ Controls registry-vs-gateway integration and which tabs render in the UI. See [`
 | Show Virtual Servers tab | `SHOW_VIRTUAL_SERVERS_TAB` | `show_virtual_servers_tab` | `registry.app.showVirtualServersTab` | — |
 | Show Skills tab | `SHOW_SKILLS_TAB` | `show_skills_tab` | `registry.app.showSkillsTab` | — |
 | Show Agents tab | `SHOW_AGENTS_TAB` | `show_agents_tab` | `registry.app.showAgentsTab` | — |
-| UI title override | `UI_TITLE` | `ui_title` | `registry.app.uiTitle` | Custom title shown in the UI header, login, and logout. Empty defers to the deployment-mode default (`AI Gateway & Registry` or `AI Registry`). Logos, colors and themes are set separately through the branding folder (see Group 25b and [UI branding](ui-branding.md)). |
+| UI title override | `UI_TITLE` | `ui_title` | `registry.app.uiTitle` | Custom title shown in the UI header, login, and logout, and written into the page `<title>` and meta description before the UI loads (see [UI branding](ui-branding.md)). Empty defers to the deployment-mode default (`AI Gateway & Registry` or `AI Registry`). Logos, colors and themes are set separately through the branding folder (see Group 25b and [UI branding](ui-branding.md)). |
 | Disable built-in demo server | `DISABLE_AI_REGISTRY_TOOLS_SERVER` | `disable_ai_registry_tools_server` | `registry.app.disableAiRegistryToolsServer` | Prevent auto-registration of the built-in `airegistry-tools` demo server. |
 
 ---
@@ -263,6 +263,16 @@ Fail-closed opt-in for callers to supply their own asset `id` (UUID, ARN, URN, .
 | Parameter | Docker (`.env`) | Terraform (`.tfvars`) | Helm (`values.yaml`) | Purpose |
 |-----------|-----------------|-----------------------|----------------------|---------|
 | Enable | `ALLOW_CALLER_SUPPLIED_ASSET_ID` | `allow_caller_supplied_asset_id` | `registry.app.allowCallerSuppliedAssetId` | Master switch. OFF by default (supplied id rejected with 422). When on, a supplied id must pass safe-charset validation and be unique. |
+
+---
+
+## Group 7c — Skill Frontmatter Validation
+
+Opt-in check of the SKILL.md frontmatter when a skill is registered or when an update changes its SKILL.md URL. See the [Agent Skills guide](agent-skills-operational-guide.md#step-1-create-a-skillmd-file).
+
+| Parameter | Docker (`.env`) | Terraform (`.tfvars`) | Helm (`values.yaml`) | Purpose |
+|-----------|-----------------|-----------------------|----------------------|---------|
+| Enable | `SKILL_FRONTMATTER_VALIDATION_ENABLED` | `skill_frontmatter_validation_enabled` | `registry.app.skillFrontmatterValidationEnabled` | OFF by default. When on, the request fails with 400 if the frontmatter `name` differs from the folder or the registry name, `description` is empty, or the MCP Skills extension could not list the frontmatter. When off, the skill registers and the extension skips it. The frontmatter `version` fill applies either way. |
 
 ---
 
@@ -717,6 +727,7 @@ Used by `registry` and `mcpgw` services.
 | Max retries | `EMBEDDINGS_MAX_RETRIES` | `embeddings_max_retries` | `registry.embeddings.maxRetries` | Retries on HTTP 429, 5xx and connection errors with exponential backoff, 0 to 10 (default 2). On Amazon Bedrock it maps to botocore's standard retry mode. Remote provider only. |
 | Retry trim target | `EMBEDDINGS_RETRY_MAX_INPUT_CHARS` | `embeddings_retry_max_input_chars` | `registry.embeddings.retryMaxInputChars` | Characters. Used only for the single retry after a failed embedding call: if the text is longer than this, the registry retries once with it trimmed (every tool or skill name kept, longest descriptions shortened first). Unset uses a per-model default: 2048 for Cohere on Amazon Bedrock, 28000 otherwise. 256 to 200000. Remote provider only. |
 | Log raw search query | `SEARCH_LOG_QUERY_TEXT` | `search_log_query_text` | `registry.app.searchLogQueryText` / `mcpgw.app.searchLogQueryText` | Debug only, default `false`. Logs the raw user search query at INFO in both the registry and mcpgw. A query is free text a user typed and can carry PII, so leave it off outside of debugging; both services warn at startup while it is on. Supported values: `true`, `false`. |
+| MCP Skills extension | `MCPGW_SKILLS_EXTENSION_ENABLED` | `mcpgw_skills_extension_enabled` | `mcpgw.app.skillsExtensionEnabled` | Default `false`. When `true`, the AI Registry tools server (mcpgw) serves the MCP Skills extension (SEP-2640): `skills/list`, `skills/get`, and `skill://` resources. Run `scripts/backfill-skills-mcp-methods.py` and `scripts/backfill-skill-mcp-baselines.py` before turning it on, and leave it off with `REGISTRY_MODE=MCP_SERVERS_ONLY`. See [Skills over MCP](skills-over-mcp.md). Supported values: `true`, `false`. |
 
 ---
 

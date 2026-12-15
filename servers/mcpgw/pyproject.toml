@@ -30,3 +30,8 @@ dependencies = [
 package = false
 # Bumping certifi exclusion date to bypass 7-day window due to eMudhra certificate compromise
 exclude-newer-package = { certifi = "2026-10-22T00:00:00Z" }
+
+[tool.pytest.ini_options]
+# Tests that need the real fastmcp run in this project's environment:
+#   uv run --no-sync --with pytest python -m pytest tests -q
+testpaths = ["tests"]

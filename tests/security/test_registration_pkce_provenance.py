@@ -45,10 +45,18 @@ elif path.startswith(base + "/client-policies/"):
                         entry["executors"][0]["configuration"]["auto-configure"] = False
                     if entry["name"] == "mcp-public-pkce-policy":
                         entry["mode"] = "LENIENT"
+                    if entry["name"] == "mcp-reject-implicit-ropc":
+                        entry["executors"] = entry["executors"][:1]
+                    if entry["name"] == "mcp-reject-implicit-ropc-policy":
+                        entry["conditions"] = entry["conditions"][:1]
                     if entry["name"] == "mcp-cimd-runtime-guard":
                         entry["executors"] = []
                     if entry["name"] == "mcp-cimd-runtime-guard-policy":
                         entry["mode"] = "LENIENT"
+            if scenario == "implicit-ropc-mode-stored" and key == "policies":
+                for entry in state[key]:
+                    if entry["name"] == "mcp-reject-implicit-ropc-policy":
+                        entry["mode"] = "STRICT"
         state["written"].append(key)
     body = {key: state[key]}
     if method == "GET" and key in state["written"] and scenario == key + "-readback-http-error":
@@ -117,7 +125,13 @@ def serverinfo():
             ],
             EXECUTOR_TYPE: [
                 {"id": name}
-                for name in ("pkce-enforcer", "reject-request", "client-id-metadata-document")
+                for name in (
+                    "pkce-enforcer",
+                    "reject-request",
+                    "client-id-metadata-document",
+                    "reject-implicit-grant",
+                    "reject-ropc-grant",
+                )
             ],
             "org.keycloak.services.clientregistration.policy.ClientRegistrationPolicy": [
                 {"id": "default-roles"}
@@ -579,3 +593,166 @@ def test_runtime_guard_matches_native_markers_and_exact_hosts(tmp_path, monkeypa
         for c in negative
     )
     assert not any(r["method"] == "DELETE" or r["path"] == REALM_PATH for r in requests)
+
+
+@pytest.mark.parametrize("path", PROVISIONERS)
+def test_implicit_and_ropc_policy_covers_every_oidc_client_and_preserves_unrelated_entries(
+    tmp_path, monkeypatch, path
+):
+    result, requests, state = run(
+        tmp_path,
+        monkeypatch,
+        path,
+        '_configure_reject_implicit_ropc_policy "$TOKEN" && _configure_reject_implicit_ropc_policy "$TOKEN"',
+        profiles=[
+            {"name": "unrelated-profile"},
+            {"name": "mcp-reject-implicit-ropc", "executors": []},
+        ],
+        policies=[
+            {"name": "unrelated-policy"},
+            {"name": "mcp-reject-implicit-ropc-policy", "enabled": False},
+        ],
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert {"name": "unrelated-profile"} in state["profiles"]
+    assert {"name": "unrelated-policy"} in state["policies"]
+    profiles = [e for e in state["profiles"] if e["name"] == "mcp-reject-implicit-ropc"]
+    policies = [e for e in state["policies"] if e["name"] == "mcp-reject-implicit-ropc-policy"]
+    assert len(profiles) == len(policies) == 1
+    assert profiles[0]["executors"] == [
+        {"executor": "reject-implicit-grant", "configuration": {"auto-configure": False}},
+        {"executor": "reject-ropc-grant", "configuration": {"auto-configure": False}},
+    ]
+    policy = policies[0]
+    assert policy["enabled"] is True
+    # STRICT would skip the policy at the authorization and token endpoints.
+    assert "mode" not in policy
+    assert policy["profiles"] == ["mcp-reject-implicit-ropc"]
+    assert policy["conditions"] == [
+        {"condition": "client-type", "configuration": {"protocol": "openid-connect"}},
+        {
+            "condition": "client-updater-context",
+            "configuration": {
+                "is-negative-logic": True,
+                "update-client-source": ["ByAuthenticatedUser"],
+            },
+        },
+    ]
+
+
+@pytest.mark.parametrize("path", PROVISIONERS)
+@pytest.mark.parametrize("missing", ["reject-implicit-grant", "reject-ropc-grant"])
+def test_implicit_and_ropc_missing_executor_prevents_mutation(tmp_path, monkeypatch, path, missing):
+    info = serverinfo()
+    info["componentTypes"][EXECUTOR_TYPE] = [
+        item for item in info["componentTypes"][EXECUTOR_TYPE] if item["id"] != missing
+    ]
+    result, requests, _ = run(
+        tmp_path, monkeypatch, path, '_preflight_registration_security "$TOKEN"', info=info
+    )
+    assert result.returncode != 0
+    assert mutations(requests) == []
+
+
+@pytest.mark.parametrize("path", PROVISIONERS)
+@pytest.mark.parametrize("collection", ["profiles", "policies"])
+@pytest.mark.parametrize(
+    "failure", ["write-error", "readback-missing", "readback-corrupt", "readback-http-error"]
+)
+def test_implicit_and_ropc_write_and_readback_failures_are_fatal(
+    tmp_path, monkeypatch, path, collection, failure
+):
+    result, requests, _ = run(
+        tmp_path,
+        monkeypatch,
+        path,
+        '_configure_reject_implicit_ropc_policy "$TOKEN"',
+        scenario=f"{collection}-{failure}",
+    )
+    assert result.returncode != 0
+    if collection == "profiles":
+        assert not any(
+            request["method"] == "PUT" and request["path"].endswith("/policies")
+            for request in requests
+        )
+
+
+@pytest.mark.parametrize("path", PROVISIONERS)
+def test_implicit_and_ropc_policy_fails_when_the_server_stores_a_mode(tmp_path, monkeypatch, path):
+    # The readback compares only the keys the script sends, so this needs its own check:
+    # a stored STRICT mode would skip the policy at the authorization and token endpoints.
+    result, _, _ = run(
+        tmp_path,
+        monkeypatch,
+        path,
+        '_configure_reject_implicit_ropc_policy "$TOKEN"',
+        scenario="implicit-ropc-mode-stored",
+    )
+    assert result.returncode != 0
+    assert "stored mode" in result.stderr
+
+
+def _without_implicit_ropc_executors():
+    info = serverinfo()
+    info["componentTypes"][EXECUTOR_TYPE] = [
+        item
+        for item in info["componentTypes"][EXECUTOR_TYPE]
+        if item["id"] not in ("reject-implicit-grant", "reject-ropc-grant")
+    ]
+    return info
+
+
+@pytest.mark.parametrize("path", PROVISIONERS)
+@pytest.mark.parametrize(
+    "flags",
+    [
+        "ENABLE_DCR_CONFIG=true\nENABLE_CIMD_CONFIG=false",
+        "ENABLE_DCR_CONFIG=false\nENABLE_CIMD_CONFIG=true",
+    ],
+)
+def test_implicit_and_ropc_policy_fails_closed_when_registration_is_open_without_executors(
+    tmp_path, monkeypatch, path, flags
+):
+    result, requests, _ = run(
+        tmp_path,
+        monkeypatch,
+        path,
+        flags + '\n_configure_reject_implicit_ropc_policy "$TOKEN"',
+        info=_without_implicit_ropc_executors(),
+    )
+    assert result.returncode != 0
+    assert mutations(requests) == []
+
+
+@pytest.mark.parametrize("path", PROVISIONERS)
+def test_implicit_and_ropc_policy_is_skipped_when_registration_is_off_without_executors(
+    tmp_path, monkeypatch, path
+):
+    result, requests, _ = run(
+        tmp_path,
+        monkeypatch,
+        path,
+        "ENABLE_DCR_CONFIG=false\nENABLE_CIMD_CONFIG=false\n"
+        '_configure_reject_implicit_ropc_policy "$TOKEN"',
+        info=_without_implicit_ropc_executors(),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "skipping the implicit/ROPC policy" in result.stdout
+    assert mutations(requests) == []
+
+
+@pytest.mark.parametrize("path", PROVISIONERS)
+def test_missing_implicit_and_ropc_executors_do_not_downgrade_the_other_registration_steps(
+    tmp_path, monkeypatch, path
+):
+    # Only the new policy depends on these executors. The shared availability check decides
+    # whether the PKCE policy, the scope guard and the request-object guard are installed.
+    result, _, _ = run(
+        tmp_path,
+        monkeypatch,
+        path,
+        '_registration_security_available "$TOKEN"',
+        info=_without_implicit_ropc_executors(),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "true"

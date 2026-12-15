@@ -190,6 +190,9 @@ module "mcp_gateway" {
   # Search query logging (debug only)
   search_log_query_text = var.search_log_query_text
 
+  # MCP Skills extension on the mcpgw server (skills/list, skills/get, skill://)
+  mcpgw_skills_extension_enabled = var.mcpgw_skills_extension_enabled
+
   # Security scanning configuration
   security_scan_enabled          = var.security_scan_enabled
   security_scan_on_registration  = var.security_scan_on_registration
@@ -294,6 +297,9 @@ module "mcp_gateway" {
 
   # Caller-supplied asset id (issue #1276)
   allow_caller_supplied_asset_id = var.allow_caller_supplied_asset_id
+
+  # SKILL.md frontmatter validation on skill register and update
+  skill_frontmatter_validation_enabled = var.skill_frontmatter_validation_enabled
 
   # Registration gate / admission control (issue #809)
   registration_gate_enabled              = var.registration_gate_enabled

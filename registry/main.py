@@ -121,6 +121,12 @@ from registry.utils.branding_files import (
     branding_response_headers,
     read_branding_file,
 )
+from registry.utils.index_html import (
+    MAX_TEMPLATE_CHARS,
+    check_root_path,
+    read_branded_icons,
+    render_index_html,
+)
 
 # Server start time tracking moved to registry/api/system_routes.py
 # Setup logging using shared module (RotatingFileHandler + optional MongoDB)
@@ -1503,7 +1509,7 @@ _ROOT_PATH: str = os.environ.get("ROOT_PATH", "")
 
 
 def _build_cached_index_html() -> str | None:
-    """Read index.html and inject <base> tag and rewrite absolute asset paths.
+    """Read index.html; under ROOT_PATH, inject <base> and rewrite absolute asset paths.
 
     Create React App (with homepage="/") emits absolute asset URLs like
     /static/js/main.*.js and /favicon.ico. A <base> tag alone does not affect
@@ -1512,18 +1518,33 @@ def _build_cached_index_html() -> str | None:
     requests e.g. https://host/static/js/... which bypasses the ingress rule
     that only routes /<ROOT_PATH>/* to the app, and 404s.
 
-    Returns:
-        Modified HTML string if ROOT_PATH is set, None otherwise.
-    """
-    if not _ROOT_PATH:
-        return None
+    The result is the template that ``_render_index_response`` writes the UI
+    title and branded icons into on every request.
 
+    Returns:
+        The HTML string (rewritten when ROOT_PATH is set), or None when the
+        build has no index.html.
+    """
     index_path = FRONTEND_BUILD_PATH / "index.html"
     if not index_path.exists():
         return None
 
-    with open(index_path) as f:
+    check_root_path(_ROOT_PATH)
+
+    with open(index_path, encoding="utf-8") as f:
         html_content = f.read()
+
+    if len(html_content) > MAX_TEMPLATE_CHARS:
+        logger.error(
+            "index.html is %d characters, over the %d limit for the title and icon rewrite; "
+            "serving it unchanged",
+            len(html_content),
+            MAX_TEMPLATE_CHARS,
+        )
+        return None
+
+    if not _ROOT_PATH:
+        return html_content
 
     prefix = _ROOT_PATH.rstrip("/")
 
@@ -1540,6 +1561,20 @@ def _build_cached_index_html() -> str | None:
         html_content = html_content.replace("<head>", f"<head>\n    {base_tag}")
 
     return html_content
+
+
+def _render_index_html(
+    template: str,
+) -> str:
+    """Write the UI title and branded icons into the SPA shell (sync: reads the manifest)."""
+    favicon, apple_touch_icon = read_branded_icons(settings.branding_dir)
+    return render_index_html(
+        template,
+        ui_title=settings.effective_ui_title,
+        root_path=_ROOT_PATH,
+        favicon=favicon,
+        apple_touch_icon=apple_touch_icon,
+    )
 
 
 @app.get("/rum.js")
@@ -1711,7 +1746,12 @@ if FRONTEND_BUILD_PATH.exists():
             return proxy_disabled
 
         if _CACHED_INDEX_HTML is not None:
-            return HTMLResponse(content=_CACHED_INDEX_HTML)
+            # no-cache: the title and icons can change without a restart, so a
+            # browser or proxy must revalidate instead of reusing a stored page.
+            return HTMLResponse(
+                content=await asyncio.to_thread(_render_index_html, _CACHED_INDEX_HTML),
+                headers={"Cache-Control": "no-cache"},
+            )
 
         return FileResponse(FRONTEND_BUILD_PATH / "index.html")
 else:

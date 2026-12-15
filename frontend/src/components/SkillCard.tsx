@@ -27,6 +27,7 @@ import useEscapeKey from '../hooks/useEscapeKey';
 import ResourceBoundTokenButton from './ResourceBoundTokenButton';
 import SkillResources from './SkillResources';
 import SkillMdView from './SkillMdView';
+import SkillMcpStatusBadge from './SkillMcpStatusBadge';
 import ProxyConnectButton from './ProxyConnectButton';
 import { SafeLink } from './SafeLink';
 import { toScanSummary } from '../utils/securityScan';
@@ -711,9 +712,12 @@ const SkillCard: React.FC<SkillCardProps> = React.memo(({
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
           <div className="bg-surface-overlay border border-line shadow-xl rounded-lg p-6 w-full max-w-4xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-semibold text-fg">
-                {skill.name}
-              </h3>
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
+                <h3 className="text-lg font-semibold text-fg">
+                  {skill.name}
+                </h3>
+                <SkillMcpStatusBadge skillApiPath={skillApiPath} authToken={authToken} />
+              </div>
               <button
                 onClick={() => setShowDetails(false)}
                 className="btn-icon"

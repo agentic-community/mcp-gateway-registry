@@ -867,6 +867,33 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
             )
             return False
 
+    async def list_server_access(self) -> dict[str, list[dict[str, Any]]]:
+        """Return every group's stored server_access list, keyed by group name."""
+        collection = await self._get_collection()
+        result: dict[str, list[dict[str, Any]]] = {}
+        async for doc in collection.find({}, {"server_access": 1}):
+            stored = doc.get("server_access")
+            result[str(doc["_id"])] = stored if isinstance(stored, list) else []
+        return result
+
+    async def replace_server_access(
+        self,
+        group_name: str,
+        expected: list[dict[str, Any]],
+        new: list[dict[str, Any]],
+    ) -> bool:
+        """Replace a group's server_access only if it still equals ``expected``."""
+        collection = await self._get_collection()
+        result = await collection.update_one(
+            {"_id": group_name, "server_access": expected},
+            {"$set": {"server_access": new, "updated_at": datetime.utcnow()}},
+        )
+        if result.matched_count == 0:
+            logger.warning(f"server_access for '{group_name}' changed or is missing; not replaced")
+            return False
+        logger.info(f"Replaced server_access for group '{group_name}'")
+        return True
+
     async def merge_ui_permissions(
         self,
         group_name: str,
