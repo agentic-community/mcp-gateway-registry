@@ -150,11 +150,43 @@ def _tokens_match_text(
 # "abcasd-s1" or "v1.2-beta". A result holding one as a whole word in an
 # identifier field is listed first. _tokenize_query() is deliberately left as it
 # is, because its tokens also drive keyword scores and tool grading.
-_JOINED_TERM_PATTERN: re.Pattern[str] = re.compile(r"[a-z0-9_]+(?:[-.][a-z0-9_]+)+")
+# Extraction runs in linear time on the user's query: the query is split on
+# characters that cannot be part of a term, then on repeated joiners. A single
+# pattern with nested repetition here is a polynomial-backtracking (ReDoS) risk.
+_NON_TERM_CHARS: re.Pattern[str] = re.compile(r"[^a-z0-9_.\-]+")
+_REPEATED_JOINERS: re.Pattern[str] = re.compile(r"[-.]{2,}")
 
 # At most this many joined terms are used per query, which also bounds the size
 # of the exact-match regex sent to the database.
 MAX_JOINED_TERMS: int = 10
+
+
+def _term_candidates(
+    query: str,
+) -> list[str]:
+    """Split the lowercased query into the pieces a joined term can be.
+
+    Pieces are runs of letters, digits, "_", "-" and ".", cut at any repeated
+    "-" or "." and stripped of those characters at both ends. Linear time.
+
+    Example:
+        >>> _term_candidates("Where is ABCASD-S1 deployed.")
+        ['where', 'is', 'abcasd-s1', 'deployed']
+    """
+    candidates: list[str] = []
+    for chunk in _NON_TERM_CHARS.split(query.lower()):
+        for piece in _REPEATED_JOINERS.split(chunk):
+            piece = piece.strip("._-")
+            if piece:
+                candidates.append(piece)
+    return candidates
+
+
+def _is_joined(
+    candidate: str,
+) -> bool:
+    """True for a candidate that joins two or more parts with "-" or "."."""
+    return "-" in candidate or "." in candidate
 
 
 def _joined_terms(
@@ -177,12 +209,11 @@ def _joined_terms(
         ['abcasd-s1']
     """
     found: list[str] = []
-    for match in _JOINED_TERM_PATTERN.finditer(query.lower()):
-        term = match.group(0).strip("._")
-        if not _JOINED_TERM_PATTERN.fullmatch(term):
+    for candidate in _term_candidates(query):
+        if not _is_joined(candidate):
             continue
-        if any(char.isalpha() for char in term) and term not in found:
-            found.append(term)
+        if any(char.isalpha() for char in candidate) and candidate not in found:
+            found.append(candidate)
         if len(found) == MAX_JOINED_TERMS:
             break
     return found
@@ -192,8 +223,8 @@ def _query_is_only_joined_terms(
     query: str,
 ) -> bool:
     """True when nothing but joined terms remains in the query (for example "mcp-apps")."""
-    remainder = _JOINED_TERM_PATTERN.sub(" ", query.lower())
-    return not re.search(r"[a-z0-9]", remainder)
+    candidates = _term_candidates(query)
+    return bool(candidates) and all(_is_joined(candidate) for candidate in candidates)
 
 
 def _exact_terms_for_search(
