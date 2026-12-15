@@ -52,8 +52,9 @@ _SCANNER_ADMISSION_ENV = "MCP_GATEWAY_SCAN_ADMISSION"  # nosec B105 - env var na
 # a server on the mcp 1.x Python SDK (FastMCP 2/3, the gateway's own mcpgw), which
 # answers -32600 "Bad Request: Unsupported protocol version: 2026-07-28. Supported
 # versions: ...", failed the scan and, with SECURITY_BLOCK_ON_SCAN_FAILURE on, the
-# registry disabled the server. 4.8.8 falls back for that answer too, but still not
-# for a generic -32602 "Invalid params", so the patch is still needed.
+# registry disabled the server. 4.8.8 falls back for that answer too, but still refuses
+# to fall back on a generic -32602 "Invalid params" over HTTP (it allows that only over
+# stdio), so the patch stays for the remaining non-2026 errors.
 #
 # The 2026-07-28 spec's rule is: only the errors that 2026-07-28 itself defines
 # (-32020 HeaderMismatch, -32021 MissingRequiredClientCapability, -32022

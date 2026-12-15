@@ -60,15 +60,22 @@ def _decisions(
 
 
 @pytest.mark.unit
-def test_unpatched_scanner_refuses_generic_invalid_params_fallback():
-    """Documents the upstream gap the patch still covers. If this starts failing,
-    mcp-scanner falls back on every non-2026 discover error and the patch can be
-    removed: https://github.com/cisco-ai-defense/mcp-scanner/issues/302
+def test_unpatched_scanner_accepts_mcp_1x_unsupported_version_fallback():
+    """mcp-scanner 4.8.8 added the "Unsupported protocol version" fallback that the
+    patch was first written for. If this starts failing, the scanner dropped it and the
+    patch is the only thing covering it again."""
+    decisions = _decisions(patched=False)
 
-    4.8.8 now falls back for an mcp 1.x server that rejects the 2026 header (the
-    case this canary watched under 4.8.7), but not for a generic -32602 "Invalid
-    params" answer, which the 2026-07-28 spec also treats as a handshake-era server.
-    """
+    assert decisions["mcp 1.x server rejects the 2026 header"] is True
+
+
+@pytest.mark.unit
+def test_unpatched_scanner_refuses_generic_invalid_params_fallback():
+    """Documents the part of the upstream bug the patch still covers. 4.8.8 falls back
+    on -32602 only over stdio, so an HTTP server answering server/discover with a
+    generic invalid-params error still fails the scan. If this starts failing,
+    mcp-scanner fixed it and the patch can be removed:
+    https://github.com/cisco-ai-defense/mcp-scanner/issues/302"""
     decisions = _decisions(patched=False)
 
     assert decisions["legacy generic invalid params"] is False
