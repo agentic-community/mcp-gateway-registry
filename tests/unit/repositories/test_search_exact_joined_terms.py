@@ -390,22 +390,70 @@ def _has_exact_stage(pipeline: list[dict]) -> bool:
     return any("exact_match" in stage.get("$addFields", {}) for stage in pipeline)
 
 
+def _is_exact_find(filter_query: dict) -> bool:
+    return "$and" in filter_query
+
+
+def _hybrid_repo(vector_docs: list[dict], keyword_docs: list[dict], exact_docs: list[dict]):
+    """A repo for the DocumentDB path: aggregate returns the vector candidates in
+    rank order; find returns the keyword candidates, or the exact-match ones for
+    the $and filter of the exact query."""
+    repo = _capturing_repo([1.0, 0.0])
+    collection = MagicMock()
+
+    def aggregate(pipeline, *a, **k):
+        repo._pipelines.append(pipeline)
+        return _cursor(vector_docs)
+
+    def find(filter_query=None, *a, **k):
+        filter_query = filter_query or {}
+        repo._finds.append(filter_query)
+        return _cursor(exact_docs if _is_exact_find(filter_query) else keyword_docs)
+
+    collection.aggregate = MagicMock(side_effect=aggregate)
+    collection.find = MagicMock(side_effect=find)
+    repo._get_collection = AsyncMock(return_value=collection)
+    return repo
+
+
+def _vector_docs() -> list[dict]:
+    """Vector candidates as the pipeline returns them (boost stage applied), best first."""
+    docs = []
+    for i in (1, 2, 3, 4, 5, 6):
+        doc = _agent(f"abcasd-s{i}", [1.0, 0.1 * i])
+        doc["text_boost"] = 8.0
+        docs.append(doc)
+    return docs
+
+
+def _named_doc() -> dict:
+    return _agent("abcasd-s12", [0.5, 0.5])
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
 class TestHybridPath:
-    """Vector-search path: keyword candidates sorted exact-first only with a joined term."""
+    """DocumentDB path: keyword query unchanged; exact matches come from a separate query."""
 
-    async def test_joined_term_uses_sorted_keyword_aggregate(self, feature_on):
+    async def test_joined_term_adds_a_separate_exact_query(self, feature_on):
         repo = _capturing_repo([0.1, 0.2])
 
         await repo.search("ABCASD-S1", ["a2a_agent"], 10)
 
-        keyword = [p for p in repo._pipelines if p and "$match" in p[0] and _has_exact_stage(p)]
-        assert keyword, "keyword candidates should come from a sorted aggregate"
-        assert {"$sort": {"exact_match": -1, "text_boost": -1}} in keyword[0]
-        assert repo._finds == []
+        exact = [f for f in repo._finds if _is_exact_find(f)]
+        keyword = [f for f in repo._finds if not _is_exact_find(f)]
+        assert len(exact) == 1 and len(keyword) == 1
+        assert not any(_has_exact_stage(p) for p in repo._pipelines)
 
-    async def test_plain_query_keeps_find_and_no_exact_stage(self, feature_on):
+    async def test_exact_query_applies_the_status_filter(self, feature_on):
+        repo = _capturing_repo([0.1, 0.2])
+
+        await repo.search("ABCASD-S1", ["a2a_agent"], 10)
+
+        (exact,) = [f for f in repo._finds if _is_exact_find(f)]
+        assert any("is_enabled" in str(c) or "status" in str(c) for c in exact["$and"])
+
+    async def test_plain_query_keeps_one_find_and_no_exact_stage(self, feature_on):
         repo = _capturing_repo([0.1, 0.2])
 
         await repo.search("payments service", ["a2a_agent"], 10)
@@ -413,13 +461,40 @@ class TestHybridPath:
         assert len(repo._finds) == 1
         assert not any(_has_exact_stage(p) for p in repo._pipelines)
 
-    async def test_switch_off_keeps_find_and_no_exact_stage(self, feature_off):
+    async def test_switch_off_keeps_one_find_and_no_exact_stage(self, feature_off):
         repo = _capturing_repo([0.1, 0.2])
 
         await repo.search("ABCASD-S1", ["a2a_agent"], 10)
 
         assert len(repo._finds) == 1
         assert not any(_has_exact_stage(p) for p in repo._pipelines)
+
+    async def test_exact_only_doc_ranks_first(self, feature_on):
+        repo = _hybrid_repo(_vector_docs(), [], [_named_doc()])
+
+        result = await repo.search("ABCASD-S12", ["a2a_agent"], 50)
+
+        assert result["agents"][0]["path"] == "/abcasd-s12"
+
+    async def test_other_results_keep_order_and_scores(self, feature_on, monkeypatch):
+        """The fix for the ECS finding: other candidates are untouched by the exact query."""
+        on = await _hybrid_repo(_vector_docs(), [], [_named_doc()]).search(
+            "ABCASD-S12", ["a2a_agent"], 50
+        )
+        monkeypatch.setattr(settings, "search_exact_term_first_enabled", False)
+        off = await _hybrid_repo(_vector_docs(), [], [_named_doc()]).search(
+            "ABCASD-S12", ["a2a_agent"], 50
+        )
+
+        def others(result):
+            return [
+                (a["path"], a["relevance_score"])
+                for a in result["agents"]
+                if a["path"] != "/abcasd-s12"
+            ]
+
+        assert others(on) == others(off)
+        assert "/abcasd-s12" not in [a["path"] for a in off["agents"]]
 
 
 @pytest.mark.unit
