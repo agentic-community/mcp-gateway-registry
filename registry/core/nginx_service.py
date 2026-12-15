@@ -979,6 +979,27 @@ def _virtual_backend_lacks_credential(
     return _server_health_status(health_key) == HealthStatus.HEALTHY_AUTH_EXPIRED
 
 
+# A server that has not been checked yet (unknown) or is being checked keeps its
+# route. Without this, a registry start answers 405 or 502 for each server until
+# its first health check lands, one server after the other; and a render that
+# happens while a server is being checked drops that server's route until the
+# check ends. A server whose check failed still loses its route. Virtual-server
+# backends keep the stricter gate (_virtual_backend_is_routable).
+_HEALTH_PENDING_STATUSES: frozenset[str] = frozenset({HealthStatus.UNKNOWN, HealthStatus.CHECKING})
+
+
+def _routable_health_status(status: str) -> bool:
+    """Return True when a server with this health status gets its nginx route.
+
+    Args:
+        status: The cached health status of the server.
+
+    Returns:
+        True for a healthy status, and for a server not checked yet or being checked.
+    """
+    return HealthStatus.is_healthy(status) or status in _HEALTH_PENDING_STATUSES
+
+
 def _server_health_status(
     server_path: str,
 ) -> str:
@@ -1667,8 +1688,9 @@ class NginxConfigService:
                             path, HealthStatus.UNKNOWN
                         )
 
-                        # Include servers that are healthy or just have expired auth (server is up)
-                        if HealthStatus.is_healthy(health_status):
+                        # Include servers that are healthy or just have expired auth (server is
+                        # up), and servers not checked yet or being checked
+                        if _routable_health_status(health_status):
                             # Keep one malformed record from aborting the whole
                             # render. _version_selection_directives raises when a
                             # server has no routable endpoint, and the enclosing

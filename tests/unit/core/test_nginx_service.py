@@ -3452,3 +3452,69 @@ def test_keycloak_canonical_prefix_cannot_replace_gateway_namespace(conf_path, p
             f"https://gateway.example.com{prefix}",
             "mcp-gateway",
         )
+
+
+# =============================================================================
+# ROUTES WHILE HEALTH IS PENDING
+# =============================================================================
+
+
+async def _render_with_health(nginx_service, servers, health_service, write_mock, statuses):
+    """Render the config with the given health statuses; return the written text."""
+    template_content = """
+server {
+    listen 80;
+{{LOCATION_BLOCKS}}
+}
+"""
+    with patch.object(nginx_service.nginx_template_path, "exists", return_value=True):
+        with patch("builtins.open", mock_open(read_data=template_content)):
+            with patch("registry.health.service.health_service", health_service):
+                health_service.server_health_status = statuses
+                with patch.object(nginx_service, "get_additional_server_names", return_value=""):
+                    with patch.object(nginx_service, "reload_nginx", return_value=True):
+                        assert await nginx_service.generate_config_async(servers) is True
+    return write_mock.call_args_list[-1][0][1]
+
+
+def _active_route(content, path):
+    """True when an uncommented nginx location for path is in the config."""
+    return any(line.lstrip().startswith(f"location {path}/") for line in content.splitlines())
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "statuses",
+    [
+        {},
+        {"/test-server": HealthStatus.UNKNOWN},
+        {"/test-server": HealthStatus.CHECKING},
+    ],
+    ids=["never-checked", "unknown", "checking"],
+)
+async def test_server_not_checked_yet_or_being_checked_keeps_its_route(
+    nginx_service, sample_servers, mock_health_service, mock_atomic_write, statuses
+):
+    """A registry start must not drop routes until each server's first check."""
+    content = await _render_with_health(
+        nginx_service, sample_servers, mock_health_service, mock_atomic_write, statuses
+    )
+    assert _active_route(content, "/test-server")
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_server_whose_check_failed_still_loses_its_route(
+    nginx_service, sample_servers, mock_health_service, mock_atomic_write
+):
+    """Only a failed check removes the route."""
+    content = await _render_with_health(
+        nginx_service,
+        sample_servers,
+        mock_health_service,
+        mock_atomic_write,
+        {"/test-server": HealthStatus.UNHEALTHY_TIMEOUT, "/test-server-2": HealthStatus.HEALTHY},
+    )
+    assert not _active_route(content, "/test-server")
+    assert _active_route(content, "/test-server-2")
