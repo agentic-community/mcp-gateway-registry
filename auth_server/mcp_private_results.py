@@ -61,7 +61,9 @@ def _mark_sse_body(
             continue
         changed = True
         indent = line[: len(line) - len(stripped)]
-        out.append(f"{indent}{SSE_DATA_PREFIX} {json.dumps(payload)}")
+        # Keep a CRLF upstream's "\r", which split("\n") leaves on the line.
+        ending = "\r" if line.endswith("\r") else ""
+        out.append(f"{indent}{SSE_DATA_PREFIX} {json.dumps(payload)}{ending}")
     return "\n".join(out) if changed else None
 
 

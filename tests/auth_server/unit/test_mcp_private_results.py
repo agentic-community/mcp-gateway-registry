@@ -45,6 +45,14 @@ class TestMarkResultsPrivate:
         assert data["result"]["cacheScope"] == "private"
         assert out.startswith("event: message\n")
 
+    def test_sse_preserves_crlf_line_endings(self):
+        """A CRLF upstream gets CRLF back on the rewritten data line, not a mix."""
+        body = f"event: message\r\ndata: {json.dumps(_reply('public'))}\r\n\r\n".encode()
+        out = mark_results_private(body, True).decode()
+        assert "\n" not in out.replace("\r\n", "")
+        data = json.loads(out.split("\r\n")[1][len("data: ") :])
+        assert data["result"]["cacheScope"] == "private"
+
     @pytest.mark.parametrize("scope", ["private", None])
     def test_unchanged_when_already_private_or_absent(self, scope):
         body = json.dumps(_reply(scope)).encode()
