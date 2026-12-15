@@ -195,6 +195,35 @@ class TestApplyExactTerms:
             None,
         )
 
+    @pytest.mark.parametrize(
+        "query",
+        ["ABCASD-S1", "where is ABCASD-S7 deployed.", "XYZQ-K7", "issue-2102", "v1.2-beta notes"],
+    )
+    def test_identifier_with_digit_promotes_in_any_query(self, feature_on, query):
+        _, pattern = _apply_exact_terms(query, _tokenize_query(query))
+
+        assert pattern is not None
+
+    @pytest.mark.parametrize("query", ["mcp-apps", "semantic-search", "mcp.example.com"])
+    def test_query_of_only_joined_terms_promotes(self, feature_on, query):
+        _, pattern = _apply_exact_terms(query, _tokenize_query(query))
+
+        assert pattern is not None
+
+    @pytest.mark.parametrize(
+        "query",
+        ["real-time weather data", "end-to-end testing tools", "connect to mcp.example.com"],
+    )
+    def test_hyphenated_word_in_a_sentence_does_not_promote(self, feature_on, query):
+        """The A/B run caught this: metadata text can hold prose such as "real-time"."""
+        assert _apply_exact_terms(query, _tokenize_query(query)) == (_tokenize_query(query), None)
+
+    def test_only_digit_terms_used_in_a_mixed_query(self, feature_on):
+        _, pattern = _apply_exact_terms("real-time ABCASD-S1", ["real", "time", "abcasd"])
+
+        assert pattern.search("ABCASD-S1")
+        assert not pattern.search("real-time")
+
     def test_switch_off_is_a_full_revert(self, feature_off):
         assert _apply_exact_terms("ABCASD-S1", ["abcasd"]) == (["abcasd"], None)
         assert _apply_exact_terms("A1-B2", []) == ([], None)
