@@ -217,7 +217,13 @@ RRF score for 'AI Registry tools' (type=mcp_server): 0.016529, text_boost=5.0
 
 ### 5a. Exact Matches for Hyphenated and Dotted Terms
 
-Tokenization (step 1) splits `ABCASD-S1` into `abcasd` and `s1`, then drops `s1` for being short, so on its own a search for an identifier would only look for `abcasd`. When a query contains a **joined term** (letters and digits joined by `-` or `.` and containing a letter, such as `ABCASD-S1`, `v1.2-beta` or `mcp.example.com`), results that hold the whole term are listed first:
+Tokenization (step 1) splits `ABCASD-S1` into `abcasd` and `s1`, then drops `s1` for being short, so on its own a search for an identifier would only look for `abcasd`. When a query contains an identifier-like **joined term**, results that hold the whole term are listed first. A joined term is letters and digits joined by `-` or `.`, containing a letter (`ABCASD-S1`, `v1.2-beta`, `mcp-apps`). It is identifier-like when it contains a digit, or when the query is nothing but joined terms:
+
+- `ABCASD-S1`, `where is ABCASD-S7 deployed.` and `issue-2102`: the digit makes them identifiers, in any query. When a query has terms with digits, only those are used.
+- `mcp-apps` or `semantic-search` on their own: used, because the query is just the term.
+- `real-time weather data` or `end-to-end testing tools`: not used. Metadata text can hold prose such as "real-time inventory levels", and promoting on a hyphenated word inside a sentence would reorder an ordinary query.
+
+For the terms that are used:
 
 - The term must appear as a whole word in an identifier field: `path`, `name`, a tag, or the metadata text. `ABCASD-S1` does not match `ABCASD-S10` or `XABCASD-S1`, and matching ignores case.
 - Descriptions and tools are not considered, because prose contains hyphenated words such as `real-time` that would otherwise reorder ordinary queries.

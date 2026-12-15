@@ -188,17 +188,39 @@ def _joined_terms(
     return found
 
 
+def _query_is_only_joined_terms(
+    query: str,
+) -> bool:
+    """True when nothing but joined terms remains in the query (for example "mcp-apps")."""
+    remainder = _JOINED_TERM_PATTERN.sub(" ", query.lower())
+    return not re.search(r"[a-z0-9]", remainder)
+
+
 def _exact_terms_for_search(
     query: str,
 ) -> list[str]:
-    """Return the joined terms to rank first, or [] when the feature is off.
+    """Return the joined terms to rank first, or [] when none applies.
+
+    Only identifier-like terms are used. Terms that contain a digit
+    ("abcasd-s1", "issue-2102", "v1.2-beta") are used, and only those when
+    there are any. Without one, all joined terms are used when the query is
+    nothing but joined terms ("mcp-apps"). A hyphenated word inside an ordinary
+    sentence ("real-time weather data") is not used, because metadata text can
+    hold prose and such a word would reorder an ordinary query.
 
     Every new ranking branch is behind a non-empty result here, so with
     SEARCH_EXACT_TERM_FIRST_ENABLED=false search runs exactly as before.
     """
     if not settings.search_exact_term_first_enabled:
         return []
-    return _joined_terms(query)
+    terms = _joined_terms(query)
+    # An identifier with a digit wins: "real-time ABCASD-S1" promotes only abcasd-s1.
+    digit_terms = [term for term in terms if any(char.isdigit() for char in term)]
+    if digit_terms:
+        return digit_terms
+    if terms and _query_is_only_joined_terms(query):
+        return terms
+    return []
 
 
 def _exact_term_regex(
