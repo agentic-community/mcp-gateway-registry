@@ -7,6 +7,7 @@ rest pin the new ordering on each of the three search paths.
 
 import logging
 import re
+import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -21,6 +22,7 @@ from registry.repositories.documentdb.search_repository import (
     _is_exact_match,
     _joined_terms,
     _promote_exact_matches,
+    _query_is_only_joined_terms,
     _tokenize_query,
 )
 
@@ -64,6 +66,29 @@ class TestJoinedTerms:
     )
     def test_extraction(self, query, expected):
         assert _joined_terms(query) == expected
+
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [
+            ("my_tool-v2_", ["my_tool-v2"]),
+            ("abc_-def", ["abc_-def"]),
+            ("_abc-1_", ["abc-1"]),
+            ("a--b c..d", []),
+            ("x-y--z", ["x-y"]),
+        ],
+    )
+    def test_underscores_and_repeated_joiners(self, query, expected):
+        assert _joined_terms(query) == expected
+
+    @pytest.mark.parametrize("payload", ["0" * 50000, "a-" * 25000, "a." * 25000 + "!"])
+    def test_extraction_is_linear_time(self, payload):
+        """CodeQL py/polynomial-redos: the old single-regex extraction took ~55 s on 50,000 zeros."""
+        start = time.perf_counter()
+
+        _joined_terms(payload)
+        _query_is_only_joined_terms(payload)
+
+        assert time.perf_counter() - start < 1.0
 
     def test_capped_at_max_terms(self):
         query = " ".join(f"term-{i}a" for i in range(MAX_JOINED_TERMS + 5))
