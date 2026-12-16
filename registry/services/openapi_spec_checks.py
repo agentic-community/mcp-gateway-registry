@@ -26,6 +26,7 @@ from ..utils.url_guard import (
     PROXY_PROFILE,
     guarded_async_client,
     is_operator_trusted_host,
+    path_escapes_base,
     validate_url,
 )
 from .openapi_errors import (
@@ -42,8 +43,6 @@ LOCAL_REF_PREFIX: str = "#"
 MAX_REPORTED_REFS: int = 5
 TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]+$")
 IDENTITY_ENCODINGS: frozenset[str] = frozenset({"", "identity"})
-# A "." or ".." path segment, raw or percent-encoded, with "/" or "%2f" around it.
-DOT_SEGMENT_RE = re.compile(r"(^|/|%2f)(\.|%2e){1,2}(/|%2f|$)", re.IGNORECASE)
 SPEC_ACCEPT_HEADER: str = (
     "application/json, application/yaml, application/x-yaml, text/yaml, */*;q=0.5"
 )
@@ -125,7 +124,7 @@ def _dot_segment_paths(
     found = []
     for path in document.get("paths") or {}:
         text = str(path)
-        if DOT_SEGMENT_RE.search(text) or "\\" in text or "%5c" in text.lower():
+        if path_escapes_base(text):
             found.append(text[:200])
     return found
 

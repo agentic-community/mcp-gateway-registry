@@ -241,6 +241,8 @@ The trailing slash belongs to the URL. The generated nginx location ends in one,
 
 Whatever a caller appends travels to the backend. `GET /gateway/skill/pdf/README.md` fetches `README.md` from the target origin. A caller cannot escape the route prefix with `..`, a scheme, or userinfo.
 
+The gateway refuses an appended path that holds a `.` or `..` segment in any encoding, a backslash, a control character, a `?` or `#` sent as `%3F` or `%23`, or any percent-escape that survives nginx's decoding (a double-encoded path such as `%252e%252e`). The request gets a 401 before the gateway attaches any stored upstream header. One consequence: a caller cannot deliver a literal percent-escape such as `%2F` inside a path segment, because nginx decodes a single `%2F` into `/` and the gateway refuses the double-encoded form. Register a target whose API expects an encoded slash with that part of the path fixed in the target URL, or pass the value as a query parameter.
+
 ### Telling callers how to use it
 
 A client URL alone does not say what to append or what the request looks like. `proxy_connect_notes` is free text on the record for exactly that, capped at 2000 characters and never interpreted by the gateway:

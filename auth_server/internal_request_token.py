@@ -18,6 +18,7 @@ import jwt as pyjwt
 from fastapi import HTTPException, Request, status
 
 from registry.auth.resource_binding import MCP_TRANSPORT_SEGMENTS, mcp_proxy_route_binding
+from registry.utils.url_guard import decoded_subpath_reject_reason
 
 logger = logging.getLogger(__name__)
 
@@ -555,8 +556,14 @@ async def verify_generic_proxy_token(request: Request) -> None:
       - claims["entity_type"] == route entity_type (blocks cross-type replay,
         e.g. a skill token used on an /a2a_agent/ route); AND
       - the route entity_path equals the bound registered path OR is a sub-path
-        strictly UNDER it (``<registered>/...``) — a sub-resource of the bound
-        entity is allowed, a sibling/escape is not; ``..`` segments are rejected.
+        strictly UNDER it (``<registered>/...``). A sub-resource of the bound
+        entity is allowed, a sibling/escape is not; AND
+      - the caller's part of the path (after the registered prefix) passes
+        ``decoded_subpath_reject_reason``: no ``%`` left after uvicorn's one
+        decode (the client encoded twice, e.g. ``%252e%252e`` arriving as
+        ``%2e%2e``), no ``.``/``..`` segment in any encoding, no backslash, no
+        control character, and no ``?`` or ``#``. The registered prefix itself
+        is not checked.
     On success the claims are stashed on ``request.state.generic_proxy_claims``.
 
     SECURITY ASSUMPTIONS (enforced by nginx, not this function):
@@ -564,8 +571,8 @@ async def verify_generic_proxy_token(request: Request) -> None:
       ``X-Internal-Token-Generic`` from the /validate-minted value only. The
       entire fail-closed model collapses if a client can inject this header.
     - the downstream generic handler MUST normalize the post-bound path remainder
-      before appending it to the pinned ``upstream_url`` (this guard rejects ``..``
-      segments, but path normalization on the upstream append is the handler's job).
+      before appending it to the pinned ``upstream_url``. This guard refuses unsafe
+      sub-paths, and the handler re-checks them and the final outbound path.
     """
     try:
         _get_secret_key()
@@ -623,17 +630,20 @@ async def verify_generic_proxy_token(request: Request) -> None:
     # "skills/proxy-demo" does NOT match "skills/proxy-demo-evil".
     bound = _norm_path(claims.get("server", ""))
     route_path = _norm_path(request.path_params.get("entity_path") or "")
-    # Reject dot-dot segments outright: the prefix check alone would let
-    # "<bound>/../../x" pass (it literally starts with "<bound>/"). This guard is
-    # sibling-escape-safe but NOT dot-dot-safe without this, and the downstream
-    # handler must ALSO normalize before appending to the pinned upstream.
-    if ".." in route_path.split("/"):
-        logger.warning(f"generic_proxy: dot-dot segment in entity path {route_path!r}")
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Illegal path segment")
     if not bound or not (route_path == bound or route_path.startswith(bound + "/")):
         logger.warning(
             f"generic_proxy: entity path/claim mismatch (claim={bound!r} path={route_path!r})"
         )
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Entity path claim/path mismatch")
+
+    # The prefix check alone would let "<bound>/../x" pass, and a literal ".."
+    # check alone would let "<bound>/%2e%2e/x" pass (the client double-encoded it,
+    # and a backend that decodes it resolves it as ".."). Check only the caller's
+    # part, so a registered path that contains "%" or "." keeps working.
+    subpath = route_path[len(bound) + 1 :]
+    reason = decoded_subpath_reject_reason(subpath)
+    if reason:
+        logger.warning(f"generic_proxy: illegal sub-path ({reason}): {subpath[:200]!r}")
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Illegal path segment")
 
     request.state.generic_proxy_claims = claims

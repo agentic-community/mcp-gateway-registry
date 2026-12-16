@@ -3,10 +3,13 @@
 Covers the security-critical pure helpers in isolation (the full handler
 round-trip needs a live upstream; these lock the guards):
 
-- _build_generic_outbound_url: sub-path confinement (reject '..'/scheme/userinfo,
-  stay under the bound registered prefix);
+- _build_generic_outbound_url: sub-path confinement (reject dot segments in any
+  encoding, a leftover '%', '?', '#', scheme/userinfo; stay under the bound
+  registered prefix);
 - _assert_outbound_host_pinned: post-join scheme/host/port equality with the
   pinned upstream (the real SSRF-escape backstop);
+- _assert_outbound_path_confined: post-join path check on the URL as httpx
+  will send it;
 - _select_forwarded_generic_response_headers: the WIDER allowlist forwards
   Location/caching/download headers but DROPS Set-Cookie/HSTS/CSP/framing;
 - _generic_tls_verify: true|false|path resolution;
@@ -32,6 +35,7 @@ from auth_server.server import (  # noqa: E402
     _GATEWAY_SET_SECURITY_HEADERS,
     _assert_generic_authorization_not_gateway_cred,
     _assert_outbound_host_pinned,
+    _assert_outbound_path_confined,
     _bearer_value,
     _build_generic_outbound_url,
     _effective_ingress_gateway_credential,
@@ -51,6 +55,34 @@ from auth_server.server import (  # noqa: E402
 from registry.common.log_redaction import redact_url  # noqa: E402
 
 pytestmark = pytest.mark.unit
+
+# Caller sub-paths (as uvicorn delivers them, decoded once) the builder refuses.
+_REFUSED_SUBPATHS: list[str] = [
+    "%2e%2e/admin",
+    "%2E%2e/admin",
+    ".%2e/admin",
+    "%2e./admin",
+    "..%2fadmin",
+    "%2e%2e%2fadmin",
+    "%252e%252e/admin",
+    "%5c..%5cadmin",
+    "a\\..\\admin",
+    "./admin",
+    "x/%2e%2e/%2e%2e/admin",
+    "x?tenant=other",
+    "x#",
+    "a\x00b",
+]
+
+# Ordinary caller sub-paths the builder appends unchanged.
+_ALLOWED_SUBPATHS: list[str] = [
+    "reports/2024",
+    "a/.hidden",
+    "a/..b",
+    ".well-known/x",
+    "v1.2/x",
+    "file.tar.gz",
+]
 
 
 class TestGenericHopHeaderStrip:
@@ -179,6 +211,40 @@ class TestBuildOutboundUrl:
             )
         assert e.value.status_code == 400
 
+    @pytest.mark.parametrize("subpath", _REFUSED_SUBPATHS)
+    def test_encoded_dot_segment_and_delimiters_rejected(self, subpath):
+        with pytest.raises(HTTPException) as e:
+            _build_generic_outbound_url(
+                "https://b/v1", f"skills/proxy-demo/{subpath}", "skills/proxy-demo"
+            )
+        assert e.value.status_code == 400
+        assert e.value.detail == "Illegal sub-path"
+
+    @pytest.mark.parametrize("subpath", _ALLOWED_SUBPATHS)
+    def test_ordinary_subpaths_unchanged(self, subpath):
+        url = _build_generic_outbound_url(
+            "https://b/v1?tenant=acme", f"skills/proxy-demo/{subpath}", "skills/proxy-demo"
+        )
+        assert url == f"https://b/v1/{subpath}?tenant=acme"
+
+    def test_question_mark_cannot_override_registered_query(self):
+        """Before the fix this built /v1/x?tenant=other&?tenant=acme, so the
+        caller's value came first."""
+        with pytest.raises(HTTPException) as e:
+            _build_generic_outbound_url(
+                "https://b/v1?tenant=acme", "skills/proxy-demo/x?tenant=other&", "skills/proxy-demo"
+            )
+        assert e.value.status_code == 400
+
+    def test_hash_cannot_drop_registered_query(self):
+        """Before the fix this built /v1/x#?tenant=acme, and httpx never sends a
+        fragment, so the registered query was lost."""
+        with pytest.raises(HTTPException) as e:
+            _build_generic_outbound_url(
+                "https://b/v1?tenant=acme", "skills/proxy-demo/x#", "skills/proxy-demo"
+            )
+        assert e.value.status_code == 400
+
     def test_scheme_in_subpath_rejected(self):
         with pytest.raises(HTTPException) as e:
             _build_generic_outbound_url(
@@ -218,6 +284,50 @@ class TestAssertHostPinned:
     def test_different_port_rejected(self):
         with pytest.raises(HTTPException) as e:
             _assert_outbound_host_pinned("https://b.example:9000/", "https://b.example:443/")
+        assert e.value.status_code == 400
+
+
+class TestAssertOutboundPathConfined:
+    def test_root_passes(self):
+        _assert_outbound_path_confined("https://b.example/api", "https://b.example/api")
+
+    def test_subpath_passes(self):
+        _assert_outbound_path_confined("https://b.example/api/x/y", "https://b.example/api")
+
+    def test_trailing_slash_base_passes(self):
+        _assert_outbound_path_confined("https://b.example/api/x", "https://b.example/api/")
+
+    def test_host_root_base_passes_any_subpath(self):
+        _assert_outbound_path_confined("https://b.example/x", "https://b.example/")
+
+    def test_registered_query_passes(self):
+        _assert_outbound_path_confined(
+            "https://b.example/api/x?tenant=acme", "https://b.example/api?tenant=acme"
+        )
+
+    @pytest.mark.parametrize(
+        "outbound",
+        [
+            "https://b.example/api/../admin",
+            "https://b.example/api/%2e%2e/admin",
+            "https://b.example/api/%2E%2E/admin",
+            "https://b.example/api/.%2e/admin",
+            "https://b.example/api/..%2fadmin",
+            "https://b.example/api/%5c..",
+            "https://b.example/api-other/x",
+            "https://b.example/admin",
+            "https://b.example/api/x#frag",
+        ],
+    )
+    def test_escaping_outbound_url_rejected(self, outbound):
+        with pytest.raises(HTTPException) as e:
+            _assert_outbound_path_confined(outbound, "https://b.example/api")
+        assert e.value.status_code == 400
+        assert e.value.detail == "Proxy target path mismatch"
+
+    def test_unparseable_outbound_url_rejected_with_400(self):
+        with pytest.raises(HTTPException) as e:
+            _assert_outbound_path_confined("https://b.example/api/a\x00b", "https://b.example/api")
         assert e.value.status_code == 400
 
 

@@ -397,6 +397,8 @@ sanitizer that isn't called) is equivalent to no check.
 - **A service that keeps a mirrored record in step must write only the fields it owns.** The OpenAPI MCP service read the whole `ServerInfo`, merged its own fields and wrote the snapshot back. An admin's disable or tool block that landed between the read and the write was undone. Use `server_service.update_server(..., updated_fields=[...])`, and treat a `False` return as a failed write.
 - **Refuse external references in an admitted document; do not rely on a library to ignore them.** An OpenAPI spec can carry `$ref` values that name a URL or a local file. FastMCP and openapi-core refuse them today (probed 2026-11-14: no request was made at conversion, listing or call), but that is library behavior a later version could change into an unguarded fetch or a file read. The registry's spec checks therefore refuse every `$ref` that is not a local `#/...` pointer before the spec is stored or converted, with a test that does not depend on the library. Apply the same rule to any document format with includes or references (JSON Schema, YAML includes, XML entities).
 
+- **Confine the path, not only the host.** The generic proxy hop appends the caller's sub-path to an entity's pinned upstream URL. Its two path checks refused only a literal `..` segment. nginx decodes the client path once and, on a `proxy_pass` with a URI part, re-escapes `%` before forwarding; uvicorn then decodes once more. A client that sends `%252e%252e` therefore reaches the handler with the text `%2e%2e`, which passes a literal check, and a backend that decodes the path resolves it as `..` while the request still carries the entity's stored upstream headers. The host check after the build compared scheme, host and port only, so nothing looked at the path. A `?` or `#` in the sub-path (sent as `%3F` or `%23`) also landed in the outbound path unescaped, which moved caller text into the query or pushed the registered query into a fragment. Check the caller's part of the path, never the registered prefix, with `decoded_subpath_reject_reason`: it refuses any `%` left after the one decode, `.` and `..` segments in plain and encoded form, backslashes, control characters, `?` and `#`. After building the URL, parse it as httpx will send it and check its path against the base path on a segment boundary (`_assert_outbound_path_confined` in `auth_server/server.py`). Keep one definition of a dot segment: `DOT_SEGMENT_RE` and `path_escapes_base` in `registry/utils/url_guard.py`, which the openapi-mcp transport and the OpenAPI spec check use too.
+
 ## Injection (nginx config generation, NoSQL/regex)
 
 - **Sanitize at EVERY interpolation site AND validate at the source.** A
@@ -1301,7 +1303,9 @@ the drift between copies is the hole.
   re-validated per redirect). IP category policy plus literal/tunnel unwrapping
   live in `registry/utils/url_guard.py`; URL identity uses
   `normalize_url_identity()`, and safe URL logging uses
-  `registry.common.log_redaction.redact_url()`. Pick the profile:
+  `registry.common.log_redaction.redact_url()`. Dot segments in a URL path go
+  through `path_escapes_base()`, and a caller sub-path appended to a pinned
+  upstream goes through `decoded_subpath_reject_reason()`. Pick the profile:
   `SKILL_PROFILE` (skill/doc fetches), `PROXY_PROFILE` (server/agent targets,
   including the auth server's MCP proxy hop via `proxy_profile_for_mcp_hop`),
   `FEDERATION_PROFILE` (credentialed federation), or the HTTPS-only empty-
