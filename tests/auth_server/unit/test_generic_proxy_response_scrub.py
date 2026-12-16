@@ -133,7 +133,9 @@ class TestBufferedPath:
 
     def test_response_without_an_echo_is_unchanged(self):
         content = b'{"ok": true}'
-        upstream = httpx.Response(200, headers={"content-type": "application/json"}, content=content)
+        upstream = httpx.Response(
+            200, headers={"content-type": "application/json"}, content=content
+        )
         resp = _buffered_get(upstream, has_upstream_auth=True, vended_value=STORED_KEY)
         assert resp.content == content
 
@@ -168,7 +170,7 @@ async def _stream(response: httpx.Response, echo_forms: tuple[bytes, ...]):
 
 class TestStreamingPath:
     async def test_key_split_across_chunks_is_removed(self):
-        event = f"data: {{\"next\": \"?api_key={STORED_KEY}\"}}\n\n".encode()
+        event = f'data: {{"next": "?api_key={STORED_KEY}"}}\n\n'.encode()
         cut = event.index(STORED_KEY.encode()) + 5
         upstream = httpx.Response(
             200,
