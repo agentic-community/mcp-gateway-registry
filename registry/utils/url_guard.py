@@ -1127,6 +1127,73 @@ def normalize_url_identity(url: str) -> str:
     return urlunsplit((scheme, netloc, parsed.path or "/", parsed.query, ""))
 
 
+# A "." or ".." segment, plain or percent-encoded, between separators that may
+# also be encoded. A backend that decodes the path could resolve it out of the
+# base path the gateway appended it to.
+DOT_SEGMENT_RE: re.Pattern[str] = re.compile(
+    r"(^|/|%2f)(\.|%2e){1,2}(/|%2f|$)",
+    re.IGNORECASE,
+)
+
+
+def path_escapes_base(
+    path: str,
+) -> bool:
+    """Return True when a URL path could resolve outside the base it is appended to.
+
+    Catches "." and ".." segments, plain or percent-encoded, with "/" or "%2f"
+    separators, and a backslash in either form, which some servers treat as "/".
+    Works on a raw path (encoding intact) or a decoded one. A segment that only
+    contains dots among other characters (".well-known", "..b", "v1.2") passes.
+
+    Args:
+        path: The path, or the part of it after a trusted prefix.
+
+    Returns:
+        True if the path must be refused.
+    """
+    if DOT_SEGMENT_RE.search(path):
+        return True
+    return "\\" in path or "%5c" in path.lower()
+
+
+def decoded_subpath_reject_reason(
+    subpath: str,
+) -> str | None:
+    """Return why a caller sub-path is unsafe to append to a pinned upstream, or None.
+
+    The sub-path is the caller's part of a request path that the ASGI server
+    already decoded once. In front of the generic proxy hop, nginx decodes the
+    client path and re-escapes "%" before forwarding, and uvicorn decodes once
+    more, so a "%" left in the result means the client encoded the path twice.
+    Appending it would deliver that second layer to the backend as a live escape
+    such as "%2e%2e". A "?" or "#" would move part of the path into the query or
+    the fragment of the outbound URL. A control character (decoded from "%00",
+    "%0a" and the like) has no place in a URL path.
+
+    Args:
+        subpath: The caller's part of the path, after the registered prefix.
+
+    Returns:
+        A short reason for the log line, or None when the sub-path is safe.
+
+    Example:
+        >>> decoded_subpath_reject_reason("%2e%2e/admin")
+        'percent-encoded character'
+        >>> decoded_subpath_reject_reason("reports/2024") is None
+        True
+    """
+    if "%" in subpath:
+        return "percent-encoded character"
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in subpath):
+        return "control character"
+    if path_escapes_base(subpath):
+        return "dot segment or backslash"
+    if "?" in subpath or "#" in subpath:
+        return "query or fragment delimiter"
+    return None
+
+
 def _normalized_registered_path(path: str | None) -> str:
     """Normalize a registry path for exact built-in identity matching."""
     clean = (path or "").strip("/")

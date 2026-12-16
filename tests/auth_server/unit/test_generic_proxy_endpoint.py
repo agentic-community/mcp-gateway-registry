@@ -340,6 +340,62 @@ class TestUpstreamAuthVend:
         assert forwarded["x-api-key"] == "secret"
 
 
+class TestEncodedSubpathRefused:
+    """A double-encoded dot segment, or a "?" or "#" in the sub-path, never
+    reaches the upstream and never triggers a credential vend. The token
+    dependency is overridden, so these exercise the handler's own checks.
+
+    Behind nginx, uvicorn hands the handler the client path decoded once, so a
+    client's "%252e%252e" arrives as "%2e%2e". TestClient decodes twice (httpx
+    decodes URL.path, then Starlette unquotes it), so each request below carries
+    one more layer, and the test records the entity_path the handler received to
+    prove it is the once-decoded form.
+    """
+
+    @pytest.mark.parametrize("method", ["GET", "POST", "DELETE"])
+    @pytest.mark.parametrize(
+        ("request_subpath", "handler_subpath"),
+        [
+            ("%25252e%25252e/admin", "%2e%2e/admin"),
+            ("%25252E%25252e/admin", "%2E%2e/admin"),
+            ("..%25252fadmin", "..%2fadmin"),
+            ("%25255c..%25255cadmin", "%5c..%5cadmin"),
+            ("x%253Ftenant=other", "x?tenant=other"),
+            ("x%2523", "x#"),
+        ],
+    )
+    def test_unsafe_subpath_never_reaches_upstream(self, method, request_subpath, handler_subpath):
+        app.dependency_overrides[verify_generic_proxy_token] = _override_claims_upstream_auth(
+            upstream="https://backend.example/v1?tenant=acme", server="skills/proxy-demo"
+        )
+        vend_calls = []
+        seen_paths = []
+        real_build = server_module._build_generic_outbound_url
+
+        async def _vend_must_not_run(*a, **kw):
+            vend_calls.append(a)
+            return ({"X-Api-Key": "secret"}, [])
+
+        def _must_not_call(*a, **kw):
+            raise AssertionError("upstream client must not be created for an unsafe sub-path")
+
+        def _recording_build(upstream_url, entity_path, *rest):
+            seen_paths.append(entity_path)
+            return real_build(upstream_url, entity_path, *rest)
+
+        with (
+            patch.object(server_module, "_generic_proxy_feature_active", True),
+            patch.object(server_module, "_vend_generic_upstream_headers", _vend_must_not_run),
+            patch.object(server_module, "_build_generic_outbound_url", _recording_build),
+            patch("auth_server.server.guarded_async_client", _must_not_call),
+        ):
+            client = TestClient(app)
+            resp = client.request(method, f"/proxy/skill/skills/proxy-demo/{request_subpath}")
+        assert seen_paths == [f"skills/proxy-demo/{handler_subpath}"]
+        assert resp.status_code == 400
+        assert vend_calls == []
+
+
 class TestRequestBodyReadError:
     def test_body_read_failure_returns_400(self):
         """request.body() raising -> 400 'Invalid request body'."""

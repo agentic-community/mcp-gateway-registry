@@ -11,7 +11,6 @@ pinning and the metadata-address block all stay in ``url_guard.py``.
 import base64
 import json
 import logging
-import re
 from dataclasses import dataclass
 from urllib.parse import (
     quote,
@@ -51,10 +50,6 @@ REDACTED: bytes = b"[REDACTED]"
 # Shorter values are not redacted: they would match ordinary text everywhere.
 MIN_REDACT_CHARS: int = 6
 
-# A dot segment, plain or percent-encoded, between separators that may also be
-# encoded. A backend that decodes the path could resolve it out of the target's
-# base path, so such a URL is refused before any credential is attached.
-_DOT_SEGMENT_RE: re.Pattern[str] = re.compile(r"(^|/|%2f)(\.|%2e){1,2}(/|%2f|$)", re.IGNORECASE)
 _DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
 
 # Backends are asked for uncompressed responses, and a compressed one is refused
@@ -126,7 +121,9 @@ def _within_base(
     if _origin(url) != _origin(base):
         return False
     raw_path = url.raw_path.split(b"?", 1)[0].decode("ascii", "replace")
-    if _DOT_SEGMENT_RE.search(raw_path) or "\\" in raw_path or "%5c" in raw_path.lower():
+    # A dot segment or backslash in any encoding could leave the base path once
+    # the backend decodes it, so the URL is refused before a credential is attached.
+    if url_guard.path_escapes_base(raw_path):
         return False
     root = base.path.rstrip("/")
     return not root or url.path == root or url.path.startswith(root + "/")

@@ -175,8 +175,10 @@ from registry.utils.logging_setup import setup_logging as _setup_logging
 from registry.utils.request_utils import get_client_ip
 from registry.utils.url_guard import (
     PROXY_PROFILE,
+    decoded_subpath_reject_reason,
     guarded_async_client,
     is_builtin_airegistry_tools_outbound_url,
+    path_escapes_base,
 )
 
 # Let setup_logging resolve the file path from settings.log_dir /
@@ -850,6 +852,13 @@ def _registered_proxy_url_matches(
     way first (decoded once, slashes merged, dot-segments resolved; the trailing
     slash kept, as in ``$uri``). Otherwise ``//jira/mcp``, which nginx routes to
     ``/jira/``, would be refused here.
+
+    Like nginx, this decodes only once, so a double-encoded dot segment
+    (``/jira/%252e%252e/other/mcp``) still matches ``/jira/``. That is an
+    authorization match only. The hop that sends the request enforces the
+    path: ``/mcp-proxy`` requires the exact registered path plus one transport
+    segment, and the generic hop refuses the sub-path with
+    ``decoded_subpath_reject_reason``.
     """
     if not registered_path.startswith("/") or not registered_path.strip("/"):
         return False
@@ -11257,6 +11266,39 @@ def _assert_outbound_host_pinned(
         raise HTTPException(status_code=400, detail="Proxy target host mismatch")
 
 
+def _assert_outbound_path_confined(
+    outbound_url: str,
+    pinned_upstream: str,
+) -> None:
+    """Assert the URL httpx will send stays under the pinned base path.
+
+    The host check above does not look at the path. Parse both URLs the way
+    httpx will send them (httpx resolves literal dot segments when it parses),
+    then refuse the outbound URL when its raw path still holds a dot segment or
+    a backslash in any encoding, when its path leaves the base path on a segment
+    boundary, or when it has a fragment the registered URL did not have. The
+    raw-path check covers the registered part too, so a target URL that itself
+    holds an encoded dot segment is refused; registration never needs one. The log
+    line names the base path only: the full URL can carry the registered query,
+    which may hold an operator key. Raises 400.
+    """
+    try:
+        out = httpx.URL(outbound_url)
+        base = httpx.URL(pinned_upstream)
+    except httpx.InvalidURL as exc:
+        logger.warning("generic_proxy: outbound URL could not be parsed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=400, detail="Proxy target path mismatch") from exc
+    raw_path = out.raw_path.split(b"?", 1)[0].decode("ascii", "replace")
+    base_path = base.path.rstrip("/")
+    inside = not base_path or out.path == base_path or out.path.startswith(base_path + "/")
+    if path_escapes_base(raw_path) or not inside or out.fragment != base.fragment:
+        logger.warning(
+            "generic_proxy: outbound path left the pinned base (base_path=%r)",
+            base_path,
+        )
+        raise HTTPException(status_code=400, detail="Proxy target path mismatch")
+
+
 def _build_generic_outbound_url(
     upstream_url: str,
     entity_path: str,
@@ -11271,9 +11313,11 @@ def _build_generic_outbound_url(
     appended in their original order, including duplicate and blank values.
 
     Confinement (SSRF): the sub-path is the route's entity_path with the bound
-    registered prefix removed. Reject any sub-path segment that is '..' or that
-    contains a scheme ('://') or userinfo ('@') before appending, then assert
-    post-build host equality at the call site. The pinned host is never replaced.
+    registered prefix removed. Before appending, reject a sub-path that
+    ``decoded_subpath_reject_reason`` refuses (a leftover ``%``, a dot segment in
+    any encoding, a backslash, a control character, ``?`` or ``#``) or that contains a scheme
+    (``://``) or userinfo (``@``). The call site then asserts the built URL's
+    host and path. The pinned host is never replaced.
     """
     norm_route = entity_path.strip("/")
     norm_bound = bound_registered_path.strip("/")
@@ -11284,9 +11328,13 @@ def _build_generic_outbound_url(
     else:
         raise HTTPException(status_code=400, detail="Entity path outside bound prefix")
 
-    if sub and (".." in sub.split("/") or "://" in sub or "@" in sub):
-        logger.warning("generic_proxy: illegal sub-path %r", sub)
-        raise HTTPException(status_code=400, detail="Illegal sub-path")
+    if sub:
+        reason = decoded_subpath_reject_reason(sub)
+        if reason is None and ("://" in sub or "@" in sub):
+            reason = "scheme or userinfo"
+        if reason:
+            logger.warning("generic_proxy: illegal sub-path (%s): %r", reason, sub[:200])
+            raise HTTPException(status_code=400, detail="Illegal sub-path")
 
     parsed = urllib.parse.urlsplit(upstream_url)
     outbound_path = parsed.path
@@ -11662,6 +11710,7 @@ async def generic_proxy(
         request.query_params.multi_items(),
     )
     _assert_outbound_host_pinned(outbound_url, upstream_url)
+    _assert_outbound_path_confined(outbound_url, upstream_url)
 
     try:
         request_body = await request.body()

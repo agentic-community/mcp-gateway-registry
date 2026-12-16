@@ -28,6 +28,35 @@ from auth_server.internal_request_token import (
 
 _SECRET = "test-secret-key-for-testing-only"
 
+# Caller sub-paths (as uvicorn delivers them, decoded once) that must be refused.
+_REFUSED_SUBPATHS: list[str] = [
+    "%2e%2e",
+    "%2E%2e",
+    ".%2e",
+    "%2e.",
+    "..%2fadmin",
+    "%2e%2e%2fadmin",
+    "%252e%252e",
+    "%5c..%5cadmin",
+    "a\\b",
+    ".",
+    "x/%2e%2e/%2e%2e",
+    "x?tenant=other",
+    "x#",
+    "a\x00b",
+]
+
+# Ordinary caller sub-paths that must keep working.
+_ALLOWED_SUBPATHS: list[str] = [
+    "reports/2024",
+    "a/.hidden",
+    "a/..b",
+    ".well-known/x",
+    "v1.2/x",
+    "file.tar.gz",
+    "with space",
+]
+
 
 def _request(headers, entity_type="skill", entity_path="skills/proxy-demo", method="GET"):
     lower = {k.lower(): v for k, v in headers.items()}
@@ -133,6 +162,23 @@ class TestVerifyAccept:
     async def test_matching_non_get_method_accepted(self):
         tok = _token(method="PATCH")
         req = _request({"X-Internal-Token-Generic": tok}, method="PATCH")
+        await verify_generic_proxy_token(req)
+
+    @pytest.mark.parametrize("subpath", _ALLOWED_SUBPATHS)
+    async def test_ordinary_subpaths_accepted(self, subpath):
+        tok = _token(registered_path="skills/proxy-demo")
+        req = _request(
+            {"X-Internal-Token-Generic": tok},
+            entity_path=f"skills/proxy-demo/{subpath}",
+        )
+        await verify_generic_proxy_token(req)
+        assert req.state.generic_proxy_claims["server"] == "skills/proxy-demo"
+
+    async def test_registered_prefix_is_not_checked(self):
+        """Only the caller's part is checked, so a registered path holding "%"
+        or "." keeps working."""
+        tok = _token(registered_path="skills/v1.2%20demo")
+        req = _request({"X-Internal-Token-Generic": tok}, entity_path="skills/v1.2%20demo")
         await verify_generic_proxy_token(req)
 
 
@@ -272,6 +318,30 @@ class TestVerifyReject:
         with pytest.raises(HTTPException) as e:
             await verify_generic_proxy_token(req)
         assert e.value.status_code == 401
+
+    @pytest.mark.parametrize("subpath", _REFUSED_SUBPATHS)
+    async def test_encoded_dot_segment_and_delimiters_rejected(self, subpath):
+        """A client that double-encodes a dot segment (%252e%252e) reaches the hop
+        as %2e%2e, which a decoding backend resolves as "..". It and the other
+        unsafe forms are refused before any credential is vended."""
+        tok = _token(registered_path="skills/proxy-demo")
+        req = _request(
+            {"X-Internal-Token-Generic": tok},
+            entity_path=f"skills/proxy-demo/{subpath}/secret",
+        )
+        with pytest.raises(HTTPException) as e:
+            await verify_generic_proxy_token(req)
+        assert e.value.status_code == 401
+        assert e.value.detail == "Illegal path segment"
+        assert not hasattr(req.state, "generic_proxy_claims")
+
+    async def test_encoded_escape_outside_prefix_reports_prefix_mismatch(self):
+        tok = _token(registered_path="skills/proxy-demo")
+        req = _request({"X-Internal-Token-Generic": tok}, entity_path="skills/other/%2e%2e")
+        with pytest.raises(HTTPException) as e:
+            await verify_generic_proxy_token(req)
+        assert e.value.status_code == 401
+        assert e.value.detail == "Entity path claim/path mismatch"
 
 
 class TestClaimOverrideProtection:
