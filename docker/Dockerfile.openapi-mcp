@@ -51,6 +51,7 @@ COPY --chown=appuser:appuser registry/utils/branding_files.py     /app/registry/
 COPY --chown=appuser:appuser registry/utils/logging_setup.py      /app/registry/utils/logging_setup.py
 COPY --chown=appuser:appuser registry/common/__init__.py          /app/registry/common/__init__.py
 COPY --chown=appuser:appuser registry/common/log_redaction.py     /app/registry/common/log_redaction.py
+COPY --chown=appuser:appuser registry/common/response_redaction.py /app/registry/common/response_redaction.py
 COPY --chown=appuser:appuser registry/common/secret_key.py        /app/registry/common/secret_key.py
 COPY --chown=appuser:appuser registry/auth/__init__.py            /app/registry/auth/__init__.py
 COPY --chown=appuser:appuser registry/auth/openapi_mcp_sync.py    /app/registry/auth/openapi_mcp_sync.py

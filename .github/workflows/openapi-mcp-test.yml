@@ -13,6 +13,7 @@ on:
       - 'registry/utils/url_guard.py'
       - 'registry/utils/branding_files.py'
       - 'registry/common/log_redaction.py'
+      - 'registry/common/response_redaction.py'
       - 'registry/common/secret_key.py'
       - 'registry/exceptions.py'
       - 'registry/auth/openapi_mcp_sync.py'
@@ -22,6 +23,7 @@ on:
     paths:
       - 'servers/openapi-mcp/**'
       - 'registry/utils/url_guard.py'
+      - 'registry/common/response_redaction.py'
       - 'registry/auth/openapi_mcp_sync.py'
   workflow_dispatch:
 

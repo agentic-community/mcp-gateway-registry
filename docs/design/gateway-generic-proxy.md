@@ -225,6 +225,10 @@ sequenceDiagram
 5. **Response shaping.** A response-header allowlist drops `Set-Cookie`/HSTS/CSP/
    framing; the gateway sets its own security headers. Body is read bounded
    (`gateway_generic_client_max_body_size` / `gateway_generic_max_concurrency`).
+   When the hop attached vended upstream headers, every form of their values is
+   replaced with `[REDACTED]` in the body and the forwarded headers
+   (`registry/common/response_redaction.py`, shared with the OpenAPI MCP bridge);
+   a streaming route then reads the body decoded and redacts chunk by chunk.
 
 ### Failure shapes
 

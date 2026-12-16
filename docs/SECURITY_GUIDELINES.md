@@ -1303,7 +1303,10 @@ the drift between copies is the hole.
   re-validated per redirect). IP category policy plus literal/tunnel unwrapping
   live in `registry/utils/url_guard.py`; URL identity uses
   `normalize_url_identity()`, and safe URL logging uses
-  `registry.common.log_redaction.redact_url()`. Dot segments in a URL path go
+  `registry.common.log_redaction.redact_url()`. A credential the gateway
+  attached is scrubbed from the response with
+  `registry/common/response_redaction.py` (`secret_forms`, `redact`,
+  `StreamRedactor` for streamed bodies). Dot segments in a URL path go
   through `path_escapes_base()`, and a caller sub-path appended to a pinned
   upstream goes through `decoded_subpath_reject_reason()`. Pick the profile:
   `SKILL_PROFILE` (skill/doc fetches), `PROXY_PROFILE` (server/agent targets,
