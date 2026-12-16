@@ -154,8 +154,8 @@ uv run --project agents python agents/agent.py --prompt "What time is it in Toky
 # Use specific model provider
 uv run --project agents python agents/agent.py --provider anthropic --prompt "Get the current time"
 
-# Use Amazon Bedrock
-uv run --project agents python agents/agent.py --provider bedrock --model anthropic.claude-3-5-sonnet-20240620-v1:0 \
+# Use Amazon Bedrock with a specific model (default: us.anthropic.claude-opus-5-5)
+uv run --project agents python agents/agent.py --provider bedrock --model us.anthropic.claude-sonnet-5-5 \
   --prompt "What tools are available?"
 ```
 

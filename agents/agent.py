@@ -100,6 +100,10 @@ logger = logging.getLogger(__name__)
 SDK_DEFAULT_TIMEOUT_SECONDS: float = 30.0
 SDK_DEFAULT_SSE_READ_TIMEOUT_SECONDS: float = 300.0
 
+# Default model per provider, used when --model is not given.
+DEFAULT_BEDROCK_MODEL: str = "us.anthropic.claude-opus-5-5"
+DEFAULT_ANTHROPIC_MODEL: str = "claude-opus-5-5"
+
 # Global registry client instance (initialized in main)
 registry_client: RegistryClient | None = None
 
@@ -417,8 +421,11 @@ Examples:
     parser.add_argument(
         "--model",
         type=str,
-        default="us.anthropic.claude-3-7-sonnet-20250219-v1:0",
-        help="Model ID to use",
+        default=None,
+        help=(
+            f"Model ID to use (default: {DEFAULT_BEDROCK_MODEL} for bedrock, "
+            f"{DEFAULT_ANTHROPIC_MODEL} for anthropic)"
+        ),
     )
 
     # Prompt arguments
@@ -842,6 +849,30 @@ def load_system_prompt():
         """
 
 
+def _message_text(
+    content: Any,
+) -> str:
+    """Return only the text of a model message.
+
+    Newer Claude models return a list of content blocks (thinking blocks plus
+    text blocks) instead of a plain string. Thinking blocks carry a signature
+    that is only valid in the exact conversation that produced them, so only
+    the text is printed and kept in the conversation history.
+    """
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return str(content)
+
+    parts = []
+    for block in content:
+        if isinstance(block, str):
+            parts.append(block)
+        elif isinstance(block, dict) and block.get("type") == "text":
+            parts.append(block.get("text", ""))
+    return "\n".join(parts)
+
+
 def print_agent_response(
     response_dict: dict[str, Any],
     verbose: bool = False,
@@ -867,9 +898,9 @@ def print_agent_response(
         message_type = type(message).__name__
 
         if "AIMessage" in message_type:
-            content = getattr(message, "content", None)
-            if content:
-                print("\n" + str(content), flush=True)
+            text = _message_text(getattr(message, "content", None))
+            if text:
+                print("\n" + text, flush=True)
             break
 
 
@@ -942,7 +973,7 @@ class InteractiveAgent:
         if response and "messages" in response:
             for message in reversed(response["messages"]):
                 if "AIMessage" in type(message).__name__:
-                    ai_content = getattr(message, "content", str(message))
+                    ai_content = _message_text(getattr(message, "content", str(message)))
                     self.conversation_history.append({"role": "assistant", "content": ai_content})
                     break
 
@@ -1027,6 +1058,7 @@ async def main():
     # Show startup info
     print_step(f"Registry: {args.mcp_registry_url}")
     print_step(f"Provider: {args.provider}")
+    args.model = _resolve_model_id(args.provider, args.model)
     print_step(f"Model: {args.model}")
 
     # Initialize model
@@ -1085,6 +1117,18 @@ async def main():
         traceback.print_exc()
 
 
+def _resolve_model_id(
+    provider: str,
+    model_id: str | None,
+) -> str:
+    """Return the model ID to use, falling back to the provider's default."""
+    if model_id:
+        return model_id
+    if provider == "anthropic":
+        return DEFAULT_ANTHROPIC_MODEL
+    return DEFAULT_BEDROCK_MODEL
+
+
 def _create_model(
     provider: str,
     model_id: str,
@@ -1099,7 +1143,6 @@ def _create_model(
         return ChatAnthropic(
             model=model_id,
             api_key=api_key,
-            temperature=0,
             max_tokens=8192,
         )
 
@@ -1108,7 +1151,6 @@ def _create_model(
     return ChatBedrock(
         model_id=model_id,
         region_name=aws_region,
-        temperature=0,
         max_tokens=8192,
     )
 
