@@ -40,6 +40,9 @@ dependencies = [
     "typing-extensions>=4.8.0",
     "httpcore[asyncio]>=1.0.9",
     "pyyaml>=6.0.0",
+    # Imported directly by cli/agentcore and the AgentCore federation client; it used to
+    # arrive only through langchain-core.
+    "tenacity>=9.0.0",
     "matplotlib>=3.10.5",
     "psutil>=6.1.0",
     "email-validator>=2.2.0",
