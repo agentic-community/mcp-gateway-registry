@@ -17,6 +17,7 @@ import pytest
 from registry.auth.asset_permissions import (
     accessible_resources_for,
     asset_scope_name,
+    grant_list_allows,
     user_has_asset_permission,
 )
 
@@ -100,6 +101,92 @@ class TestUserHasAssetPermission:
         assert not user_has_asset_permission(
             "custom_entity", "list", "dataset", ctx, type_name="dataset"
         )
+
+
+def _agent_ctx(
+    grants: list,
+) -> dict:
+    return {"is_admin": False, "ui_permissions": {"modify_agent": grants}}
+
+
+@pytest.mark.unit
+class TestPathKeyedAgentGrants:
+    """Agent grants name the agent path in either slash form, never the name (#2180)."""
+
+    def test_grant_with_leading_slash_matches_path(self):
+        ctx = _agent_ctx(["/team/my-agent"])
+        assert user_has_asset_permission(
+            "agent", "modify", "My Agent", ctx, resource_path="/team/my-agent"
+        )
+
+    def test_grant_without_leading_slash_matches_path(self):
+        ctx = _agent_ctx(["team/my-agent"])
+        assert user_has_asset_permission(
+            "agent", "modify", "My Agent", ctx, resource_path="/team/my-agent"
+        )
+
+    def test_grant_with_trailing_slash_matches_path(self):
+        ctx = _agent_ctx(["/team/my-agent/"])
+        assert user_has_asset_permission(
+            "agent", "modify", "My Agent", ctx, resource_path="/team/my-agent"
+        )
+
+    def test_name_grant_does_not_match_when_path_given(self):
+        ctx = _agent_ctx(["My Agent"])
+        assert not user_has_asset_permission(
+            "agent", "modify", "My Agent", ctx, resource_path="/team/my-agent"
+        )
+
+    def test_name_equal_to_another_agents_path_does_not_match(self):
+        # Agent B is named "victim"; a grant for the agent at /victim must not cover B.
+        ctx = _agent_ctx(["/victim"])
+        assert not user_has_asset_permission(
+            "agent", "modify", "victim", ctx, resource_path="/other"
+        )
+
+    def test_path_suffix_does_not_match(self):
+        ctx = _agent_ctx(["my-agent"])
+        assert not user_has_asset_permission(
+            "agent", "modify", "My Agent", ctx, resource_path="/team/my-agent"
+        )
+
+    def test_path_prefix_does_not_match(self):
+        ctx = _agent_ctx(["/team"])
+        assert not user_has_asset_permission(
+            "agent", "modify", "My Agent", ctx, resource_path="/team/my-agent"
+        )
+
+    def test_empty_path_denies(self):
+        ctx = _agent_ctx(["", "/"])
+        assert not user_has_asset_permission("agent", "modify", "", ctx, resource_path="")
+
+    def test_all_grant_matches_any_path(self):
+        ctx = _agent_ctx(["all"])
+        assert user_has_asset_permission(
+            "agent", "modify", "My Agent", ctx, resource_path="/team/my-agent"
+        )
+
+    def test_server_grant_still_matches_name_only(self):
+        ctx = {"is_admin": False, "ui_permissions": {"modify_service": ["/currenttime"]}}
+        assert not user_has_asset_permission("server", "modify", "currenttime", ctx)
+
+
+@pytest.mark.unit
+class TestGrantListAllows:
+    """The shared matcher fails closed on anything but a list."""
+
+    def test_string_grant_is_not_a_substring_test(self):
+        assert not grant_list_allows("all-the-agents", "all")
+        assert not grant_list_allows("/team/my-agent", "x", "/team/my-agent")
+
+    def test_none_grant_denies(self):
+        assert not grant_list_allows(None, "x", "/x")
+
+    def test_non_string_entries_are_ignored(self):
+        assert not grant_list_allows([None, 1, {"p": "/x"}], "x", "/x")
+
+    def test_name_match_without_path(self):
+        assert grant_list_allows(["currenttime"], "currenttime")
 
 
 @pytest.mark.unit

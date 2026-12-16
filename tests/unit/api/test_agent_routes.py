@@ -327,25 +327,29 @@ class TestNormalizePath:
 class TestCheckAgentPermission:
     """Tests for _check_agent_permission helper function."""
 
-    def test_check_agent_permission_granted(self, mock_user_context):
+    @pytest.fixture
+    def agent(self) -> AgentCard:
+        return AgentCardFactory(name="Test Agent", path="/agents/test-agent")
+
+    def test_check_agent_permission_granted(self, mock_user_context, agent):
         """Passes when the user holds the AGENT scope for the action.
 
         The helper takes a logical action and resolves it to the agent scope
         (modify -> modify_agent). The fixture grants modify_agent: ["all"].
         """
         # Act & Assert (no exception raised)
-        _check_agent_permission("modify", "test-agent", mock_user_context)
+        _check_agent_permission("modify", agent, mock_user_context)
 
-    def test_check_agent_permission_denied(self, mock_user_context):
+    def test_check_agent_permission_denied(self, mock_user_context, agent):
         """Raises 403 when the user lacks the AGENT scope for the action."""
         # delete has no delete_agent grant in the fixture -> denied.
         with pytest.raises(HTTPException) as exc_info:
-            _check_agent_permission("delete", "test-agent", mock_user_context)
+            _check_agent_permission("delete", agent, mock_user_context)
 
         assert exc_info.value.status_code == status.HTTP_403_FORBIDDEN
         assert "permission" in str(exc_info.value.detail).lower()
 
-    def test_check_agent_permission_ignores_server_scope(self, mock_user_context):
+    def test_check_agent_permission_ignores_server_scope(self, mock_user_context, agent):
         """A SERVER scope must NOT satisfy an agent action (the bug this fixes).
 
         Granting only modify_service must not let the caller modify an agent;
@@ -355,10 +359,27 @@ class TestCheckAgentPermission:
         ctx = dict(mock_user_context)
         ctx["ui_permissions"] = {"modify_service": ["all"], "toggle_service": ["all"]}
         with pytest.raises(HTTPException) as exc_info:
-            _check_agent_permission("modify", "test-agent", ctx)
+            _check_agent_permission("modify", agent, ctx)
         assert exc_info.value.status_code == status.HTTP_403_FORBIDDEN
         with pytest.raises(HTTPException):
-            _check_agent_permission("toggle", "test-agent", ctx)
+            _check_agent_permission("toggle", agent, ctx)
+
+    @pytest.mark.parametrize("grant", ["/agents/test-agent", "agents/test-agent"])
+    @pytest.mark.parametrize("action", ["modify", "delete", "toggle"])
+    def test_path_grant_allows(self, mock_user_context, agent, grant, action):
+        """A grant naming the agent path, in either slash form, allows (#2180)."""
+        ctx = dict(mock_user_context)
+        ctx["ui_permissions"] = {f"{action}_agent": [grant]}
+        _check_agent_permission(action, agent, ctx)
+
+    @pytest.mark.parametrize("action", ["modify", "delete", "toggle"])
+    def test_name_grant_denied(self, mock_user_context, agent, action):
+        """A grant naming the agent display name no longer allows (#2180)."""
+        ctx = dict(mock_user_context)
+        ctx["ui_permissions"] = {f"{action}_agent": ["Test Agent"]}
+        with pytest.raises(HTTPException) as exc_info:
+            _check_agent_permission(action, agent, ctx)
+        assert exc_info.value.status_code == status.HTTP_403_FORBIDDEN
 
 
 @pytest.mark.unit
@@ -1859,19 +1880,16 @@ class TestDeleteAgent:
             assert response.status_code == status.HTTP_204_NO_CONTENT
 
     @pytest.mark.asyncio
-    async def test_delete_agent_narrow_grant_keyed_on_name(
+    async def test_delete_agent_narrow_grant_keyed_on_path(
         self, test_app, mock_user_context, sample_agent_card
     ):
-        """A narrow delete_agent grant is matched against the agent NAME.
+        """A narrow delete_agent grant is matched against the agent PATH.
 
-        Uniform with modify/toggle/batch, which all key the canonical
-        per-resource grant on the agent name (not the path). The grant here is the
-        bare name "test-agent" (NOT the path "/agents/test-agent"); the owner may
-        delete, proving the resolver keys on name. Pins the round-5 unification so
-        a regression back to path-keying would fail this test.
+        Uniform with modify/toggle/batch and with list_agents (issue #2180). The
+        grant here is the path as the group API stores it; the owner may delete.
         """
-        # Arrange: narrow grant by NAME (owner is testuser via the fixture card)
-        mock_user_context["ui_permissions"]["delete_agent"] = ["test-agent"]
+        # Arrange: narrow grant by PATH (owner is testuser via the fixture card)
+        mock_user_context["ui_permissions"]["delete_agent"] = ["/agents/test-agent"]
         with patch("registry.api.agent_routes.agent_service") as mock_agent_service:
             mock_agent_service.get_agent_info = AsyncMock(return_value=sample_agent_card)
             mock_agent_service.remove_agent = AsyncMock(return_value=True)
@@ -1881,6 +1899,24 @@ class TestDeleteAgent:
 
             # Assert
             assert response.status_code == status.HTTP_204_NO_CONTENT
+
+    @pytest.mark.asyncio
+    async def test_delete_agent_narrow_grant_by_name_denied(
+        self, test_app, mock_user_context, sample_agent_card
+    ):
+        """A delete_agent grant naming only the agent NAME is denied (issue #2180)."""
+        # Arrange: the fixture card is named "test-agent" at path /agents/test-agent
+        mock_user_context["ui_permissions"]["delete_agent"] = [sample_agent_card.name]
+        with patch("registry.api.agent_routes.agent_service") as mock_agent_service:
+            mock_agent_service.get_agent_info = AsyncMock(return_value=sample_agent_card)
+            mock_agent_service.remove_agent = AsyncMock(return_value=True)
+
+            # Act
+            response = test_app.delete("/agents/test-agent")
+
+            # Assert
+            assert response.status_code == status.HTTP_403_FORBIDDEN
+            mock_agent_service.remove_agent.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_delete_agent_owner_without_scope_denied(

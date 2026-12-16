@@ -11,7 +11,10 @@ from .access_resolver import (
     get_user_accessible_tools,  # noqa: F401 - re-exported for external callers
     resolve_scope_access,
 )
-from .asset_permissions import accessible_resources_for
+from .asset_permissions import (
+    accessible_resources_for,
+    grant_list_allows,
+)
 from .privileged_constants import ADMIN_ACTION_PREFIXES, is_admin_conferring_action
 from .proxied_token import (
     _api_auth_request_enabled,
@@ -258,26 +261,30 @@ async def get_ui_permissions_for_user(user_scopes: list[str]) -> dict[str, list[
 
 
 def user_has_ui_permission_for_service(
-    permission: str, service_name: str, user_ui_permissions: dict[str, list[str]]
+    permission: str,
+    service_name: str,
+    user_ui_permissions: dict[str, list[str]],
+    service_path: str | None = None,
 ) -> bool:
     """
     Check if user has a specific UI permission for a specific service.
+
+    Uses the shared per-asset matching rule (``grant_list_allows``): the grant
+    list holds "all" or equals ``service_name`` exactly. When ``service_path``
+    is given (agents), a grant must name that path instead, with or without
+    slashes, and the name is ignored (issue #2180).
 
     Args:
         permission: The UI permission to check (e.g., 'list_service', 'toggle_service')
         service_name: The service name to check permission for
         user_ui_permissions: User's UI permissions dict from get_ui_permissions_for_user()
+        service_path: The agent's registry path; servers and skills omit it
 
     Returns:
         True if user has the permission for the service, False otherwise
     """
-    if permission not in user_ui_permissions:
-        return False
-
-    allowed_services = user_ui_permissions[permission]
-
-    # Check if user has permission for all services or the specific service
-    has_permission = "all" in allowed_services or service_name in allowed_services
+    allowed_services = (user_ui_permissions or {}).get(permission)
+    has_permission = grant_list_allows(allowed_services, service_name, service_path)
 
     logger.debug(
         f"Permission check: {permission} for {service_name} = {has_permission} (allowed: {allowed_services})"

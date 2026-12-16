@@ -700,6 +700,26 @@ class TestUserHasUIPermissionForService:
             "register_service", "currenttime", permissions
         )
 
+    def test_string_grant_is_not_a_substring_test(self):
+        """A stored string must not match by substring (fail closed)."""
+        permissions = {"list_service": "currenttime-and-more"}
+
+        assert not user_has_ui_permission_for_service("list_service", "currenttime", permissions)
+
+    def test_agent_path_grant_matches_either_slash_form(self):
+        """With a path, the grant names the path and the name is ignored (#2180)."""
+        permissions = {"change_lifecycle_status": ["team/my-agent"]}
+
+        assert user_has_ui_permission_for_service(
+            "change_lifecycle_status", "My Agent", permissions, "/team/my-agent"
+        )
+        assert not user_has_ui_permission_for_service(
+            "change_lifecycle_status",
+            "team/my-agent",
+            {"change_lifecycle_status": ["My Agent"]},
+            "/team/my-agent",
+        )
+
 
 # =============================================================================
 # TEST: get_accessible_services_for_user
