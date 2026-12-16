@@ -1010,34 +1010,11 @@ To make a backend that does export spans appear under it, set `MCP_PROXY_PROPAGA
 
 It is off by default. With it off, the proxy sends the backend whatever `traceparent` the client sent and adds none of its own. Leave it off for backends you do not run: a trace id tells a third-party service that the call exists in your tracing system.
 
-**Behavior change for deployments with tracing on.** The `opentelemetry-instrument` wrapper auto-instruments httpx, which writes its own `traceparent` on every outgoing request. Before this setting existed, a deployment with `OTEL_EXPORTER_OTLP_ENDPOINT` set therefore sent a trace context to every backend. The proxy now suppresses that auto-instrumentation for the upstream call, so a backend receives a trace context only when the setting is on. If you relied on backend spans appearing under the gateway's, set `MCP_PROXY_PROPAGATE_TRACE_CONTEXT=true`.
+**Behavior change for deployments with tracing on.** The `opentelemetry-instrument` wrapper auto-instruments httpx, which writes its own `traceparent` on every outgoing request. Before this setting existed, a deployment with `OTEL_EXPORTER_OTLP_ENDPOINT` set therefore sent a trace context to every backend. The proxy now suppresses that auto-instrumentation for the upstream call, for sampled and unsampled requests alike, so a backend receives a trace context only when the setting is on. If you relied on backend spans appearing under the gateway's, set `MCP_PROXY_PROPAGATE_TRACE_CONTEXT=true`. The suppression also removes the httpx instrumentation's own `CLIENT` span and its `http.client.*` metrics for the upstream call. The gateway's `CLIENT` span described above takes the place of that span; for upstream latency use `mcpgw.upstream.duration_ms` rather than the httpx client duration metric.
 
 The setting has no effect when no tracer provider is configured. The parameter is listed in [unified-parameter-reference.md](unified-parameter-reference.md).
 
 **Who picks the trace id.** FastAPI continues a trace from a client's `traceparent`, and nginx passes that header to both `/validate` and `/mcp-proxy`. A caller can therefore choose the trace id its request's spans appear under, and its sampled flag. The span link added by the gateway is signed and cannot be forged, but the caller still decides which trace the `/validate` span sits in. Do not treat trace membership as proof of who made a request.
-
-### Which routes are covered
-
-Every MCP request goes through `/validate` and then `/mcp-proxy`, so every route is covered the same way:
-
-- **Direct routes** (`/<server>/mcp`): one `/validate` span and one `/mcp-proxy` span, with `mcpgw.route=direct`.
-- **Virtual servers**: one `/validate` span for the client's request, then one `/mcp-proxy` span for each backend the virtual router calls, with `mcpgw.route=virtual` and the backend's `mcpgw.server`. A merged `tools/list` produces several `/mcp-proxy` spans.
-- **Gateway-answered calls** (consent prompts, unsupported streaming methods): the `/mcp-proxy` span has `mcpgw.forward.outcome=local` and no upstream duration.
-- **Not covered:** non-MCP generic proxy requests get the authorization outcome only. A SaaS backend that exports no spans appears only as the gateway's `CLIENT` span and its `mcpgw.upstream.duration_ms`.
-
-### Linking `/validate` and `/mcp-proxy`
-
-nginx makes two HTTP requests for one MCP call, so the authorization span (`/validate`) and the forwarding span (`/mcp-proxy`) start as two traces unless the client sends a `traceparent` header. The gateway links them itself:
-
-- `/validate` signs its span's trace id, span id and sampling flag into the hop token as the `trace` claim (about 130 bytes of the 40 KiB token limit). The claim is signed, so a client cannot point the link at another trace.
-- `/mcp-proxy` adds a span link from its span to that `/validate` span. Open either one in your tracing backend and follow the link. A backend that does not show links can still join the two on `mcpgw.request.id`.
-- The link is a correlation aid only. Nothing authorizes on it, and a token without it (a rolling deploy) simply has no link.
-
-### The upstream call
-
-When the proxy forwards a request it opens a `CLIENT` span for the upstream call, as a child of the `/mcp-proxy` span. It is named for the MCP method (for example `tools/call`), with the tool name as the `gen_ai.tool.name` attribute. It carries the same MCP attributes, `mcpgw.forward.outcome`, `rpc.status_code` and `error.type`. Its duration runs from the start of the upstream call until the gateway has built its reply, so for the upstream time alone use `mcpgw.upstream.duration_ms`. A backend that exports no spans is still visible as this span.
-
-To make a backend that does export spans appear under it, set `MCP_PROXY_PROPAGATE_TRACE_CONTEXT=true` on the auth server. The proxy then sends the call span's `traceparent` to the backend, replacing the client's `traceparent` and `tracestate` (`baggage` is not changed). It is off by default. With it off, the proxy forwards whatever `traceparent` the client sent, as before. Leave it off for backends you do not run: the trace id tells a third-party service that the call exists in your tracing system. The setting has no effect when no tracer provider is configured. The parameter is listed in [unified-parameter-reference.md](unified-parameter-reference.md).
 
 ## Adding a graphical trace UI
 
