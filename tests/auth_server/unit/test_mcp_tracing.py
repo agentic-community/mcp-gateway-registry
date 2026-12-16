@@ -17,6 +17,7 @@ import pytest
 os.environ.setdefault("SECRET_KEY", "test-secret-key-that-is-definitely-long-enough-32b")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from opentelemetry import trace  # noqa: E402
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor  # noqa: E402
 from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor  # noqa: E402
 from opentelemetry.sdk.trace import TracerProvider  # noqa: E402
@@ -24,6 +25,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor  # noqa: E402
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (  # noqa: E402
     InMemorySpanExporter,
 )
+from opentelemetry.sdk.trace.sampling import ALWAYS_OFF, ALWAYS_ON  # noqa: E402
 from opentelemetry.trace import SpanKind, StatusCode  # noqa: E402
 
 import auth_server.server as server  # noqa: E402
@@ -825,6 +827,27 @@ class TestRecorderNeverFailsARequest:
             asyncio.run(server.mcp_proxy("x", request))
         assert finished == [None]
 
+    @pytest.mark.parametrize("size", [10, 200 * 1024])
+    def test_reply_not_classified_when_tracing_is_off(self, size: int) -> None:
+        import asyncio
+
+        from starlette.requests import Request
+        from starlette.responses import Response
+
+        async def _forwarded(server_name, request, mcp_trace):
+            mcp_trace.upstream_started()
+            mcp_trace.upstream_finished()
+            return Response(content=b"x" * size, media_type="application/json")
+
+        request = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
+        with (
+            patch.object(server, "_mcp_proxy_hop", _forwarded),
+            patch.object(server.McpSpanContext, "classify") as classify,
+            patch.object(server.asyncio, "to_thread") as to_thread,
+        ):
+            response = asyncio.run(server.mcp_proxy("x", request))
+        assert (response.status_code, classify.called, to_thread.called) == (200, False, False)
+
 
 class TestHttpxInstrumentationIsSuppressed:
     """The httpx auto-instrumentation would overwrite the traceparent the gateway sends."""
@@ -834,6 +857,7 @@ class TestHttpxInstrumentationIsSuppressed:
     @staticmethod
     def _send(
         suppress: bool,
+        sampled: bool = True,
     ) -> str | None:
         """Send one request through an instrumented httpx client; return the traceparent it carried."""
         import asyncio
@@ -862,7 +886,7 @@ class TestHttpxInstrumentationIsSuppressed:
             except httpx.HTTPError:
                 pass
 
-        provider = TracerProvider()
+        provider = TracerProvider(sampler=ALWAYS_ON if sampled else ALWAYS_OFF)
         instrumentor = HTTPXClientInstrumentor()
         instrumentor.instrument(tracer_provider=provider)
         try:
@@ -888,6 +912,22 @@ class TestHttpxInstrumentationIsSuppressed:
 
     def test_suppressed_during_the_upstream_call(self) -> None:
         assert self._send(suppress=True) == self.CLIENT_TRACEPARENT
+
+    def test_unsampled_request_also_overwritten_without_suppression(self) -> None:
+        # Pins why suppression cannot be gated on the span recording.
+        assert self._send(suppress=False, sampled=False) != self.CLIENT_TRACEPARENT
+
+    def test_suppressed_for_an_unsampled_request(self) -> None:
+        assert self._send(suppress=True, sampled=False) == self.CLIENT_TRACEPARENT
+
+    def test_suppressed_with_no_tracer_provider(self) -> None:
+        from opentelemetry.instrumentation.utils import is_http_instrumentation_enabled
+
+        context = McpSpanContext(span=trace.INVALID_SPAN)
+        context.upstream_started()
+        assert not is_http_instrumentation_enabled()
+        context.finish(200)
+        assert is_http_instrumentation_enabled()
 
     def test_instrumentation_is_back_after_the_call(self) -> None:
         from opentelemetry.instrumentation.utils import is_http_instrumentation_enabled

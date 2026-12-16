@@ -472,9 +472,17 @@ class McpSpanContext:
         the client's and over the gateway's, and open a second client span, so
         the ``MCP_PROXY_PROPAGATE_TRACE_CONTEXT`` setting would not control what
         the upstream receives. ``upstream_finished`` restores it.
+
+        The suppression applies whether or not this request's span is recording:
+        the instrumentation writes a ``traceparent`` for an unsampled request too,
+        so gating it on ``recording`` would send the gateway's trace id to every
+        backend whenever a sampler drops the request.
         """
         self.forwarded = True
         self._upstream_started = time.perf_counter()
+        if self._suppression is None:
+            self._suppression = suppress_http_instrumentation()
+            self._suppression.__enter__()
         if not self.recording:
             return
         method = self.attributes.get(ATTR_MCP_METHOD)
@@ -483,8 +491,6 @@ class McpSpanContext:
             context=trace.set_span_in_context(self.span),
             kind=SpanKind.CLIENT,
         )
-        self._suppression = suppress_http_instrumentation()
-        self._suppression.__enter__()
 
     @_never_raises
     def traceparent(self) -> str | None:

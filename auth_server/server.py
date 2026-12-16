@@ -10315,7 +10315,11 @@ async def mcp_proxy(
         # Includes a cancelled request (client disconnect): the span still gets finished.
         mcp_trace.finish(500 if isinstance(exc, Exception) else None)
         raise
-    if mcp_trace.forwarded:
+    if not mcp_trace.forwarded:
+        mcp_trace.forward = ForwardOutcome.LOCAL
+    elif mcp_trace.recording:
+        # Only a recording span uses the outcome, so skip the body copy and the
+        # parse (and the worker thread for a large reply) when tracing is off.
         reply = bytes(getattr(response, "body", b"") or b"")
         is_sse = _is_sse_content_type(response.media_type or "")
         if len(reply) >= THREAD_CLASSIFY_BYTES:
@@ -10323,8 +10327,6 @@ async def mcp_proxy(
             await asyncio.to_thread(mcp_trace.classify, response.status_code, reply, is_sse)
         else:
             mcp_trace.classify(response.status_code, reply, is_sse)
-    else:
-        mcp_trace.forward = ForwardOutcome.LOCAL
     mcp_trace.finish(response.status_code)
     return response
 
