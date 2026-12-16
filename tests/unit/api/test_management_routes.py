@@ -1550,6 +1550,18 @@ class TestAgentWildcardNormalization:
         agent_access, _ = _normalize_agent_paths_in_scope_config(["*", "flight-booking"], None)
         assert agent_access == ["all", "/flight-booking"]
 
+    def test_normalize_ui_permissions_includes_toggle_agent(self):
+        """toggle_agent grants are path-keyed like the other agent write scopes (#2180)."""
+        from registry.api.management_routes import _normalize_agent_paths_in_scope_config
+
+        _, ui_permissions = _normalize_agent_paths_in_scope_config(
+            None, {"toggle_agent": ["flight-booking"], "toggle_service": ["currenttime"]}
+        )
+        assert ui_permissions == {
+            "toggle_agent": ["/flight-booking"],
+            "toggle_service": ["currenttime"],
+        }
+
     def test_normalize_ui_permissions_collapses_wildcards(self):
         """ui_permissions previously only special-cased 'all'. After the
         fix, '*' and '/*' there must collapse the same way."""

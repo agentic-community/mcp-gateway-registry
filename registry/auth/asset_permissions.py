@@ -137,6 +137,71 @@ def asset_scope_name(
         ) from None
 
 
+def _grant_key(
+    value: str,
+) -> str:
+    """Return a grant or asset path in its slash-free comparison form.
+
+    Same rule as ``normalize_resource_id`` in registry/auth/resource_binding.py,
+    copied here because this module imports only the standard library.
+    """
+    return value.strip().strip("/")
+
+
+def _grant_names_path(
+    granted: list,
+    resource_path: str,
+) -> bool:
+    """Return True if any grant names ``resource_path``, with or without slashes.
+
+    The comparison is exact after trimming surrounding whitespace and slashes,
+    so ``my-agent`` and ``/my-agent/`` both name ``/my-agent`` while ``agent``
+    does not name ``/team/agent``. An empty key never matches.
+    """
+    target = _grant_key(resource_path)
+    if not target:
+        return False
+    return any(isinstance(grant, str) and _grant_key(grant) == target for grant in granted)
+
+
+def grant_list_allows(
+    granted: object,
+    resource_name: str,
+    resource_path: str | None = None,
+) -> bool:
+    """Return True if one scope's grant list covers a resource.
+
+    The matching rule for per-asset grants (issue #2180). ``"all"`` covers
+    everything. Otherwise the resource has one identifier, and grants are
+    compared against it alone:
+
+    - With ``resource_path`` (agents), a grant must name the path, with or
+      without slashes. The name is not consulted, because agent names are
+      display text and need not be unique. An empty path matches nothing.
+    - Without it (servers, skills), a grant must equal ``resource_name``
+      exactly.
+
+    Anything that is not a list covers nothing, so a stored string can never
+    become a substring test. No admin or ``view_all`` handling: callers apply
+    those.
+
+    Args:
+        granted: The value stored under the scope in ``ui_permissions``.
+        resource_name: The resource's name, used when no path is given.
+        resource_path: The resource's registry path, for path-keyed families.
+
+    Returns:
+        True if the grant list covers the resource.
+    """
+    if not isinstance(granted, list):
+        return False
+    if "all" in granted:
+        return True
+    if resource_path is not None:
+        return _grant_names_path(granted, resource_path)
+    return resource_name in granted
+
+
 def user_has_asset_permission(
     family: str,
     action: str,
@@ -144,6 +209,7 @@ def user_has_asset_permission(
     user_context: dict,
     *,
     type_name: str | None = None,
+    resource_path: str | None = None,
 ) -> bool:
     """Return True if the caller may perform ``action`` on ``resource_name``.
 
@@ -152,16 +218,25 @@ def user_has_asset_permission(
     - Admin (``user_context["is_admin"]``) is the catch-all bypass.
     - Otherwise the caller must hold the family/action scope for this specific
       resource (or ``"all"``) in their ``ui_permissions``.
-    - Fails closed: a missing/empty ``ui_permissions`` denies.
+    - Fails closed: a missing/empty ``ui_permissions``, or a scope value that is
+      not a list, denies.
+
+    Agent grants name the agent's path, written with or without the leading
+    slash (the group API stores ``/my-agent``; the dashboard compares
+    ``my-agent``). Agent callers pass ``resource_path`` and the name is then
+    ignored. Server and skill grants name the resource exactly, so those callers
+    omit it (issue #2180).
 
     Args:
         family: The asset family (server/agent/skill/custom_entity).
         action: The logical action (list/create/modify/delete/...).
         resource_name: The specific resource being acted on (server/agent/skill
-            name, custom-type name, etc.). Compared against the scope's granted
-            resource list.
+            name, custom-type name, etc.). Compared exactly against the scope's
+            granted resource list.
         user_context: The authenticated request context.
         type_name: The custom type name; REQUIRED when family == custom_entity.
+        resource_path: The agent's registry path (e.g. ``/my-agent``). When
+            given, only a grant naming this path in either slash form matches.
 
     Returns:
         True if access is permitted, False otherwise.
@@ -170,7 +245,7 @@ def user_has_asset_permission(
         return True
     scope = asset_scope_name(family, action, type_name)
     granted = (user_context.get("ui_permissions") or {}).get(scope) or []
-    return "all" in granted or resource_name in granted
+    return grant_list_allows(granted, resource_name, resource_path)
 
 
 def ui_permissions_grant_view_all(

@@ -97,6 +97,7 @@ import type { LocalRuntime } from '../types/server';
 import Pagination from '../components/Pagination';
 import DuplicateCheckModal from '../components/DuplicateCheckModal';
 import { useDuplicateCheck } from '../hooks/useDuplicateCheck';
+import { agentGrantsCoverPath } from '../utils/permissions';
 import type { ExistingEntity } from '../types/duplicateCheck';
 
 
@@ -681,6 +682,14 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
     // Check if user has 'all' permission or specific service permission
     return permissions.includes('all') || permissions.includes(serviceName);
   }, [user?.ui_permissions]);
+
+  // Agent grants name the agent path in either slash form, never its display
+  // name, matching the backend check (issue #2180).
+  const hasAgentPermission = useCallback(
+    (permission: string, agentPath: string): boolean =>
+      agentGrantsCoverPath(user?.ui_permissions?.[permission], agentPath),
+    [user?.ui_permissions],
+  );
 
 
   // External registry tags - can be configured via environment or constants
@@ -2712,11 +2721,11 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
                       onToggle={handleToggleAgent}
                       onEdit={handleEditAgent}
                       canModify={user?.can_modify_servers || false}
-                      canHealthCheck={user?.is_admin || hasUiPermission('health_check_agent', agent.path)}
-                      canToggle={user?.is_admin || hasUiPermission('toggle_agent', agent.path)}
+                      canHealthCheck={user?.is_admin || hasAgentPermission('health_check_agent', agent.path)}
+                      canToggle={user?.is_admin || hasAgentPermission('toggle_agent', agent.path)}
                       canDelete={
                         (user?.is_admin ||
-                        hasUiPermission('delete_agent', agent.path) ||
+                        hasAgentPermission('delete_agent', agent.path) ||
                         agent.registered_by === user?.username) &&
                         !agent.sync_metadata?.is_federated
                       }
@@ -2846,11 +2855,11 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
               onToggle={handleToggleAgent}
               onEdit={handleEditAgent}
               canModify={user?.can_modify_servers || false}
-              canHealthCheck={user?.is_admin || hasUiPermission('health_check_agent', agent.path)}
-              canToggle={user?.is_admin || hasUiPermission('toggle_agent', agent.path)}
+              canHealthCheck={user?.is_admin || hasAgentPermission('health_check_agent', agent.path)}
+              canToggle={user?.is_admin || hasAgentPermission('toggle_agent', agent.path)}
               canDelete={
                 (user?.is_admin ||
-                hasUiPermission('delete_agent', agent.path) ||
+                hasAgentPermission('delete_agent', agent.path) ||
                 agent.registered_by === user?.username) &&
                 !agent.sync_metadata?.is_federated
               }

@@ -123,6 +123,34 @@ class TestAuthorize:
             ok, reason = await proc._authorize(item, "alice", False, {"delete_agent": ["all"]})
         assert ok is True
 
+    @pytest.mark.parametrize("grant", ["/agents/existing", "agents/existing"])
+    async def test_patch_allowed_with_path_grant(self, grant):
+        # A narrow modify_agent grant names the agent path in either slash form (#2180).
+        item = _item({"op": "patch", "path": "/agents/existing", "card": {"description": "d"}})
+        existing = _existing(registered_by="alice")
+        with patch.object(proc.agent_service, "get_agent_info", AsyncMock(return_value=existing)):
+            ok, reason = await proc._authorize(item, "alice", False, {"modify_agent": [grant]})
+        assert ok is True
+
+    async def test_patch_denied_with_name_grant(self):
+        item = _item({"op": "patch", "path": "/agents/existing", "card": {"description": "d"}})
+        existing = _existing(registered_by="alice")
+        with patch.object(proc.agent_service, "get_agent_info", AsyncMock(return_value=existing)):
+            ok, reason = await proc._authorize(
+                item, "alice", False, {"modify_agent": ["existing-agent"]}
+            )
+        assert ok is False
+        assert "modify_agent" in reason
+
+    async def test_delete_allowed_with_path_grant(self):
+        item = _item({"op": "delete", "path": "/agents/existing"})
+        existing = _existing(registered_by="alice")
+        with patch.object(proc.agent_service, "get_agent_info", AsyncMock(return_value=existing)):
+            ok, reason = await proc._authorize(
+                item, "alice", False, {"delete_agent": ["/agents/existing"]}
+            )
+        assert ok is True
+
     async def test_delete_scope_without_ownership_denied(self):
         # Non-owner holding delete_agent is still denied (AND-owner half).
         item = _item({"op": "delete", "path": "/agents/existing"})
@@ -576,11 +604,20 @@ class TestBatchLifecycleStatusPermission:
         assert "change_lifecycle_status" in reason
 
     async def test_patch_status_change_with_permission_allowed(self):
-        perms = {**ADMIN_PERMS, "change_lifecycle_status": ["existing-agent"]}
+        perms = {**ADMIN_PERMS, "change_lifecycle_status": ["/agents/existing"]}
         ok, _ = await self._authorize(
             {"op": "patch", "path": "/agents/existing", "card": {"status": "deprecated"}}, perms
         )
         assert ok is True
+
+    async def test_patch_status_change_with_name_grant_denied(self):
+        # Agent grants name the path; a grant naming the agent name does not match (#2180).
+        perms = {**ADMIN_PERMS, "change_lifecycle_status": ["existing-agent"]}
+        ok, reason = await self._authorize(
+            {"op": "patch", "path": "/agents/existing", "card": {"status": "deprecated"}}, perms
+        )
+        assert ok is False
+        assert "change_lifecycle_status" in reason
 
     async def test_patch_same_status_needs_no_permission(self):
         ok, _ = await self._authorize(

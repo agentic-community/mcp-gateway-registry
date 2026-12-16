@@ -125,10 +125,12 @@ def _normalize_agent_paths_in_scope_config(
     """
     Normalize agent paths in agent_access and ui_permissions.
 
-    Ensures all agent paths have leading slashes for consistent matching,
-    and that every spelling of the "all agents" wildcard collapses to the
-    canonical "all" string the downstream filter and visibility checks
-    look for.
+    Per-agent grants name the agent's path. This stores them with a leading
+    slash, and collapses every spelling of the "all agents" wildcard to the
+    canonical "all" string the downstream filter and visibility checks look
+    for. The permission check accepts a path in either slash form
+    (``grant_list_allows`` in registry/auth/asset_permissions.py), so the
+    stored form is for consistency, not for matching.
 
     Args:
         agent_access: List of agent paths
@@ -143,7 +145,14 @@ def _normalize_agent_paths_in_scope_config(
 
     # Normalize agent-related ui_permissions
     if ui_permissions:
-        for key in ["list_agents", "get_agent", "publish_agent", "modify_agent", "delete_agent"]:
+        for key in [
+            "list_agents",
+            "get_agent",
+            "publish_agent",
+            "modify_agent",
+            "delete_agent",
+            "toggle_agent",
+        ]:
             if key in ui_permissions and isinstance(ui_permissions[key], list):
                 ui_permissions[key] = _normalize_agent_entries(ui_permissions[key])
 

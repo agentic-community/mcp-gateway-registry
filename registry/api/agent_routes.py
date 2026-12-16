@@ -1238,7 +1238,7 @@ def _hash_items(items: list[AgentBatchItem]) -> str:
 
 def _check_agent_permission(
     action: str,
-    agent_name: str,
+    agent_card: AgentCard,
     user_context: dict[str, Any],
 ) -> None:
     """
@@ -1254,14 +1254,21 @@ def _check_agent_permission(
 
     Args:
         action: Logical agent action (e.g. "modify", "toggle", "delete").
-        agent_name: Name of the agent (used for the 403 detail and per-resource
-            grant match).
+        agent_card: The agent. A grant must name its path, with or without the
+            leading slash; the name only goes in the log and 403 detail.
         user_context: User context from auth.
 
     Raises:
         HTTPException: 403 if the user lacks the permission.
     """
-    if not user_has_asset_permission("agent", action, agent_name, user_context):
+    agent_name = agent_card.name
+    if not user_has_asset_permission(
+        "agent",
+        action,
+        agent_name,
+        user_context,
+        resource_path=agent_card.path,
+    ):
         logger.warning(
             f"User {user_context['username']} attempted to {action} "
             f"agent {agent_name} without permission"
@@ -1290,7 +1297,7 @@ def _check_agent_lifecycle_status_permission(
     if new_status == old_status:
         return
 
-    if user_can_change_lifecycle_status(existing_agent.name, user_context):
+    if user_can_change_lifecycle_status(existing_agent.name, user_context, existing_agent.path):
         return
 
     logger.warning(
@@ -2167,7 +2174,7 @@ async def toggle_agent(
             detail=f"Agent not found at path '{path}'",
         )
 
-    _check_agent_permission("toggle", agent_card.name, user_context)
+    _check_agent_permission("toggle", agent_card, user_context)
 
     # Per-resource access check for non-admins, mirroring the server toggle
     # (POST /api/servers/toggle). Having toggle_service permission is not
@@ -2512,7 +2519,7 @@ async def pull_agent_card(
         )
 
     # 2. Check permissions (modify_service + owner or admin)
-    _check_agent_permission("modify", existing_agent.name, user_context)
+    _check_agent_permission("modify", existing_agent, user_context)
 
     if not user_context["is_admin"] and existing_agent.registered_by != user_context["username"]:
         raise HTTPException(
@@ -2810,7 +2817,7 @@ async def update_agent(
             detail=f"Agent not found at path '{path}'",
         )
 
-    _check_agent_permission("modify", existing_agent.name, user_context)
+    _check_agent_permission("modify", existing_agent, user_context)
 
     if not user_context["is_admin"] and existing_agent.registered_by != user_context["username"]:
         logger.warning(
@@ -3041,7 +3048,7 @@ async def patch_agent(
         )
 
     # Authorization (parity with PUT)
-    _check_agent_permission("modify", existing_agent.name, user_context)
+    _check_agent_permission("modify", existing_agent, user_context)
     if not user_context["is_admin"] and existing_agent.registered_by != user_context["username"]:
         logger.warning(
             f"User {user_context['username']} attempted to patch agent {path} "
@@ -3080,7 +3087,7 @@ async def patch_agent(
         # Checked before any write, so a 403 leaves the agent untouched. The
         # ownership check above already covers the toggle route's
         # owner-or-accessible rule.
-        _check_agent_permission("toggle", existing_agent.name, user_context)
+        _check_agent_permission("toggle", existing_agent, user_context)
 
     if fields:
         await _save_agent_patch_fields(http_request, path, existing_agent, fields, user_context)
@@ -3185,10 +3192,10 @@ async def delete_agent(
     # must hold the delete_agent scope AND be an admin or the agent's owner.
     # Previously ownership alone sufficed (scope OR owner), letting an owner delete
     # without the delete_agent grant, the lone outlier among the asset families.
-    # The scope half routes through the canonical helper keyed on the agent NAME
+    # The scope half routes through the canonical helper keyed on the agent PATH
     # (matching modify/toggle and the batch path); the ownership check below
     # (skipped for admins) supplies the AND-owner half.
-    _check_agent_permission("delete", existing_agent.name, user_context)
+    _check_agent_permission("delete", existing_agent, user_context)
 
     if (
         not user_context.get("is_admin", False)

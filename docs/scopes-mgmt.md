@@ -37,6 +37,8 @@ Skill and agent discovery is gated on a `list_*` UI permission, matching MCP ser
 
 - **Agent modify / toggle (`modify_agent` / `toggle_agent`).** These are now enforced against the agent family's own scopes. A non-admin who previously managed agents via the server scopes (`modify_service` / `toggle_service`) must instead be granted `modify_agent` / `toggle_agent`.
 
+- **Per-agent grants name the agent path (issue #2180).** `modify_agent`, `delete_agent`, `toggle_agent` and, for an agent, `change_lifecycle_status` now match the agent's registry path, written with or without the leading slash (`/team/my-agent` or `team/my-agent`). They used to match the agent's display name, so a grant saved through the group API, which stores `/my-agent`, never matched. A grant that lists an agent by display name no longer matches; replace it with the path. Grants of `"all"` are unaffected. Server grants still match the server name.
+
 The tabs for Servers and custom entity types are hidden when the user lacks the corresponding `list_*` scope. The Skills and Agents tabs stay visible and show an in-page hint explaining that discovery access is admin-managed, so a user whose access changed learns what to ask for rather than seeing the tab disappear.
 
 ## Scope Configuration File Format
@@ -258,6 +260,8 @@ UI permissions control what actions users can perform in the web interface and R
 | `modify_<type>_entity` | Edit records of a custom entity type | Record paths or `"all"` |
 | `delete_<type>_entity` | Delete records of a custom entity type | Record paths or `"all"` |
 | `view_all` | Read-only admin: see every server, virtual server, agent, skill and custom record, including private and group-restricted ones | `"all"` only; any other value grants nothing |
+
+A per-agent entry is the agent's path, with or without the leading slash; the agent's display name does not match. The group API stores agent entries with a leading slash. A per-server entry is the server's name, matched exactly.
 
 `view_all` widens what a user can see on read paths and nothing else. It never makes a user an admin, grants no write, rating or health check, opens no Settings page, grants no gateway tool access, and leaves backend URLs and credentials redacted. Only an admin can create a group that holds it. See [How do I create a read-only admin?](faq/read-only-viewer-group.md#read-only-admin).
 

@@ -21,3 +21,26 @@ export function canAccessSettings(user: SettingsUser | null): boolean {
   if (!user) return false;
   return user.is_admin === true;
 }
+
+
+/**
+ * Return true if a per-agent grant list covers the agent at `agentPath`.
+ *
+ * Mirrors the backend rule (`grant_list_allows` in
+ * registry/auth/asset_permissions.py, issue #2180): "all" covers every agent,
+ * otherwise a grant must name the agent path, with or without leading or
+ * trailing slashes. The agent's display name never matches. Anything that is
+ * not an array covers nothing.
+ */
+export function agentGrantsCoverPath(grants: unknown, agentPath: string): boolean {
+  if (!Array.isArray(grants)) return false;
+  if (grants.includes('all')) return true;
+  const target = _pathKey(agentPath);
+  if (!target) return false;
+  return grants.some((grant) => typeof grant === 'string' && _pathKey(grant) === target);
+}
+
+
+function _pathKey(value: string): string {
+  return value.trim().replace(/^\/+|\/+$/g, '');
+}

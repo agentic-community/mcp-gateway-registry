@@ -57,6 +57,7 @@ def _record_status_rejected(
 def user_can_change_lifecycle_status(
     asset_name: str,
     user_context: dict,
+    asset_path: str | None = None,
 ) -> bool:
     """Whether the user may change an asset's lifecycle status (Issue #1330).
 
@@ -66,6 +67,9 @@ def user_can_change_lifecycle_status(
     Args:
         asset_name: Display name of the asset (for the per-service permission check).
         user_context: Authenticated user context.
+        asset_path: The agent's registry path. Agent callers pass it, and the
+            grant must then name the path in either slash form; the name is
+            ignored. Servers and skills omit it (issue #2180).
 
     Returns:
         True if the user may change lifecycle status, else False.
@@ -79,6 +83,7 @@ def user_can_change_lifecycle_status(
         "change_lifecycle_status",
         asset_name,
         user_context.get("ui_permissions", {}),
+        asset_path,
     )
 
 

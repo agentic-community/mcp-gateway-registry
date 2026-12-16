@@ -97,14 +97,18 @@ async def _authorize(
     # Scope half: the canonical per-action agent scope for this specific agent.
     ctx = {"is_admin": is_admin, "ui_permissions": ui_permissions}
     action = "delete" if item.op == BatchItemOp.delete else "modify"
-    if not user_has_asset_permission("agent", action, existing.name, ctx):
+    if not user_has_asset_permission(
+        "agent", action, existing.name, ctx, resource_path=existing.path
+    ):
         return False, f"{action}_agent permission required for {existing.name}"
 
     # A patch that sets the enabled state also needs the toggle permission, as
     # single-card PATCH does (issue #2178). A None value means "not supplied"
     # in batch items, which are reloaded from MongoDB with every field set.
     wants_toggle = item.op == BatchItemOp.patch and item.card.is_enabled is not None
-    if wants_toggle and not user_has_asset_permission("agent", "toggle", existing.name, ctx):
+    if wants_toggle and not user_has_asset_permission(
+        "agent", "toggle", existing.name, ctx, resource_path=existing.path
+    ):
         return False, f"toggle_agent permission required for {existing.name}"
 
     # Ownership half: admins bypass; otherwise the submitter must own the agent.
@@ -115,7 +119,7 @@ async def _authorize(
     # Lifecycle status changes need change_lifecycle_status, as single-card
     # PATCH and PUT require (issue #1330). Batch skipped this check before.
     if _changes_lifecycle_status(item, existing) and not user_can_change_lifecycle_status(
-        existing.name, ctx
+        existing.name, ctx, existing.path
     ):
         return False, f"change_lifecycle_status permission required for {existing.name}"
 
