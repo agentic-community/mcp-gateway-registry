@@ -175,6 +175,7 @@ Authorization: Bearer <gateway token>
 3. **nginx forwards to the internal hop** with the internal token attached. The hop verifies it and takes the entity identity and backend URL from the claims, never from a caller header.
 4. **The hop builds the outbound request.** It keeps a positive allowlist of protocol headers, strips the whole gateway-internal set, fetches the entity's stored credential when it has one, merges operator and caller headers, and refuses to forward a bearer equal to the gateway's own.
 5. **The hop fetches the backend** over a client pinned to the addresses resolved at registration, then returns the response — buffered, or chunk by chunk when the entity is configured to stream.
+6. **The hop scrubs stored header values from the response.** When it attached operator headers, it replaces any copy of their values in the response body or headers with `[REDACTED]`, as OpenAPI MCP servers do. A streaming route with stored headers is read decoded for this, so the gateway removes the backend's `Content-Encoding` and `Content-Length` from what it relays.
 
 Two consequences to hold on to. The caller's identity stops at step 2, so the backend sees the gateway rather than the user unless you use the per-user vault. And the backend address is fixed at registration, so a DNS answer that changes later cannot move the request.
 

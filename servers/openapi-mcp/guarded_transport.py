@@ -8,19 +8,17 @@ under ``PROXY_PROFILE``, and copies the response back, reading at most
 pinning and the metadata-address block all stay in ``url_guard.py``.
 """
 
-import base64
-import json
 import logging
 from dataclasses import dataclass
-from urllib.parse import (
-    quote,
-    quote_plus,
-)
 
 import httpx
 import httpx2
 from fastmcp.server.dependencies import get_http_request
 
+from registry.common.response_redaction import (
+    redact,
+    secret_forms,
+)
 from registry.exceptions import UrlValidationError
 from registry.utils import url_guard
 
@@ -46,9 +44,8 @@ class MissingUserCredentialError(httpx2.RequestError):
 # Some APIs echo the caller's credential back (api.nasa.gov puts api_key=<key>
 # into every "links" URL, even when the key arrived in a header). A credential
 # must never reach the agent, so every echo of it is replaced in the response.
-REDACTED: bytes = b"[REDACTED]"
-# Shorter values are not redacted: they would match ordinary text everywhere.
-MIN_REDACT_CHARS: int = 6
+# The helpers live in registry/common/response_redaction.py, which the auth
+# server's generic proxy uses too.
 
 _DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
 
@@ -96,16 +93,6 @@ def _same_destination(
         return False
 
 
-def _json_forms(
-    secret: str,
-) -> set[str]:
-    """How a JSON encoder may write the secret inside a string: escaped quotes and
-    backslashes, \\uXXXX for non-ASCII, and the optional \\/ escape for "/"."""
-    forms = {json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1]}
-    forms |= {form.replace("/", "\\/") for form in forms}
-    return forms
-
-
 def _origin(
     url: httpx2.URL,
 ) -> tuple[str, str, int | None]:
@@ -127,38 +114,6 @@ def _within_base(
         return False
     root = base.path.rstrip("/")
     return not root or url.path == root or url.path.startswith(root + "/")
-
-
-def secret_forms(
-    *secrets: str | None,
-    basic_username: str | None = None,
-) -> tuple[bytes, ...]:
-    """Every form in which a backend is likely to echo a credential.
-
-    The raw value, its URL-encoded forms, and for basic auth the base64 of
-    "user:password". Longest first, so a longer form is replaced before a
-    shorter one inside it.
-    """
-    forms: set[str] = set()
-    for secret in secrets:
-        if not secret or len(secret) < MIN_REDACT_CHARS:
-            continue
-        forms.update({secret, quote(secret, safe=""), quote_plus(secret)})
-        forms.update(_json_forms(secret))
-        if basic_username is not None:
-            forms.add(base64.b64encode(f"{basic_username}:{secret}".encode()).decode())
-    return tuple(sorted((f.encode() for f in forms), key=len, reverse=True))
-
-
-def redact(
-    data: bytes,
-    forms: tuple[bytes, ...],
-) -> bytes:
-    """Replace every form of a credential in a response body or header value."""
-    for form in forms:
-        if form in data:
-            data = data.replace(form, REDACTED)
-    return data
 
 
 def _user_key(

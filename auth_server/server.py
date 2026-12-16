@@ -147,6 +147,13 @@ from registry.common.request_origin import (
     origin_of_url,
     origin_refusal,
 )
+from registry.common.response_redaction import (
+    REDACTED,
+    StreamRedactor,
+    header_value_secrets,
+    redact,
+    secret_forms,
+)
 from registry.common.scopes_loader import reload_scopes_config
 from registry.common.secret_key import validate_secret_key, validate_signing_secret
 from registry.common.session_cookie import (
@@ -11217,6 +11224,38 @@ def _generic_tls_verify() -> bool | str:
     return raw  # CA bundle path
 
 
+def _vended_echo_forms(
+    vended_defaults: Mapping[str, str],
+) -> tuple[bytes, ...]:
+    """Every form of the vended upstream header values a backend might echo.
+
+    The registry vends the operator's stored header values only to attach them
+    to the outbound request, and the caller never supplied them. The hop removes
+    these forms from the response it relays, as the OpenAPI MCP bridge does.
+    """
+    secrets: list[str] = []
+    for value in vended_defaults.values():
+        secrets.extend(header_value_secrets(value))
+    return secret_forms(*secrets)
+
+
+def _redact_generic_response_headers(
+    headers: dict[str, str],
+    echo_forms: tuple[bytes, ...],
+) -> dict[str, str]:
+    """Replace vended credential forms in forwarded response header values."""
+    if not echo_forms:
+        return headers
+    text_forms = [form.decode("utf-8", "replace") for form in echo_forms]
+    marker = REDACTED.decode()
+    redacted: dict[str, str] = {}
+    for name, value in headers.items():
+        for form in text_forms:
+            value = value.replace(form, marker)
+        redacted[name] = value
+    return redacted
+
+
 def _select_forwarded_generic_response_headers(
     upstream_headers: Mapping[str, str],
     *,
@@ -11476,6 +11515,7 @@ async def _generic_proxy_streaming(
     forward_headers: dict[str, str],
     verify: bool | str,
     metrics_entity: str,
+    echo_forms: tuple[bytes, ...] = (),
 ) -> StreamingResponse:
     """Forward a proxied entity's response to the client incrementally (SSE/chunked).
 
@@ -11490,6 +11530,12 @@ async def _generic_proxy_streaming(
     Streaming has its own concurrency pool plus bounded queue wait, absolute
     duration, and raw-byte ceilings. follow_redirects stays False: a 30x is
     streamed back verbatim and the next hop re-enters the gateway for re-auth.
+
+    When ``echo_forms`` is non-empty (the hop attached vended upstream headers),
+    the body is read decoded instead of raw, so an echoed credential cannot hide
+    inside a compressed stream. Each chunk passes through a ``StreamRedactor``,
+    and the stale length/encoding framing headers are dropped as on the buffered
+    path. Without vended headers the raw stream is forwarded unchanged.
     """
     # Hold a semaphore slot for the WHOLE stream lifetime (acquired here, released
     # in the cleanup task), so long-lived streams still count against the
@@ -11588,13 +11634,18 @@ async def _generic_proxy_streaming(
     status_code = upstream_response.status_code
     content_type = upstream_response.headers.get("content-type", "application/octet-stream")
     response_headers = _select_forwarded_generic_response_headers(
-        dict(upstream_response.headers), preserve_body_framing=True
+        dict(upstream_response.headers), preserve_body_framing=not echo_forms
     )
+    response_headers = _redact_generic_response_headers(response_headers, echo_forms)
     response_headers.update(_GATEWAY_SET_SECURITY_HEADERS)
+    redactor = StreamRedactor(echo_forms) if echo_forms else None
 
     async def _body_iterator():
         total_bytes = 0
-        iterator = upstream_response.aiter_raw().__aiter__()
+        if redactor is None:
+            iterator = upstream_response.aiter_raw().__aiter__()
+        else:
+            iterator = upstream_response.aiter_bytes().__aiter__()
         try:
             while True:
                 remaining = deadline - asyncio.get_running_loop().time()
@@ -11621,7 +11672,16 @@ async def _generic_proxy_streaming(
                             status_code=413,
                             detail=f"Upstream stream exceeded {max_bytes} bytes",
                         )
-                    yield chunk
+                    if redactor is None:
+                        yield chunk
+                    else:
+                        released_bytes = redactor.feed(chunk)
+                        if released_bytes:
+                            yield released_bytes
+            if redactor is not None:
+                tail = redactor.flush()
+                if tail:
+                    yield tail
             record_generic_proxy_stream_outcome("completed")
             record_generic_proxy_request(metrics_entity, "ok")
         except TimeoutError:
@@ -11746,6 +11806,7 @@ async def generic_proxy(
     # marker (never a forgeable header); the secret values only cross via the
     # service-token-gated internal hop. FAIL CLOSED: if the vend fails, do NOT
     # forward the request unauthenticated.
+    echo_forms: tuple[bytes, ...] = ()
     if claims.get("has_upstream_auth"):
         generic_token = request.headers.get("X-Internal-Token-Generic", "")
         vended = await _vend_generic_upstream_headers(
@@ -11763,6 +11824,7 @@ async def generic_proxy(
             _record_hop_outcome("auth_unavailable")
             raise HTTPException(status_code=502, detail="Upstream auth unavailable")
         vended_defaults, overridable_names = vended
+        echo_forms = _vended_echo_forms(vended_defaults)
         # Apply the per-header overridable policy: fixed operator headers overwrite
         # any caller copy; overridable headers let the caller's value win (or fall
         # back to the operator default). Every safe caller header is re-admitted
@@ -11800,6 +11862,7 @@ async def generic_proxy(
             # The streaming path owns its terminal, so it needs the label the
             # wrapper resolved for this request.
             metrics_entity=_metrics_entity_type(entity_type),
+            echo_forms=echo_forms,
         )
 
     semaphore = _get_generic_proxy_semaphore()
@@ -11876,6 +11939,11 @@ async def generic_proxy(
         semaphore.release()
 
     response_headers = _select_forwarded_generic_response_headers(upstream_headers)
+    # The body was read decoded, so a vended credential echoed in it is visible
+    # here; remove it from the body and the forwarded header values.
+    if echo_forms:
+        body_bytes = redact(body_bytes, echo_forms)
+        response_headers = _redact_generic_response_headers(response_headers, echo_forms)
     # Gateway-set security headers win over anything the backend tried to set
     # (the allowlist already dropped backend CSP/framing, but set ours explicitly).
     response_headers.update(_GATEWAY_SET_SECURITY_HEADERS)
