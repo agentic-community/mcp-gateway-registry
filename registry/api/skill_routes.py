@@ -1196,11 +1196,16 @@ async def get_skill_security_scan(
     return redact_scan_result_for_non_admin(scan_result, user_context)
 
 
-def _first_changed_file(
+def _changed_file(
     skill: SkillCard,
     files: dict[str, bytes],
-) -> str:
-    """Name a file whose fetched bytes differ from the stored baseline."""
+    composite_hash: str,
+) -> str | None:
+    """Name a file whose fetched bytes differ from the stored baseline, or None.
+
+    Compares file by file, so a single changed file is caught even when the
+    stored composite hash still matches, then falls back to the composite.
+    """
     import hashlib
 
     baseline = {fh.path: fh.sha256 for fh in skill.content_integrity.file_hashes}
@@ -1210,7 +1215,9 @@ def _first_changed_file(
     for rel_path in baseline:
         if rel_path not in files:
             return rel_path
-    return "SKILL.md"
+    if composite_hash != skill.content_integrity.composite_hash:
+        return "SKILL.md"
+    return None
 
 
 async def _fetch_current_baseline(
@@ -1233,8 +1240,8 @@ async def _fetch_current_baseline(
             detail="Could not fetch the skill's SKILL.md",
         )
     files, composite_hash = fetched
-    if composite_hash != skill.content_integrity.composite_hash:
-        changed = _first_changed_file(skill, files)
+    changed = _changed_file(skill, files, composite_hash)
+    if changed is not None:
         await service.record_drift(skill.path, skill.content_integrity.composite_hash, changed)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
