@@ -2476,12 +2476,13 @@ class TestEditLocalServer:
         ):
             response = test_client_admin.post(
                 "/api/edit/remote-srv",
+                headers={"accept": "application/json"},
                 data={
                     "name": "Existing Remote",
                     "description": "edited without the URL",
                 },
             )
-        assert response.status_code in (200, 303), response.text
+        assert response.status_code == 200, response.text
         written = mock_server_service.update_server.call_args.args[1]
         assert written["proxy_pass_url"] == "http://upstream:9000"
 
