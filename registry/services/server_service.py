@@ -373,11 +373,12 @@ class ServerService:
             )
             self._evict_backend_tokens(path)
         if "egress_auth_mode" in cleared_credentials:
-            previous_audience = (existing.get("egress_oauth") or {}).get("target_audience")
+            # Name the server only: egress_oauth also holds a client secret, so
+            # nothing read from it is logged.
             logger.warning(
-                f"Repoint of {path} turned off its admin-approved OBO egress "
-                f"(target audience {previous_audience}). An admin must configure "
-                "egress for this server again before tokens are exchanged for it."
+                f"Repoint of {path} turned off its admin-approved OBO egress. An admin "
+                "must configure egress for this server again before tokens are "
+                "exchanged for it."
             )
         cleared.extend(cleared_credentials)
         if updated_fields is None:
