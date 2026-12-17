@@ -5,6 +5,7 @@ credential stays with its host, and freshly fetched content is scanned
 before a drift-disabled skill is enabled again.
 """
 
+import hashlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -217,10 +218,21 @@ class TestRescan:
         service.record_drift.assert_awaited_once_with("/skills/pdf", "c" * 64, "SKILL.md")
         service.hold_baseline_for_scan.assert_not_awaited()
 
+    async def test_one_changed_file_is_caught_when_the_composite_matches(self) -> None:
+        skill = _skill()
+        service = AsyncMock()
+        service.fetch_baseline_files = AsyncMock(return_value=({"SKILL.md": b"edited"}, "c" * 64))
+        with pytest.raises(HTTPException) as err:
+            await skill_routes._rescan_current_baseline(skill, service)
+        assert err.value.status_code == 409
+        service.record_drift.assert_awaited_once_with("/skills/pdf", "c" * 64, "SKILL.md")
+
     async def test_unchanged_content_is_scanned_as_fetched(self) -> None:
         skill = _skill()
         service = AsyncMock()
-        service.fetch_baseline_files = AsyncMock(return_value=({"SKILL.md": b"same"}, "c" * 64))
+        same = b"same"
+        skill.content_integrity.file_hashes[0].sha256 = hashlib.sha256(same).hexdigest()
+        service.fetch_baseline_files = AsyncMock(return_value=({"SKILL.md": same}, "c" * 64))
         scan = AsyncMock(return_value=SimpleNamespace(model_dump=lambda: {"is_safe": True}))
         with patch.object(skill_routes, "scan_fetched_content", scan):
             result = await skill_routes._rescan_current_baseline(skill, service)

@@ -18634,9 +18634,15 @@
             "title": "Metadata"
           },
           "visibility": {
-            "type": "string",
-            "title": "Visibility",
-            "default": "public"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Visibility"
           },
           "allowed_groups": {
             "anyOf": [
@@ -19778,6 +19784,37 @@
             "type": "array",
             "title": "Drifted Files",
             "description": "Paths of files that changed since baseline"
+          },
+          "scan_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "passed",
+                  "failed",
+                  "not_scanned"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scan Status",
+            "description": "Security scan state of exactly this baseline. pending: fetched, scan not finished, content withheld. passed: scanned clean, content served. failed: the scan found issues, or errored while SECURITY_BLOCK_ON_SCAN_FAILURE is on, content withheld. not_scanned: scanning is off or the scan errored, content served. None: recorded before this field existed, content served."
+          },
+          "scan_started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scan Started At",
+            "description": "When the scan of this baseline started, to spot a scan that never finished"
           },
           "skill_md_frontmatter": {
             "anyOf": [
@@ -26841,6 +26878,12 @@
             ],
             "title": "Version",
             "description": "Skill version (e.g., 1.0.0)"
+          },
+          "accept_new_content": {
+            "type": "boolean",
+            "title": "Accept New Content",
+            "description": "On update only: fetch the skill's SKILL.md and companion files again at the current URL and record them as the new baseline. The new content is withheld until a security scan of those exact bytes passes. Ignored on registration.",
+            "default": false
           },
           "id": {
             "anyOf": [
