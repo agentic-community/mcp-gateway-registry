@@ -199,7 +199,6 @@ variable "alb_logs_bucket" {
 variable "ingress_cidr_blocks" {
   description = "List of CIDR blocks allowed to access the ALB (main ALB + auth server + registry)"
   type        = list(string)
-  default     = ["0.0.0.0/0"]
 }
 
 variable "certificate_arn" {

@@ -24,7 +24,7 @@ global:
   # deploy via the umbrella.
   ingress:
     scheme: internet-facing
-    inboundCidrs: # optional comma separated list of allowed inbound CIDR ranges
+    inboundCidrs: 203.0.113.10/32 # optional comma separated list of allowed inbound CIDR ranges. Update to your IP range
     # Optional ALB ssl-policy applied to the HTTPS listener. Leave empty to
     # let the AWS Load Balancer Controller use its own default
     # (ELBSecurityPolicy-2016-08). Set a modern policy such as
