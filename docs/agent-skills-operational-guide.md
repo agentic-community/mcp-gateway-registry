@@ -291,7 +291,11 @@ API response example (`GET /api/skills/{path}/content?include_frontmatter=true`)
 
 ### Fetch Companion Resources
 
-A skill's `resource_manifest` lists its companion files under `references`, `scripts`, `agents` and `assets`. Fetch one by passing its manifest path as `resource`:
+A skill's `resource_manifest` lists its companion files under `references`, `scripts`, `agents` and `assets`. Files in every subdirectory are listed, at any depth. The nearest enclosing directory with one of those four names sets the type; a file outside them, such as `phases/plan.md` or `templates/report.html`, is typed by its extension. A nested skill's `SKILL.md` is listed like any other file. The registry leaves out hidden files and directories, `__pycache__`, `__MACOSX` and `node_modules`, and at the top level of the skill also `README.md`, `LICENSE` and files without an extension.
+
+A skill can have at most 512 files, `SKILL.md` included. Registering, updating the source of, or refreshing a larger one fails with HTTP 400 and names the limit. A skill registered by an earlier version keeps its stored file list until you call `POST /api/skills/{path}/refresh-resources`.
+
+Fetch one by passing its manifest path as `resource`:
 
 ```bash
 curl -H "Authorization: Bearer <token>" \

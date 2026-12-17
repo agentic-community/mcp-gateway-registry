@@ -3,10 +3,10 @@ Unit tests for resource discovery (issue #938 follow-up).
 
 Covers:
   - _resolve_tree_api: blob URLs, raw URLs, GHES URLs, malformed input.
-  - _classify_resource: subfolder convention + flat-skill fallback.
+  - _classify_resource: subfolder convention + extension fallback.
   - _discover_skill_resources: GitHub Trees API response shape, auth
     header merge, flat-skill happy path, mixed-classification, hidden
-    file exclusion.
+    file exclusion, files in any subdirectory, the file limit.
 """
 
 import logging
@@ -14,10 +14,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from registry.schemas.skill_models import SkillResourceManifest
+from registry.exceptions import SkillValidationError
+from registry.schemas.skill_models import (
+    SkillCard,
+    SkillRegistrationRequest,
+    SkillResourceManifest,
+)
+from registry.services.skill_mcp import MCP_MAX_SKILL_FILES
 from registry.services.skill_service import (
+    SkillService,
     _classify_resource,
     _discover_skill_resources,
+    _manifest_paths,
+    _refresh_skill_content,
     _resolve_tree_api,
 )
 
@@ -201,12 +210,37 @@ class TestClassifyResource:
         # SKILL.md is at the repo root; flat fallback uses skill_dir == "".
         assert _classify_resource("run.py", "") == "script"
 
-    def test_nested_unrecognised_subfolder_returns_none(self):
-        # tests/test_run.py is not a recognised resource subfolder, and it's
-        # not directly under the skill_dir, so it should not be classified.
-        assert _classify_resource("usage-report/tests/test_run.py", "usage-report") is None
+    @pytest.mark.parametrize(
+        ("relative_path", "expected"),
+        [
+            ("phases/P1.md", "reference"),
+            ("rules/style/10-naming.md", "reference"),
+            ("templates/x.html", "asset"),
+            ("tests/test_run.py", "script"),
+            ("docker/Dockerfile", "asset"),
+        ],
+    )
+    def test_other_subfolder_is_classified_by_extension(self, relative_path, expected):
+        assert _classify_resource(f"demo/{relative_path}", "demo") == expected
 
-    def test_file_without_extension_returns_none(self):
+    @pytest.mark.parametrize(
+        ("relative_path", "expected"),
+        [
+            ("scripts/lib/util.py", "script"),
+            ("scripts/lib/data/table.csv", "script"),
+            ("references/topic/details.md", "reference"),
+            # The nearest known directory wins, at any depth.
+            ("scripts/assets/logo.png", "asset"),
+            ("rules/scripts/check.txt", "script"),
+        ],
+    )
+    def test_nearest_known_directory_sets_the_type(self, relative_path, expected):
+        assert _classify_resource(f"demo/{relative_path}", "demo") == expected
+
+    def test_directories_above_the_skill_do_not_set_the_type(self):
+        assert _classify_resource("scripts/agents/notes.md", "scripts/agents") == "reference"
+
+    def test_root_file_without_extension_returns_none(self):
         assert _classify_resource("usage-report/Makefile", "usage-report") is None
 
 
@@ -223,6 +257,12 @@ def _trees_payload(items: list[dict], truncated: bool = False) -> dict:
         "tree": items,
         "truncated": truncated,
     }
+
+
+def _files_payload(count: int) -> dict:
+    """A listing of SKILL.md plus ``count`` companion files."""
+    paths = ["x/SKILL.md", *(f"x/phases/{i}.md" for i in range(count))]
+    return _trees_payload([{"type": "blob", "path": path, "size": 1} for path in paths])
 
 
 class TestDiscoverSkillResources:
@@ -341,6 +381,145 @@ class TestDiscoverSkillResources:
         assert manifest is not None
         assert {r.path for r in manifest.scripts} == {"run.py"}
         assert manifest.references == []
+
+    async def test_lists_files_in_every_subdirectory(
+        self,
+        mock_github_auth,
+        mock_async_client,
+    ):
+        companions = [
+            "data.json",
+            "phases/P1.md",
+            "references/topic/details.md",
+            "rules/style/10-naming.md",
+            "scripts/lib/__init__.py",
+            "scripts/lib/util.py",
+            "templates/README.md",
+            "templates/regional/eu-invoice.md",
+            "tests/test_util.py",
+            # SEP-2640: a nested skill's files belong to the enclosing skill.
+            "extras/nested/SKILL.md",
+            "extras/nested/LICENSE",
+        ]
+        left_out = [
+            "SKILL.md",
+            "README.md",
+            ".env",
+            "templates/.DS_Store",
+            ".git/config.txt",
+            "scripts/__pycache__/util.cpython-314.pyc",
+            "web/node_modules/pkg/scripts/index.js",
+        ]
+        mock_async_client.json.return_value = _trees_payload(
+            [{"type": "blob", "path": f"x/{p}", "size": 1} for p in companions + left_out]
+            + [
+                {"type": "tree", "path": "x/phases"},
+                {"type": "blob", "path": "x-other/phases/P1.md", "size": 1},
+            ]
+        )
+        manifest = await _discover_skill_resources(
+            "https://github.com/foo/bar/blob/main/x/SKILL.md",
+        )
+        assert sorted(_manifest_paths(manifest)) == sorted(companions)
+
+    async def test_lists_subdirectories_from_a_gitlab_listing(
+        self,
+        mock_github_auth,
+        mock_async_client,
+    ):
+        # GitLab returns a bare array of repo-relative paths, without sizes.
+        mock_async_client.json.return_value = [
+            {"type": "blob", "path": "skills/demo/SKILL.md"},
+            {"type": "tree", "path": "skills/demo/phases"},
+            {"type": "blob", "path": "skills/demo/phases/P1.md"},
+        ]
+        manifest = await _discover_skill_resources(
+            "https://gitlab.example.com/g/r/-/raw/main/skills/demo/SKILL.md",
+        )
+        assert _manifest_paths(manifest) == ["phases/P1.md"]
+
+    async def test_skill_at_repo_root_lists_subdirectories(
+        self,
+        mock_github_auth,
+        mock_async_client,
+    ):
+        mock_async_client.json.return_value = _trees_payload(
+            [
+                {"type": "blob", "path": "SKILL.md", "size": 1},
+                {"type": "blob", "path": "phases/P1.md", "size": 1},
+            ]
+        )
+        manifest = await _discover_skill_resources(
+            "https://github.com/foo/bar/blob/main/SKILL.md",
+        )
+        assert _manifest_paths(manifest) == ["phases/P1.md"]
+
+    async def test_skill_at_the_file_limit_is_listed(
+        self,
+        mock_github_auth,
+        mock_async_client,
+    ):
+        # SKILL.md is the remaining file.
+        mock_async_client.json.return_value = _files_payload(MCP_MAX_SKILL_FILES - 1)
+        manifest = await _discover_skill_resources(
+            "https://github.com/foo/bar/blob/main/x/SKILL.md",
+        )
+        assert len(_manifest_paths(manifest)) == MCP_MAX_SKILL_FILES - 1
+
+    async def test_skill_over_the_file_limit_is_refused(
+        self,
+        mock_github_auth,
+        mock_async_client,
+        caplog,
+    ):
+        mock_async_client.json.return_value = _files_payload(MCP_MAX_SKILL_FILES)
+        with (
+            caplog.at_level(logging.WARNING),
+            pytest.raises(SkillValidationError, match="MCP_MAX_SKILL_FILES"),
+        ):
+            await _discover_skill_resources(
+                "https://github.com/foo/bar/blob/main/x/SKILL.md",
+            )
+        assert any("MCP_MAX_SKILL_FILES" in m for m in caplog.messages)
+
+    async def test_registration_over_the_file_limit_saves_nothing(
+        self,
+        mock_github_auth,
+        mock_async_client,
+    ):
+        mock_async_client.json.return_value = _files_payload(MCP_MAX_SKILL_FILES)
+        service = SkillService()
+        service._repo = AsyncMock()
+        with pytest.raises(SkillValidationError, match="MCP_MAX_SKILL_FILES"):
+            await service.register_skill(
+                SkillRegistrationRequest(
+                    name="demo",
+                    description="d",
+                    skill_md_url="https://github.com/foo/bar/blob/main/x/SKILL.md",
+                ),
+                validate_url=False,
+            )
+        service._repo.create.assert_not_called()
+
+    async def test_source_update_over_the_file_limit_is_refused(
+        self,
+        mock_github_auth,
+        mock_async_client,
+    ):
+        mock_async_client.json.return_value = _files_payload(MCP_MAX_SKILL_FILES)
+        card = SkillCard(
+            path="/skills/demo",
+            name="demo",
+            description="d",
+            skill_md_url="https://github.com/foo/bar/blob/main/old/SKILL.md",
+        )
+        updates = {"skill_md_url": "https://github.com/foo/bar/blob/main/x/SKILL.md"}
+        with (
+            patch("registry.services.skill_service._is_safe_url", return_value=True),
+            pytest.raises(SkillValidationError, match="MCP_MAX_SKILL_FILES"),
+        ):
+            await _refresh_skill_content(card, updates)
+        assert "resource_manifest" not in updates
 
     async def test_returns_none_when_no_classified_resources(
         self,
