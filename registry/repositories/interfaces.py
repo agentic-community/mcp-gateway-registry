@@ -1857,6 +1857,23 @@ class SkillRepositoryBase(ABC):
         pass
 
     @abstractmethod
+    async def update_if_baseline(
+        self,
+        path: str,
+        composite_hash: str,
+        updates: dict[str, Any],
+    ) -> bool:
+        """Apply updates only if the stored content baseline still has this composite hash.
+
+        Background work (a security scan, a drift record) uses this so its result
+        lands on the baseline it checked and never on a newer one.
+
+        Returns:
+            True when a document was updated.
+        """
+        pass
+
+    @abstractmethod
     async def delete(
         self,
         path: str,

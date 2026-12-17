@@ -20,6 +20,7 @@ from typing import (
     Any,
     Literal,
 )
+from urllib.parse import urlsplit
 
 from fastapi import (
     APIRouter,
@@ -46,9 +47,11 @@ from ..core.metrics import ASSET_ID_SUPPLIED_TOTAL
 from ..exceptions import (
     AssetIdConflictError,
     SkillAlreadyExistsError,
+    SkillContentDriftError,
     SkillContentFetchError,
     SkillContentSSRFError,
     SkillContentTooLargeError,
+    SkillRefreshInProgressError,
     SkillServiceError,
     SkillUrlValidationError,
     SkillValidationError,
@@ -78,21 +81,28 @@ from ..services.lifecycle_events import (
     user_can_change_lifecycle_status,
 )
 from ..services.registration_gate_service import check_registration_gate
-from ..services.security_pending import tags_after_passing_scan
+from ..services.security_pending import (
+    SECURITY_PENDING_TAG,
+    tags_after_passing_scan,
+)
+from ..services.skill_content_scan import scan_fetched_content
 from ..services.skill_frontmatter import parse_skill_md_for_display
 from ..services.skill_mcp import (
     MCP_FRONTMATTER_FIELDS,
     strip_mcp_frontmatter,
 )
 from ..services.skill_service import (
+    CONTENT_DRIFTED_TAG,
+    SCAN_STATUS_FAILED,
+    SCAN_STATUS_PENDING,
     SKILL_MD_GONE_STATUSES,
     SkillService,
     _build_skill_fetch_request,
-    _check_drift_inline,
     _decrypt_skill_auth,
     _discover_skill_resources,
     _fetch_authenticated_content,
     get_skill_service,
+    verify_served_bytes,
 )
 from ..services.tool_validation_service import get_tool_validation_service
 from ..services.visibility import (
@@ -107,6 +117,7 @@ from ..utils.metadata import (
     project_metadata,
 )
 from ..utils.path_utils import normalize_skill_path
+from ..utils.url_utils import translate_skill_url
 
 # Configure logging
 logging.basicConfig(
@@ -784,6 +795,69 @@ async def _skill_md_display_fields(
     return await asyncio.to_thread(parse_skill_md_for_display, content)
 
 
+def _is_owner_or_admin(
+    skill: SkillCard,
+    user_context: dict,
+) -> bool:
+    """True when the caller is an admin or the skill's owner."""
+    if user_context.get("is_admin"):
+        return True
+    return bool(skill.owner) and skill.owner == user_context.get("username")
+
+
+def _refuse_held_content(
+    skill: SkillCard,
+    user_context: dict,
+) -> None:
+    """Raise unless the skill's content may be served to this caller (issue #2200).
+
+    Content waiting for its security scan, or that failed it, is served to
+    nobody. A disabled skill is served only to its owner or an admin, so an
+    owner can still preview a skill they turned off.
+    """
+    integrity = skill.content_integrity
+    if integrity is not None and integrity.scan_status == SCAN_STATUS_PENDING:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This skill's content is waiting for its security scan; try again shortly.",
+        )
+    if integrity is not None and integrity.scan_status == SCAN_STATUS_FAILED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "This skill's content did not pass its security scan. Fix it at the source, "
+                "then update the skill with accept_new_content: true."
+            ),
+        )
+    if not skill.is_enabled and not _is_owner_or_admin(skill, user_context):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This skill is disabled.")
+
+
+async def _serve_only_baseline_bytes(
+    service: SkillService,
+    skill: SkillCard,
+    file_path: str,
+    content: bytes,
+) -> None:
+    """Raise 409 unless the fetched bytes match the skill's approved baseline."""
+    try:
+        await verify_served_bytes(service, skill, file_path, content)
+    except SkillContentDriftError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
+    if skill.content_integrity is not None:
+        _run_in_background(_record_drift_check_time(service, skill.path))
+
+
+async def _record_drift_check_time(
+    service: SkillService,
+    skill_path: str,
+) -> None:
+    """Record when the skill's served bytes were last checked against its baseline."""
+    await service.update_skill(
+        skill_path, {"content_integrity.last_drift_check": datetime.now(UTC).isoformat()}
+    )
+
+
 @router.get("/{skill_path:path}/content", summary="Get SKILL.md content")
 async def get_skill_content(
     user_context: Annotated[dict, Depends(nginx_proxied_auth)],
@@ -864,9 +938,12 @@ async def get_skill_content(
             detail=(
                 f"Content drift detected for {normalized_path}. "
                 f"Drifted files: {', '.join(skill.content_integrity.drifted_files)}. "
-                "The skill has been disabled. Re-register to update the baseline."
+                "The skill has been disabled. Update it with accept_new_content: true "
+                "to accept the new content."
             ),
         )
+
+    _refuse_held_content(skill, user_context)
 
     # For federated skills with inline content, serve directly from DB. Serving
     # it is a successful SKILL.md read, so record that as health too.
@@ -924,9 +1001,7 @@ async def get_skill_content(
                 max_size=MAX_RESOURCE_SIZE,
             )
 
-            _run_in_background(
-                _check_drift_inline(service, normalized_path, skill, resource, response.content)
-            )
+            await _serve_only_baseline_bytes(service, skill, resource, response.content)
             if encoding == "base64":
                 return _base64_content_response(
                     resource, response.content, {"type": matched[0].type}
@@ -976,9 +1051,7 @@ async def get_skill_content(
 
         response = await _fetch_authenticated_content(str(raw_url), skill)
 
-        _run_in_background(
-            _check_drift_inline(service, normalized_path, skill, "SKILL.md", response.content)
-        )
+        await _serve_only_baseline_bytes(service, skill, "SKILL.md", response.content)
         # A successful fetch only writes when it changes the recorded state, so
         # the hot read path does not write on every call.
         if skill.health_status != "healthy":
@@ -1123,6 +1196,86 @@ async def get_skill_security_scan(
     return redact_scan_result_for_non_admin(scan_result, user_context)
 
 
+def _first_changed_file(
+    skill: SkillCard,
+    files: dict[str, bytes],
+) -> str:
+    """Name a file whose fetched bytes differ from the stored baseline."""
+    import hashlib
+
+    baseline = {fh.path: fh.sha256 for fh in skill.content_integrity.file_hashes}
+    for rel_path, content in files.items():
+        if baseline.get(rel_path) != hashlib.sha256(content).hexdigest():
+            return rel_path
+    for rel_path in baseline:
+        if rel_path not in files:
+            return rel_path
+    return "SKILL.md"
+
+
+async def _fetch_current_baseline(
+    skill: SkillCard,
+    service: SkillService,
+) -> tuple[dict[str, bytes], str]:
+    """Fetch the skill's files and confirm they still match its baseline.
+
+    Raises:
+        HTTPException: 400 when the files cannot be fetched or exceed the
+            limits; 409 (after recording drift) when they changed.
+    """
+    try:
+        fetched = await service.fetch_baseline_files(skill)
+    except SkillValidationError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    if fetched is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Could not fetch the skill's SKILL.md",
+        )
+    files, composite_hash = fetched
+    if composite_hash != skill.content_integrity.composite_hash:
+        changed = _first_changed_file(skill, files)
+        await service.record_drift(skill.path, skill.content_integrity.composite_hash, changed)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"{changed} changed since the skill's content was approved; the skill has "
+                "been disabled. Update it with accept_new_content: true to accept the new "
+                "content."
+            ),
+        )
+    return files, composite_hash
+
+
+async def _rescan_current_baseline(
+    skill: SkillCard,
+    service: SkillService,
+):
+    """Scan the skill's approved bytes, checked against its baseline first."""
+    files, composite_hash = await _fetch_current_baseline(skill, service)
+    await service.hold_baseline_for_scan(skill.path, composite_hash)
+    result = await scan_fetched_content(skill, files, composite_hash, service, False)
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="The skill's files could not be prepared for scanning",
+        )
+    return result
+
+
+async def _scan_after_baseline_sync(
+    skill: SkillCard,
+    service: SkillService,
+) -> None:
+    """Background scan after refresh-resources fingerprinted new files."""
+    try:
+        files, composite_hash = await _fetch_current_baseline(skill, service)
+    except HTTPException as e:
+        logger.warning("Scan after resource refresh of %s not run: %s", skill.path, e.detail)
+        return
+    await scan_fetched_content(skill, files, composite_hash, service, False)
+
+
 @router.post(
     "/{skill_path:path}/rescan",
     response_model=dict,
@@ -1158,6 +1311,10 @@ async def rescan_skill(
         resource_id=normalized_path,
         description=f"Manual security scan for skill {normalized_path}",
     )
+
+    if skill.content_integrity is not None and not skill.skill_md_content:
+        result = await _rescan_current_baseline(skill, service)
+        return result.model_dump()
 
     from ..services.skill_scanner import skill_scanner_service
 
@@ -1246,6 +1403,12 @@ async def refresh_skill_resources(
     unhashed_files: list[str] = []
     if updated is not None:
         hashed_files, unhashed_files = await service.sync_baseline_with_manifest(updated)
+    if hashed_files:
+        # New files are withheld until a scan of them passes (issue #2200).
+        synced = await service.get_skill(normalized_path)
+        if synced is not None and synced.content_integrity is not None:
+            if synced.content_integrity.scan_status == SCAN_STATUS_PENDING:
+                _run_in_background(_scan_after_baseline_sync(synced, service))
 
     total = 0
     if manifest:
@@ -1435,13 +1598,28 @@ async def register_skill(
     owner = user_context.get("username")
 
     try:
-        skill = await service.register_skill(request=request, owner=owner, validate_url=True)
+        fetched_files: dict[str, bytes] = {}
+        skill = await service.register_skill(
+            request=request, owner=owner, validate_url=True, fetched_files=fetched_files
+        )
         logger.info(f"Registered skill: {skill.name} by {owner}")
         if request.id is not None:
             ASSET_ID_SUPPLIED_TOTAL.labels(asset_type="skill").inc()
 
-        # Security scanning if enabled (non-blocking — mirrors server registration pattern)
-        _run_in_background(_perform_skill_security_scan_on_registration(skill, service))
+        # Security scan in the background. With a fetched baseline, the scanner
+        # checks exactly the fingerprinted bytes and the content is withheld until
+        # the result is recorded (issue #2200). Without one (the fetch failed),
+        # fall back to scanning the source URL.
+        integrity = skill.content_integrity
+        if fetched_files and integrity is not None:
+            if integrity.scan_status == SCAN_STATUS_PENDING:
+                _run_in_background(
+                    scan_fetched_content(
+                        skill, fetched_files, integrity.composite_hash, service, False
+                    )
+                )
+        else:
+            _run_in_background(_perform_skill_security_scan_on_registration(skill, service))
         _run_in_background(
             send_registration_webhook(
                 event_type="registration",
@@ -1471,6 +1649,91 @@ async def register_skill(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to register skill"
         )
+
+
+def _keep_server_managed_tags(
+    existing: SkillCard,
+    updates: dict[str, Any],
+) -> None:
+    """Keep the tags only the registry may set when a PUT sends its own tags.
+
+    ``security-pending`` is cleared only by a passing scan and
+    ``content-drifted`` only by accepting new content, so a request cannot
+    drop either one by leaving it out of ``tags``.
+    """
+    if "tags" not in updates:
+        return
+    tags = list(updates.get("tags") or [])
+    for managed in (SECURITY_PENDING_TAG, CONTENT_DRIFTED_TAG):
+        if managed in (existing.tags or []) and managed not in tags:
+            tags.append(managed)
+    updates["tags"] = tags
+
+
+def _clear_credential_on_host_change(
+    existing: SkillCard,
+    updates: dict[str, Any],
+) -> None:
+    """Drop the stored credential when the SKILL.md host changes and none is sent.
+
+    A credential was given for one host; it must not follow the skill to
+    another. The owner sends the credential again with the new URL.
+    """
+    if "skill_md_url" not in updates or "auth_credential_encrypted" in updates:
+        return
+    if not existing.auth_credential_encrypted:
+        return
+    old_host = urlsplit(str(existing.skill_md_raw_url or existing.skill_md_url)).hostname
+    new_host = urlsplit(translate_skill_url(str(updates["skill_md_url"]))[1]).hostname
+    if (old_host or "").lower() == (new_host or "").lower():
+        return
+    updates["auth_credential_encrypted"] = None
+    updates["auth_header_name"] = None
+    updates["credential_updated_at"] = None
+    logger.info("Cleared the stored credential of %s: its SKILL.md host changed", existing.path)
+
+
+def _was_disabled_by_drift(
+    skill: SkillCard,
+) -> bool:
+    """True when the skill is disabled and its baseline records drift."""
+    integrity = skill.content_integrity
+    return (not skill.is_enabled) and integrity is not None and integrity.drift_detected
+
+
+async def _after_content_refresh(
+    existing: SkillCard,
+    updated: SkillCard,
+    fetched_files: dict[str, bytes],
+    user_context: dict,
+    service: SkillService,
+) -> None:
+    """Scan freshly fetched content, or release it when scanning is off.
+
+    A skill that drift had disabled is enabled again only once its new
+    content is released, and only when the caller may toggle the skill.
+    """
+    reenable = _was_disabled_by_drift(existing) and _user_can_modify_skill(
+        existing, user_context, action="toggle"
+    )
+    integrity = updated.content_integrity
+    if integrity is None:
+        return
+    if integrity.scan_status == SCAN_STATUS_PENDING:
+        logger.info(
+            "Content of %s refreshed; scan started, re-enable after a pass: %s",
+            updated.path,
+            reenable,
+        )
+        _run_in_background(
+            scan_fetched_content(
+                updated, fetched_files, integrity.composite_hash, service, reenable
+            )
+        )
+        return
+    if reenable:
+        await service.toggle_skill(updated.path, enabled=True)
+        logger.info("Re-enabled %s: new content accepted and scanning is off", updated.path)
 
 
 @router.put(
@@ -1565,6 +1828,9 @@ async def update_skill(
         )
 
     updates = request.model_dump(exclude_unset=True, mode="json")
+    # Not a stored field: it asks this update to fetch the content again (#2200).
+    accept_new_content = bool(updates.pop("accept_new_content", False))
+    _keep_server_managed_tags(existing, updates)
 
     # Upstream custom headers are NOT settable on this general update (they are
     # accepted at create, mirroring the MCP-server update model's intentional
@@ -1620,13 +1886,25 @@ async def update_skill(
         updates["auth_credential_encrypted"] = None
         updates["auth_header_name"] = None
         updates["credential_updated_at"] = None
+    else:
+        _clear_credential_on_host_change(existing, updates)
 
+    fetched_files: dict[str, bytes] = {}
     try:
-        updated = await service.update_skill(normalized_path, updates, existing=existing)
+        updated = await service.update_skill(
+            normalized_path,
+            updates,
+            existing=existing,
+            accept_new_content=accept_new_content,
+            fetched_files=fetched_files,
+        )
     except SkillUrlValidationError as e:
+        # A fixed message: the reason can carry transport details of a private source.
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Could not update skill source"
         ) from e
+    except SkillRefreshInProgressError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
     except SkillValidationError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     except SkillAlreadyExistsError as e:
@@ -1642,6 +1920,8 @@ async def update_skill(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Skill not found: {normalized_path}"
         )
 
+    if fetched_files:
+        await _after_content_refresh(existing, updated, fetched_files, user_context, service)
     return updated
 
 

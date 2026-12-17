@@ -366,6 +366,18 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Accept new skill content at an unchanged URL (#2200)
+    skill_update_refetch_enabled: bool = Field(
+        default=True,
+        description=(
+            "Allow a skill update with accept_new_content: true to fetch SKILL.md and "
+            "its companion files again at an unchanged URL, record them as the new "
+            "integrity baseline and clear content drift. This is how an owner accepts "
+            "a change pushed to a branch URL. The content is withheld until a security "
+            "scan of those exact bytes passes. When false, such a request returns 400."
+        ),
+    )
+
     # Caller-supplied asset id (Issue #1276)
     allow_caller_supplied_asset_id: bool = Field(
         default=False,

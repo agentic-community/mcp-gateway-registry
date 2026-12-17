@@ -37,6 +37,9 @@ def _skill(
         skill_md_raw_url=RAW_URL,
         content_integrity=None,
         resource_manifest=manifest,
+        is_enabled=True,
+        owner=None,
+        path=SKILL_PATH,
     )
 
 
@@ -60,7 +63,7 @@ async def _fetch(
         patch("registry.api.skill_routes.get_skill_service", return_value=service),
         patch("registry.api.skill_routes._user_can_access_skill", return_value=allowed),
         patch("registry.api.skill_routes._fetch_authenticated_content", new=fetch),
-        patch("registry.api.skill_routes._check_drift_inline", new=AsyncMock()),
+        patch("registry.api.skill_routes.verify_served_bytes", new=AsyncMock()),
     ):
         try:
             await get_skill_content(user_context={}, skill_path=SKILL_PATH, resource=resource)

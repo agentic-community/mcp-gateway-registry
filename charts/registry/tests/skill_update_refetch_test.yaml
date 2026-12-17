@@ -1,0 +1,31 @@
+suite: skill update refetch setting (issue #2200)
+release:
+  name: test
+  namespace: default
+templates:
+  - templates/secret.yaml
+tests:
+  - it: renders SKILL_UPDATE_REFETCH_ENABLED as true by default
+    set:
+      app:
+        secretKey: "test-key-not-for-prod"  # pragma: allowlist secret
+      egressAuth:
+        markerSecret: "test-marker-not-for-prod"  # pragma: allowlist secret
+    asserts:
+      - equal:
+          path: data.SKILL_UPDATE_REFETCH_ENABLED
+          # base64("true")
+          value: dHJ1ZQ==
+
+  - it: keeps an operator's false
+    set:
+      app:
+        secretKey: "test-key-not-for-prod"  # pragma: allowlist secret
+        skillUpdateRefetchEnabled: false
+      egressAuth:
+        markerSecret: "test-marker-not-for-prod"  # pragma: allowlist secret
+    asserts:
+      - equal:
+          path: data.SKILL_UPDATE_REFETCH_ENABLED
+          # base64("false")
+          value: ZmFsc2U=

@@ -714,6 +714,13 @@ registry_api_token = "m3zT65wREARMVDToKosg_DgNkKqS_434hNxy3sslGPY"
 # OFF by default. Default: false
 # skill_frontmatter_validation_enabled = false
 
+# Allow a skill update with accept_new_content=true to fetch the skill's files
+# again at an unchanged URL, record them as the new baseline and clear drift.
+# The content is withheld until a scan of those bytes passes. This is how an
+# owner accepts a change pushed to a branch URL. false makes such a request
+# fail with 400. Default: true
+# skill_update_refetch_enabled = true
+
 # Search: list results whose name, path, tags or metadata contain a hyphenated or
 # dotted query term (for example ABCASD-S1) first. false restores the previous
 # ranking exactly. Default: true

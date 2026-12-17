@@ -1928,6 +1928,10 @@ module "ecs_service_registry" {
           name  = "SKILL_FRONTMATTER_VALIDATION_ENABLED"
           value = tostring(var.skill_frontmatter_validation_enabled)
         },
+        {
+          name  = "SKILL_UPDATE_REFETCH_ENABLED"
+          value = tostring(var.skill_update_refetch_enabled)
+        },
         # Search: exact matches for hyphenated and dotted query terms first (issue #2184)
         {
           name  = "SEARCH_EXACT_TERM_FIRST_ENABLED"

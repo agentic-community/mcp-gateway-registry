@@ -1426,6 +1426,12 @@ variable "skill_frontmatter_validation_enabled" {
   default     = false
 }
 
+variable "skill_update_refetch_enabled" {
+  description = "Allow a skill update with accept_new_content=true to fetch the skill's files again at an unchanged URL, record them as the new baseline and clear drift; the content is withheld until a scan of those bytes passes. false makes such a request fail with 400. Default: true."
+  type        = bool
+  default     = true
+}
+
 # =============================================================================
 # REGISTRATION GATE / ADMISSION CONTROL (Issue #809)
 # =============================================================================

@@ -493,6 +493,29 @@ class DocumentDBSkillRepository(SkillRepositoryBase):
             logger.error(f"Failed to update skill {path}: {e}")
             raise SkillServiceError(f"Failed to update skill: {e}") from e
 
+    async def update_if_baseline(
+        self,
+        path: str,
+        composite_hash: str,
+        updates: dict[str, Any],
+    ) -> bool:
+        """Apply updates only if the stored baseline still has this composite hash."""
+        await self.ensure_indexes()
+        collection = await self._get_collection()
+        updates["updated_at"] = datetime.utcnow().isoformat()
+        try:
+            result = await collection.update_one(
+                {"_id": path, "content_integrity.composite_hash": composite_hash},
+                {"$set": updates},
+            )
+        except Exception as e:
+            logger.error(f"Failed to update skill {path} for its baseline: {e}")
+            raise SkillServiceError(f"Failed to update skill: {e}") from e
+        if result.modified_count == 0 and result.matched_count == 0:
+            logger.info(f"Skill {path} no longer has baseline {composite_hash[:12]}; not updated")
+            return False
+        return True
+
     async def delete(
         self,
         path: str,

@@ -12,11 +12,11 @@ import hashlib
 import logging
 import re
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import (
     Any,
 )
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import httpx
 
@@ -25,6 +25,8 @@ from ..core.config import settings
 from ..core.metrics import ASSET_ID_CONFLICT_TOTAL
 from ..exceptions import (
     AssetIdConflictError,
+    SkillContentDriftError,
+    SkillRefreshInProgressError,
     SkillUrlValidationError,
     SkillValidationError,
     UrlValidationError,
@@ -70,6 +72,10 @@ from ..utils.url_utils import (
 )
 from ._asset_id import resolve_asset_id
 from .github_auth import github_auth_provider as _github_auth
+from .security_pending import (
+    SECURITY_PENDING_TAG,
+    tags_after_passing_scan,
+)
 from .skill_frontmatter import (
     extract_skill_md_metadata,
     parse_frontmatter_for_mcp,
@@ -122,6 +128,84 @@ HEAD_UNSUPPORTED_STATUSES: frozenset[int] = frozenset({405, 501})
 # Upstream statuses that mean SKILL.md is gone rather than briefly unreachable.
 # Only these, or a blocked URL, are stored as unhealthy (issue #1952).
 SKILL_MD_GONE_STATUSES: frozenset[int] = frozenset({404, 410})
+
+# Tag the drift check adds when a served file no longer matches its baseline.
+CONTENT_DRIFTED_TAG: str = "content-drifted"
+
+# Bounds on what one content fetch may read (issue #2200). They match the MCP
+# Skills extension's listing limits, so a skill the registry accepts can also be
+# listed by the extension.
+SKILL_FETCH_MAX_FILES: int = 512
+SKILL_FETCH_MAX_TOTAL_BYTES: int = 16 * 1024 * 1024
+SKILL_FETCH_MAX_FILE_BYTES: int = 5 * 1024 * 1024
+
+# A scan of a baseline that started longer ago than this is treated as lost
+# (for example, the process restarted), so the owner may accept content again.
+SKILL_SCAN_STALE_SECONDS: int = 900
+
+# Scan states of one content baseline. See ContentIntegrity.scan_status.
+SCAN_STATUS_PENDING: str = "pending"
+SCAN_STATUS_PASSED: str = "passed"
+SCAN_STATUS_FAILED: str = "failed"
+SCAN_STATUS_NOT_SCANNED: str = "not_scanned"
+HELD_SCAN_STATUSES: frozenset[str] = frozenset({SCAN_STATUS_PENDING, SCAN_STATUS_FAILED})
+
+# Headers that may follow a skill fetch to a different origin on a redirect.
+# Everything else (Authorization, PRIVATE-TOKEN, a custom auth_header_name) is
+# dropped, because httpx itself strips only Authorization.
+REDIRECT_SAFE_HEADERS: frozenset[str] = frozenset(
+    {"accept", "accept-encoding", "user-agent", "connection", "host"}
+)
+
+# Request extension that carries the origin of the first request of a fetch
+# across its redirects.
+_ORIGIN_EXTENSION: str = "skill_fetch_origin"
+
+
+def _url_origin(
+    url: str,
+) -> str:
+    """Return scheme://host:port of a URL, lower-cased, with the default port filled in."""
+    parts = urlsplit(url)
+    scheme = (parts.scheme or "").lower()
+    host = (parts.hostname or "").lower()
+    port = parts.port or (443 if scheme == "https" else 80)
+    return f"{scheme}://{host}:{port}"
+
+
+async def _drop_credentials_on_cross_origin(
+    request: httpx.Request,
+) -> None:
+    """Request hook: strip credential headers once a redirect leaves the first origin.
+
+    httpx copies request extensions onto each redirect request, so the origin
+    recorded on the first request is still known on every later hop. Runs
+    before the guarded transport pins the host, so ``request.url`` still holds
+    the hostname.
+    """
+    origin = _url_origin(str(request.url))
+    first_origin = request.extensions.get(_ORIGIN_EXTENSION)
+    if first_origin is None:
+        request.extensions[_ORIGIN_EXTENSION] = origin
+        return
+    if origin == first_origin:
+        return
+    dropped = [name for name in request.headers if name.lower() not in REDIRECT_SAFE_HEADERS]
+    for name in dropped:
+        del request.headers[name]
+    if dropped:
+        logger.info(
+            "Dropped %d header(s) on a redirect from %s to %s", len(dropped), first_origin, origin
+        )
+
+
+def _skill_fetch_client(
+    **kwargs: Any,
+) -> httpx.AsyncClient:
+    """Guarded client for skill fetches that never carries credentials across origins."""
+    client = guarded_async_client(**kwargs)
+    client.event_hooks = {"request": [_drop_credentials_on_cross_origin], "response": []}
+    return client
 
 
 def _is_safe_url(
@@ -473,7 +557,7 @@ async def _discover_skill_resources(
     _, headers = _build_fetch_headers(tree_url, auth_scheme, auth_credential, auth_header_name)
 
     try:
-        async with guarded_async_client(timeout=15.0) as client:
+        async with _skill_fetch_client(timeout=15.0) as client:
             # Merge global GitHub auth headers (PAT / GitHub App) so private
             # repos and rate-limited public repos work -- but only when the
             # caller is authorized to use the shared identity (global_credentials).
@@ -627,7 +711,7 @@ async def _validate_skill_md_url(
     )
 
     try:
-        async with guarded_async_client() as client:
+        async with _skill_fetch_client() as client:
             # The server's shared GitHub credentials are only attached when the
             # caller explicitly requested the (admin-gated) global_credentials
             # scheme. For every other scheme the caller's own credential (if
@@ -720,7 +804,7 @@ async def _parse_skill_md_content(
         )
 
     try:
-        async with guarded_async_client() as client:
+        async with _skill_fetch_client() as client:
             fetch_url, fetch_headers = _build_fetch_headers(
                 raw_url_str,
                 auth_scheme,
@@ -858,7 +942,7 @@ async def _check_skill_health(
     fetch_url, fetch_headers = _build_fetch_headers(url, auth_scheme, credential, auth_header_name)
 
     try:
-        async with guarded_async_client() as client:
+        async with _skill_fetch_client() as client:
             github_headers = await _github_auth.get_auth_headers(
                 str(url),
                 allow_global_credentials=(auth_scheme == "global_credentials"),
@@ -925,9 +1009,15 @@ async def _fetch_bytes_for_hash(
 ) -> bytes | None:
     """Fetch one skill file through the SSRF guard for hashing.
 
+    The body is read in chunks and refused once it passes
+    SKILL_FETCH_MAX_FILE_BYTES, so a large file cannot exhaust memory.
+
     Returns:
         The exact response bytes, or None when the URL is unsafe, a redirect
         hop is unsafe, or the fetch fails.
+
+    Raises:
+        SkillValidationError: The file is larger than SKILL_FETCH_MAX_FILE_BYTES.
     """
     if not _is_safe_url(url):
         return None
@@ -942,26 +1032,44 @@ async def _fetch_bytes_for_hash(
             fetch_headers = await _github_auth.get_auth_headers(
                 fetch_url, allow_global_credentials=True
             )
-        resp = await client.get(
+        async with client.stream(
+            "GET",
             fetch_url,
             headers=fetch_headers,
             follow_redirects=True,
             timeout=URL_VALIDATION_TIMEOUT,
-        )
-        unsafe_hop = _unsafe_redirect_target(resp)
-        if unsafe_hop is not None:
-            logger.warning("Integrity fetch blocked unsafe redirect to %s", redact_url(unsafe_hop))
-            return None
-        if resp.status_code >= 400:
-            logger.warning("Integrity fetch failed for %s: HTTP %s", rel_path, resp.status_code)
-            return None
-        return resp.content
+        ) as resp:
+            unsafe_hop = _unsafe_redirect_target(resp)
+            if unsafe_hop is not None:
+                logger.warning(
+                    "Integrity fetch blocked unsafe redirect to %s", redact_url(unsafe_hop)
+                )
+                return None
+            if resp.status_code >= 400:
+                logger.warning("Integrity fetch failed for %s: HTTP %s", rel_path, resp.status_code)
+                return None
+            return await _read_capped_body(resp, rel_path)
     except UrlValidationError as e:
         logger.warning("Integrity fetch blocked by SSRF guard for %s: %s", rel_path, e)
         return None
     except httpx.RequestError as e:
         logger.warning("Integrity fetch error for %s: %s", rel_path, e)
         return None
+
+
+async def _read_capped_body(
+    response: httpx.Response,
+    rel_path: str,
+) -> bytes:
+    """Read a streamed response body, refusing one larger than the per-file cap."""
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        body.extend(chunk)
+        if len(body) > SKILL_FETCH_MAX_FILE_BYTES:
+            raise SkillValidationError(
+                f"{rel_path} is larger than {SKILL_FETCH_MAX_FILE_BYTES // (1024 * 1024)} MiB"
+            )
+    return bytes(body)
 
 
 def _file_hash(
@@ -1007,8 +1115,12 @@ async def _hash_resource_files(
     auth_scheme: str,
     auth_credential: str | None,
     auth_header_name: str | None,
+    collected_files: dict[str, bytes] | None = None,
 ) -> tuple[list[FileHash], list[str]]:
     """Hash companion files one at a time.
+
+    When ``collected_files`` is given, each fetched file's exact bytes are
+    stored in it under the file's relative path, for the security scan.
 
     Returns:
         (hashes for files that were fetched, paths that could not be fetched)
@@ -1026,6 +1138,8 @@ async def _hash_resource_files(
             failed.append(rel_path)
             continue
         hashed.append(_file_hash(rel_path, content))
+        if collected_files is not None:
+            collected_files[rel_path] = content
     return hashed, failed
 
 
@@ -1036,6 +1150,7 @@ async def _compute_content_integrity(
     auth_credential: str | None = None,
     auth_header_name: str | None = None,
     skill_md_check: Callable[[bytes], None] | None = None,
+    collected_files: dict[str, bytes] | None = None,
 ) -> ContentIntegrity | None:
     """Compute SHA-256 hashes for SKILL.md and all companion resources.
 
@@ -1043,18 +1158,34 @@ async def _compute_content_integrity(
     anything is hashed, so it validates the same bytes the baseline records.
     Whatever it raises propagates.
 
+    ``collected_files``, when given, receives the exact bytes of every file
+    that was hashed, keyed by relative path, so the security scan checks the
+    same bytes the baseline records. The file count and total size are capped
+    by SKILL_FETCH_MAX_FILES and SKILL_FETCH_MAX_TOTAL_BYTES.
+
+    Raises:
+        SkillValidationError: The skill has too many files or too many bytes,
+            or a single file is too large, or ``skill_md_check`` refused it.
+
     Also parses the SKILL.md frontmatter from the same bytes it hashes, for
     the MCP Skills extension.
 
     Returns a ContentIntegrity record with per-file hashes and a composite
     hash, or None if the SKILL.md cannot be fetched.
     """
-    async with guarded_async_client() as client:
+    resource_paths = _manifest_paths(resource_manifest)
+    if len(resource_paths) + 1 > SKILL_FETCH_MAX_FILES:
+        raise SkillValidationError(
+            f"The skill has {len(resource_paths) + 1} files; the limit is {SKILL_FETCH_MAX_FILES}"
+        )
+    async with _skill_fetch_client() as client:
         skill_md_bytes = await _fetch_bytes_for_hash(
             client, skill_md_url, "SKILL.md", auth_scheme, auth_credential, auth_header_name
         )
         if skill_md_bytes is None:
             return None
+        if collected_files is not None:
+            collected_files["SKILL.md"] = skill_md_bytes
         if skill_md_check is not None:
             try:
                 skill_md_check(skill_md_bytes)
@@ -1069,13 +1200,20 @@ async def _compute_content_integrity(
         resource_hashes, _failed = await _hash_resource_files(
             client,
             skill_md_url,
-            _manifest_paths(resource_manifest),
+            resource_paths,
             auth_scheme,
             auth_credential,
             auth_header_name,
+            collected_files=collected_files,
         )
 
     file_hashes = [_file_hash("SKILL.md", skill_md_bytes)] + resource_hashes
+    total_bytes = sum(fh.size_bytes for fh in file_hashes)
+    if total_bytes > SKILL_FETCH_MAX_TOTAL_BYTES:
+        raise SkillValidationError(
+            f"The skill's files add up to {total_bytes} bytes; the limit is "
+            f"{SKILL_FETCH_MAX_TOTAL_BYTES}"
+        )
     parsed = await asyncio.to_thread(parse_frontmatter_for_mcp, skill_md_bytes)
     return ContentIntegrity(
         composite_hash=_composite_hash(file_hashes),
@@ -1253,11 +1391,105 @@ def _apply_frontmatter_version(
     return request.model_copy(update={"version": frontmatter_version})
 
 
+def _initial_scan_status() -> str:
+    """Return the scan state a freshly fetched baseline starts in.
+
+    Content waits for its scan (pending) when skill scanning runs on
+    registration; with scanning off it is served straight away (not_scanned).
+    """
+    from .skill_scanner import skill_scanner_service
+
+    config = skill_scanner_service.get_scan_config()
+    if config.enabled and config.scan_on_registration:
+        return SCAN_STATUS_PENDING
+    return SCAN_STATUS_NOT_SCANNED
+
+
+def _hold_for_scan(
+    integrity: ContentIntegrity,
+) -> ContentIntegrity:
+    """Return the baseline with its scan state set for freshly fetched content."""
+    return integrity.model_copy(
+        update={"scan_status": _initial_scan_status(), "scan_started_at": datetime.now(UTC)}
+    )
+
+
+def _scan_in_progress(
+    integrity: ContentIntegrity | None,
+) -> bool:
+    """True when this baseline's scan started recently and has not finished."""
+    if integrity is None or integrity.scan_status != SCAN_STATUS_PENDING:
+        return False
+    started = integrity.scan_started_at
+    if started is None:
+        return False
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=UTC)
+    return datetime.now(UTC) - started < timedelta(seconds=SKILL_SCAN_STALE_SECONDS)
+
+
+def _should_refresh_content(
+    existing: SkillCard,
+    updates: dict[str, Any],
+    accept_new_content: bool,
+) -> bool:
+    """Decide whether an update fetches the skill's content again.
+
+    A changed SKILL.md URL always refetches. At an unchanged URL the update
+    refetches only when the caller asked for it with accept_new_content.
+
+    Raises:
+        SkillValidationError: accept_new_content was asked for but the operator
+            turned it off, or the skill has no source to fetch.
+        SkillRefreshInProgressError: an earlier refresh is still being scanned.
+    """
+    if "skill_md_url" in updates:
+        _, raw_url = translate_skill_url(str(updates["skill_md_url"]))
+        old_raw_url = (
+            existing.skill_md_raw_url or translate_skill_url(str(existing.skill_md_url))[1]
+        )
+        if raw_url != str(old_raw_url):
+            return True
+    if not accept_new_content:
+        return False
+    if not settings.skill_update_refetch_enabled:
+        raise SkillValidationError(
+            "Accepting new content is turned off on this registry "
+            "(SKILL_UPDATE_REFETCH_ENABLED=false)"
+        )
+    if existing.skill_md_content:
+        raise SkillValidationError(
+            "This skill's SKILL.md is stored in the registry; there is no source to fetch"
+        )
+    if _scan_in_progress(existing.content_integrity):
+        raise SkillRefreshInProgressError(existing.path)
+    return True
+
+
+def _tags_without_drift(
+    existing: SkillCard,
+    updates: dict[str, Any],
+) -> list[str]:
+    """Return the tags to save after a refresh, without the drift tag.
+
+    Starts from the request's tags when it sent any, because a PUT from the UI
+    echoes the tags it displayed, which can include the drift tag.
+    """
+    base = updates["tags"] if "tags" in updates else (existing.tags or [])
+    return [tag for tag in base if tag != CONTENT_DRIFTED_TAG]
+
+
 async def _refresh_skill_content(
     existing: SkillCard,
     updates: dict[str, Any],
+    fetched_files: dict[str, bytes] | None = None,
 ) -> None:
-    """Validate replacement content and refresh its derived state before saving."""
+    """Validate replacement content and refresh its derived state before saving.
+
+    The new baseline starts with drift cleared and its scan state set
+    (pending, or not_scanned when scanning is off). ``fetched_files``, when
+    given, receives the exact bytes that were fingerprinted.
+    """
     merged = existing.model_copy(update=updates)
     _, raw_url = translate_skill_url(str(merged.skill_md_url))
     if not _is_safe_url(raw_url):
@@ -1278,9 +1510,13 @@ async def _refresh_skill_content(
         skill_md_check=lambda skill_md: declared_versions.append(
             _check_skill_md_frontmatter(skill_md, raw_url, merged.name)
         ),
+        collected_files=fetched_files,
     )
     if integrity is None:
-        raise SkillUrlValidationError(raw_url, "Could not compute replacement content integrity")
+        raise SkillUrlValidationError(
+            raw_url, "Could not fetch the skill's SKILL.md to refresh its content"
+        )
+    integrity = _hold_for_scan(integrity)
     skill_md_hash = next((fh.sha256 for fh in integrity.file_hashes if fh.path == "SKILL.md"), None)
     if not skill_md_hash:
         raise SkillUrlValidationError(raw_url, "Could not compute replacement content integrity")
@@ -1292,6 +1528,13 @@ async def _refresh_skill_content(
         content_integrity=integrity.model_dump(mode="json"),
         content_version=skill_md_hash[:16],
         content_updated_at=integrity.computed_at.isoformat(),
+        tags=_tags_without_drift(existing, updates),
+    )
+    logger.info(
+        "Refreshed content of %s: %d file(s), scan state %s",
+        existing.path,
+        len(integrity.file_hashes),
+        integrity.scan_status,
     )
     _fill_update_version(existing, updates, declared_versions[0] if declared_versions else None)
 
@@ -1400,7 +1643,7 @@ async def _fetch_authenticated_content(
     fetch_url, merged_headers = await _build_skill_fetch_request(url, skill)
 
     try:
-        async with guarded_async_client() as client:
+        async with _skill_fetch_client() as client:
             response = await client.get(
                 fetch_url,
                 headers=merged_headers,
@@ -1431,75 +1674,55 @@ async def _fetch_authenticated_content(
         raise SkillContentFetchError(url, str(e))
 
 
-async def _check_drift_inline(
+async def verify_served_bytes(
     service: "SkillService",
-    skill_path: str,
     skill: SkillCard,
     file_path: str,
     content_bytes: bytes,
 ) -> None:
-    """Compare fetched content against the stored integrity baseline.
+    """Refuse fetched bytes that do not match the skill's approved baseline.
 
-    Runs as a fire-and-forget background task so it never blocks the
-    content response.  Updates the DB only when a change is detected
-    (or when a previously-drifted file returns to its baseline).
+    Runs before the content route returns anything, so a reader never gets
+    bytes the registry has not fingerprinted (and, through the scan state,
+    scanned). On a mismatch the drift is recorded against the baseline the
+    caller read, the skill is disabled, and SkillContentDriftError is raised.
+    A file with no fingerprint in the baseline is refused without recording
+    drift. A skill with no baseline at all, recorded before baselines existed,
+    is let through with a warning.
+
+    Raises:
+        SkillContentDriftError: The bytes differ from the baseline, or the file
+            has no fingerprint in it.
     """
     integrity = skill.content_integrity
-    if not integrity or not integrity.file_hashes:
+    if integrity is None or not integrity.file_hashes:
+        logger.warning(
+            "Serving %s of %s without a content baseline; register it again or run the "
+            "baseline backfill",
+            file_path,
+            skill.path,
+        )
         return
 
-    baseline = {fh.path: fh.sha256 for fh in integrity.file_hashes}
-    expected = baseline.get(file_path)
+    expected = {fh.path: fh.sha256 for fh in integrity.file_hashes}.get(file_path)
     if expected is None:
+        raise SkillContentDriftError(
+            skill.path,
+            file_path,
+            "has no fingerprint in the skill's baseline; refresh the skill's resources "
+            "or update it with accept_new_content",
+        )
+
+    if hashlib.sha256(content_bytes).hexdigest() == expected:
         return
 
-    actual = hashlib.sha256(content_bytes).hexdigest()
-    file_drifted = actual != expected
-
-    previously_drifted = file_path in (integrity.drifted_files or [])
-    now = datetime.now(UTC).isoformat()
-
-    try:
-        if file_drifted == previously_drifted:
-            await service.update_skill(
-                skill_path,
-                {"content_integrity.last_drift_check": now},
-            )
-            return
-
-        current_drifted = list(integrity.drifted_files or [])
-        if file_drifted and file_path not in current_drifted:
-            current_drifted.append(file_path)
-        elif not file_drifted and file_path in current_drifted:
-            current_drifted.remove(file_path)
-
-        current_tags = list(skill.tags or [])
-        drift_tag = "content-drifted"
-        if current_drifted and drift_tag not in current_tags:
-            current_tags.append(drift_tag)
-        elif not current_drifted and drift_tag in current_tags:
-            current_tags.remove(drift_tag)
-
-        combined_updates: dict[str, Any] = {
-            "content_integrity.drift_detected": bool(current_drifted),
-            "content_integrity.last_drift_check": now,
-            "content_integrity.drifted_files": current_drifted,
-            "tags": current_tags,
-        }
-        await service.update_skill(skill_path, combined_updates)
-
-        if current_drifted:
-            await service.toggle_skill(skill_path, enabled=False)
-            logger.warning(
-                "Drift detected for %s in skill %s, skill disabled",
-                file_path,
-                skill_path,
-            )
-        else:
-            await service.toggle_skill(skill_path, enabled=True)
-            logger.info("Drift cleared for skill %s, skill re-enabled", skill_path)
-    except Exception:
-        logger.debug("Failed to persist drift state for %s", skill_path, exc_info=True)
+    await service.record_drift(skill.path, integrity.composite_hash, file_path)
+    raise SkillContentDriftError(
+        skill.path,
+        file_path,
+        "changed since the skill's content was approved; the skill has been disabled. "
+        "Update it with accept_new_content to accept the new content",
+    )
 
 
 def _build_skill_card(
@@ -1673,6 +1896,7 @@ class SkillService:
         request: SkillRegistrationRequest,
         owner: str | None = None,
         validate_url: bool = True,
+        fetched_files: dict[str, bytes] | None = None,
     ) -> SkillCard:
         """Register a new skill.
 
@@ -1680,6 +1904,10 @@ class SkillService:
             request: Skill registration request
             owner: Owner username/email for access control
             validate_url: Whether to validate SKILL.md URL
+            fetched_files: When given, receives the exact bytes of every file
+                that was fingerprinted, for the security scan. The new
+                baseline is then held (scan_status pending) until that scan
+                records its result.
 
         Returns:
             Created SkillCard
@@ -1742,11 +1970,14 @@ class SkillService:
                 auth_credential=getattr(request, "auth_credential", None),
                 auth_header_name=getattr(request, "auth_header_name", None),
                 skill_md_check=skill_md_check,
+                collected_files=fetched_files,
             )
         except SkillValidationError:
             raise
         except Exception as e:
             logger.warning("Content integrity computation failed for %s: %s", request.name, e)
+        if content_integrity is not None and fetched_files is not None:
+            content_integrity = _hold_for_scan(content_integrity)
         if validate_url and settings.skill_frontmatter_validation_enabled and not declared_versions:
             raise SkillValidationError(
                 "SKILL.md could not be fetched for frontmatter validation; try again"
@@ -2051,7 +2282,7 @@ class SkillService:
         if not missing and not extra:
             return [], []
         auth_scheme, auth_credential, auth_header_name = _decrypt_skill_auth(skill)
-        async with guarded_async_client() as client:
+        async with _skill_fetch_client() as client:
             hashed, failed = await _hash_resource_files(
                 client,
                 str(raw_url),
@@ -2066,6 +2297,9 @@ class SkillService:
         integrity = skill.content_integrity.model_copy(
             update={"file_hashes": file_hashes, "composite_hash": _composite_hash(file_hashes)}
         )
+        if hashed:
+            # New files are trusted only once a scan of them passes.
+            integrity = _hold_for_scan(integrity)
         await self.update_skill(
             skill.path, {"content_integrity": integrity.model_dump(mode="json")}
         )
@@ -2107,21 +2341,31 @@ class SkillService:
         updates: dict[str, Any],
         *,
         existing: SkillCard | None = None,
+        accept_new_content: bool = False,
+        fetched_files: dict[str, bytes] | None = None,
     ) -> SkillCard | None:
-        """Update a skill."""
+        """Update a skill.
+
+        The skill's content is fetched again when the SKILL.md URL changes, or
+        when ``accept_new_content`` is true (issue #2200). The new baseline is
+        then held until its security scan records a result; the caller starts
+        that scan with the bytes collected in ``fetched_files``.
+
+        Raises:
+            SkillUrlValidationError: The new content could not be fetched.
+            SkillValidationError: The content failed a check, or accepting new
+                content is not possible for this skill.
+            SkillRefreshInProgressError: An earlier refresh is still being scanned.
+        """
         normalized = normalize_skill_path(path)
         repo = self._get_repo()
 
-        if "skill_md_url" in updates:
+        if "skill_md_url" in updates or accept_new_content:
             existing = existing or await repo.get(normalized)
             if existing is None:
                 return None
-            _, raw_url = translate_skill_url(str(updates["skill_md_url"]))
-            old_raw_url = (
-                existing.skill_md_raw_url or translate_skill_url(str(existing.skill_md_url))[1]
-            )
-            if raw_url != str(old_raw_url):
-                await _refresh_skill_content(existing, updates)
+            if _should_refresh_content(existing, updates, accept_new_content):
+                await _refresh_skill_content(existing, updates, fetched_files)
 
         # Gateway-proxy SSRF layer 2: if this update changes the proxy opt-in or
         # target, resolve+validate the MERGED target (existing values overlaid with
@@ -2172,6 +2416,149 @@ class SkillService:
             logger.info(f"Updated skill: {normalized}")
 
         return updated
+
+    async def _reindex_skill(
+        self,
+        path: str,
+    ) -> None:
+        """Re-index a skill for search after a direct repository write."""
+        skill = await self._get_repo().get(path)
+        if skill is None:
+            return
+        try:
+            await self._get_search_repo().index_skill(
+                path=path, skill=skill, is_enabled=skill.is_enabled
+            )
+        except Exception as e:
+            logger.warning(f"Failed to update skill in search index: {e}")
+
+    async def record_drift(
+        self,
+        path: str,
+        composite_hash: str,
+        file_path: str,
+    ) -> bool:
+        """Record that a served file no longer matches the baseline, and disable the skill.
+
+        The write applies only while the stored baseline still has
+        ``composite_hash``, so a read that started before an update cannot
+        mark the update's fresh baseline as drifted. Tags come from a fresh
+        read, not the caller's copy.
+
+        Returns:
+            True when the drift was recorded.
+        """
+        normalized = normalize_skill_path(path)
+        current = await self._get_repo().get(normalized)
+        if current is None or current.content_integrity is None:
+            return False
+        drifted = list(current.content_integrity.drifted_files or [])
+        if file_path not in drifted:
+            drifted.append(file_path)
+        tags = list(current.tags or [])
+        if CONTENT_DRIFTED_TAG not in tags:
+            tags.append(CONTENT_DRIFTED_TAG)
+        updates = {
+            "content_integrity.drift_detected": True,
+            "content_integrity.drifted_files": drifted,
+            "content_integrity.last_drift_check": datetime.now(UTC).isoformat(),
+            "tags": tags,
+        }
+        if not await self._get_repo().update_if_baseline(normalized, composite_hash, updates):
+            logger.info("Drift for %s not recorded: its baseline changed", normalized)
+            return False
+        await self.toggle_skill(normalized, enabled=False)
+        logger.warning("Drift detected for %s in skill %s, skill disabled", file_path, normalized)
+        return True
+
+    async def record_scan_outcome(
+        self,
+        path: str,
+        composite_hash: str,
+        scan_status: str,
+        previous_scan: dict | None,
+        add_pending_tag: bool,
+        disable: bool,
+        enable: bool,
+    ) -> bool:
+        """Record a scan result on the baseline it scanned.
+
+        Nothing changes if the stored baseline is no longer the scanned one:
+        a newer baseline has its own scan. Tags are built from a fresh read. A
+        passing scan clears ``security-pending`` the way a passing rescan does.
+
+        Returns:
+            True when the result was recorded.
+        """
+        normalized = normalize_skill_path(path)
+        current = await self._get_repo().get(normalized)
+        integrity = current.content_integrity if current else None
+        if integrity is None or integrity.composite_hash != composite_hash:
+            logger.info("Scan result for %s discarded: its baseline changed", normalized)
+            return False
+        tags = list(current.tags or [])
+        if scan_status == SCAN_STATUS_PASSED:
+            cleared = tags_after_passing_scan(tags, previous_scan)
+            if cleared is not None:
+                tags = cleared
+        elif add_pending_tag and SECURITY_PENDING_TAG not in tags:
+            tags.append(SECURITY_PENDING_TAG)
+        updates = {"content_integrity.scan_status": scan_status, "tags": tags}
+        if not await self._get_repo().update_if_baseline(normalized, composite_hash, updates):
+            logger.info("Scan result for %s discarded: its baseline changed", normalized)
+            return False
+        if disable:
+            await self.toggle_skill(normalized, enabled=False)
+        elif enable:
+            await self.toggle_skill(normalized, enabled=True)
+        else:
+            await self._reindex_skill(normalized)
+        logger.info("Scan state of %s is now %s", normalized, scan_status)
+        return True
+
+    async def hold_baseline_for_scan(
+        self,
+        path: str,
+        composite_hash: str,
+    ) -> bool:
+        """Mark the stored baseline as waiting for a scan, if it is still this one."""
+        updates = {
+            "content_integrity.scan_status": _initial_scan_status(),
+            "content_integrity.scan_started_at": datetime.now(UTC).isoformat(),
+        }
+        return await self._get_repo().update_if_baseline(
+            normalize_skill_path(path), composite_hash, updates
+        )
+
+    async def fetch_baseline_files(
+        self,
+        skill: SkillCard,
+    ) -> tuple[dict[str, bytes], str] | None:
+        """Fetch every file of the skill's current manifest, for a rescan.
+
+        Returns:
+            (files keyed by relative path, composite hash of those bytes), or
+            None when SKILL.md could not be fetched.
+
+        Raises:
+            SkillValidationError: The files exceed the fetch limits.
+        """
+        raw_url = skill.skill_md_raw_url or skill.skill_md_url
+        if not raw_url or skill.skill_md_content:
+            return None
+        auth_scheme, credential, header_name = _decrypt_skill_auth(skill)
+        files: dict[str, bytes] = {}
+        integrity = await _compute_content_integrity(
+            str(raw_url),
+            skill.resource_manifest,
+            auth_scheme,
+            credential,
+            header_name,
+            collected_files=files,
+        )
+        if integrity is None:
+            return None
+        return files, integrity.composite_hash
 
     async def delete_skill(
         self,

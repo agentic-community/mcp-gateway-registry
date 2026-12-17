@@ -448,6 +448,7 @@ CONFIG_GROUPS: dict[str, dict[str, Any]] = {
         "order": 32,
         "fields": [
             ("skill_frontmatter_validation_enabled", "SKILL.md Frontmatter Validation", False),
+            ("skill_update_refetch_enabled", "Refetch Skill Content on Update", False),
         ],
     },
     "update_check": {
