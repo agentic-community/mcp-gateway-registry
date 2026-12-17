@@ -668,7 +668,7 @@ export const DEFAULT_REGISTRY_CONFIG: RegistryConfig = {
   awsAccountId: '',
   trustedRealIpCidrs: '',
   vpcCidr: '10.0.0.0/16',
-  ingressCidrBlocks: ['0.0.0.0/0'],
+  ingressCidrBlocks: ['203.0.113.10/32'],
   keycloakAdminCidrBlocks: null,
   enableRoute53Dns: true,
   useRegionalDomains: true,

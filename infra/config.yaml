@@ -34,8 +34,9 @@ registry:
 
   # Network
   vpcCidr: "10.0.0.0/16"
+  # CIDRs allowed to reach the ALBs. Replace with your own ranges.
   ingressCidrBlocks:
-    - "0.0.0.0/0"
+    - "203.0.113.10/32"
   # CIDRs of the trusted proxy hop in front of the bundled nginx, for nginx's
   # set_real_ip_from. Empty resolves to vpcCidr, which is right for a plain
   # ALB. Set it explicitly to list CloudFront's origin-facing ranges too, or
