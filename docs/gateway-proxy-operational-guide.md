@@ -534,7 +534,9 @@ Four rules:
 
 ### Repoint a backend
 
-Change `proxy_target_url` and the registry re-validates the new target and re-pins its addresses. If the host changed, it also **clears stored upstream headers**, so a credential registered for the old host cannot be sent to the new one. Re-register the credential after a repoint.
+Change `proxy_target_url` and the registry re-validates the new target and re-pins its addresses. If the target changed (scheme, host, port, path or query), the registry also **clears the credentials stored for the old target**, so they cannot be sent to the new one. Re-enter them after a repoint.
+
+For an MCP server, any change to an outbound URL counts: `proxy_pass_url`, `proxy_target_url`, `mcp_endpoint` or `sse_endpoint`. The registry clears the custom headers, the backend credential (`auth_credential_encrypted`), the backend OAuth (client credentials) configuration, and an `obo_exchange` egress configuration, which an admin then has to set up again. This happens whoever makes the change, the owner and admins included, unless the same request supplies a new credential. Host case and an explicit default port do not count as a change; a trailing slash does. The edit form's response includes `"credentials_cleared": true` when this happened.
 
 For an A2A agent, changing `url` counts as a repoint, since the target falls back to it.
 

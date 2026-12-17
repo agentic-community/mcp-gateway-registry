@@ -134,6 +134,8 @@ interface Server {
   deployment?: 'remote' | 'local';
   local_runtime?: LocalRuntime;
   registered_by?: string | null;
+  can_edit?: boolean;
+  can_toggle?: boolean;
 }
 
 interface Agent {
@@ -1612,7 +1614,11 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
       if (isLocal) {
         params.append('local_runtime', localRuntimeJson!);
       } else {
-        params.append('proxy_pass_url', editForm.proxyPass);
+        // A blank URL means "keep the stored one": a non-admin in with-gateway
+        // mode never sees the backend URL, so the field opens empty.
+        if (editForm.proxyPass.trim() !== '') {
+          params.append('proxy_pass_url', editForm.proxyPass);
+        }
         if (editForm.mcp_endpoint) {
           params.append('mcp_endpoint', editForm.mcp_endpoint);
         }
@@ -1639,7 +1645,7 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
       }
 
       // Use the correct edit endpoint with the server path
-      await axios.post(`/api/edit${editingServer.path}`, params, {
+      const editResponse = await axios.post(`/api/edit${editingServer.path}`, params, {
         headers: {
           'Accept': 'application/json',
           'Content-Type': 'application/x-www-form-urlencoded',
@@ -1762,6 +1768,11 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
         showToast(
           `Server saved, but these did not apply: ${failedParts.join(', ')}`,
           'error',
+        );
+      } else if (editResponse.data?.credentials_cleared === true) {
+        showToast(
+          'Server updated. Stored credentials were removed because the backend URL changed.',
+          'info',
         );
       } else {
         showToast('Server updated successfully!', 'success');
@@ -2502,9 +2513,9 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
                       server={server}
                       onToggle={handleToggleServer}
                       onEdit={handleEditServer}
-                      canModify={user?.can_modify_servers || false}
+                      canModify={server.can_edit === true}
                       canHealthCheck={user?.is_admin || hasUiPermission('health_check_service', server.path)}
-                      canToggle={user?.is_admin || hasUiPermission('toggle_service', server.path)}
+                      canToggle={server.can_toggle === true}
                       canDelete={(user?.is_admin || hasUiPermission('delete_service', server.path)) && !server.sync_metadata?.is_federated}
                       onDelete={handleDeleteServer}
                       onRefreshSuccess={refreshData}
@@ -2837,7 +2848,8 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
               server={server}
               onToggle={handleToggleServer}
               onEdit={handleEditServer}
-              canModify={user?.can_modify_servers || false}
+              canModify={server.can_edit === true}
+              canToggle={server.can_toggle === true}
               canDelete={(user?.is_admin || hasUiPermission('delete_service', server.path)) && !server.sync_metadata?.is_federated}
               onRefreshSuccess={refreshData}
               onShowToast={showToast}

@@ -110,8 +110,8 @@ def redact_oauth_config_for_non_owner(
     ``backend_oauth`` and ``oauth_discovery`` describe the credentials the REGISTRY
     uses for its own headless calls. Their dedicated endpoints
     (``GET /servers/{path}/oauth-config``, ``GET /servers/{path}/oauth-discovery``)
-    are owner-or-admin, because ``modify_service`` alone is granted to anyone holding
-    an ``/execute`` scope. ``GET /server_details`` gates only on
+    are owner-or-admin, because an operator can delegate a ``modify_service`` grant
+    to users who do not own the server. ``GET /server_details`` gates only on
     ``user_can_access_server_path``, which is weaker still, so without this it is a
     read-side bypass of those guards.
 

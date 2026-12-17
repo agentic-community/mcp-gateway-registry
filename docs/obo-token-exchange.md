@@ -423,6 +423,7 @@ plus `oauth_discovery.enabled`), **3** = a gateway app-only token for an
 
 ### Operational notes
 
+- **Changing the backend URL turns OBO off.** An admin approves `obo_exchange` for a server at its current URL. When any outbound URL of the server changes (`proxy_pass_url`, `proxy_target_url`, `mcp_endpoint` or `sse_endpoint`), the registry resets `egress_auth_mode` to `none` and removes `egress_oauth`, so neither the gateway's machine token (discovery) nor users' exchanged tokens are sent to the new URL until an admin configures egress again (`POST /api/servers/{path}/egress-auth`). The registry logs a WARNING naming the server when this happens. Users of that server get no exchanged token in the meantime.
 - **Runtime Keycloak OBO is implemented; discovery is not.** `obo_exchange` performs
   an RFC 8693 token exchange against Keycloak, verifies the returned token and refuses
   it if the gateway itself would accept it. Every shipped deployment surface needs

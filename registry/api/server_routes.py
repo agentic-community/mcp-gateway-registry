@@ -810,6 +810,16 @@ async def _perform_security_scan_on_registration(
     logger.info(f"Running security scan for newly registered server: {path}")
 
     try:
+        # Scan what is stored, never the caller's snapshot. A caller that wrote with
+        # updated_fields (PATCH) still holds its pre-write dict, so after a repoint
+        # that dict carries the credential update_server just cleared, and the
+        # scanner would send it to the new URL.
+        stored = await server_service.get_server_info(path, include_credentials=True)
+        if stored:
+            server_entry = stored
+            proxy_pass_url = stored.get("proxy_pass_url") or proxy_pass_url
+            headers_list = stored.get("headers") or None
+
         # Prepare headers if needed (for authenticated endpoints)
         headers_json = None
         if headers_list:
@@ -918,6 +928,178 @@ def _refuse_openapi_managed(
             f"{action} it under /api/openapi-servers/{slug}"
         ),
     )
+
+
+def _is_server_owner_or_admin(
+    server_info: dict[str, Any],
+    user_context: dict[str, Any],
+) -> bool:
+    """Return True if the caller is an admin or the server's registered_by.
+
+    A record with no registered_by is owned by nobody, so a non-admin is refused
+    (fail closed), matching PUT and PATCH /servers/{path}.
+
+    Args:
+        server_info: The stored server record.
+        user_context: The authenticated request context.
+
+    Returns:
+        True for an admin or the owner, False otherwise.
+    """
+    if user_context.get("is_admin"):
+        return True
+    owner = server_info.get("registered_by")
+    if not owner:
+        return False
+    return owner == user_context.get("username")
+
+
+def _require_server_owner_or_admin(
+    server_info: dict[str, Any],
+    user_context: dict[str, Any],
+    action: str,
+) -> None:
+    """Refuse a non-admin who does not own the server.
+
+    docs/scopes-mgmt.md requires scope AND ownership for a non-admin to modify or
+    toggle a server. Callers check the scope first; this is the ownership half.
+
+    Args:
+        server_info: The stored server record.
+        user_context: The authenticated request context.
+        action: Verb for the log line and the 403 detail, such as "edit".
+
+    Raises:
+        HTTPException: 403 if the caller is neither an admin nor the owner.
+    """
+    if _is_server_owner_or_admin(server_info, user_context):
+        return
+    logger.warning(
+        f"User {user_context.get('username')} attempted to {action} server "
+        f"{server_info.get('path')} owned by {server_info.get('registered_by')}"
+    )
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=f"Only the server owner or an admin may {action} this server",
+    )
+
+
+def _is_federated_server(
+    server_info: dict[str, Any],
+) -> bool:
+    """Return True if the server is synced from a peer registry or read-only."""
+    sync_metadata = server_info.get("sync_metadata") or {}
+    return bool(sync_metadata.get("is_federated") or sync_metadata.get("is_read_only"))
+
+
+def _refuse_federated_server(
+    server_info: dict[str, Any],
+    user_context: dict[str, Any],
+    path: str,
+) -> None:
+    """403 for a local edit of a server synced from a peer, matching PUT and PATCH.
+
+    Args:
+        server_info: The stored server record.
+        user_context: The authenticated request context.
+        path: The server path, for the log line and the detail.
+
+    Raises:
+        HTTPException: 403 if the server is federated or read-only.
+    """
+    if not _is_federated_server(server_info):
+        return
+    sync_metadata = server_info.get("sync_metadata") or {}
+    source_peer = sync_metadata.get("source_peer_id", "unknown peer registry")
+    logger.warning(
+        f"User {user_context.get('username')} attempted to update federated server "
+        f"{path} from {source_peer}"
+    )
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=(
+            f"Server '{path}' is synced from {source_peer} and cannot be "
+            f"updated locally. Update at the source registry, or remove "
+            f"the peer federation."
+        ),
+    )
+
+
+def _server_action_flags(
+    path: str,
+    server_info: dict[str, Any],
+    user_context: dict[str, Any],
+) -> dict[str, bool]:
+    """Return whether the caller may edit and toggle this server.
+
+    Mirrors the checks in edit_server_submit and the toggle routes, so the UI can
+    show a button exactly when the route would accept it. The access check is
+    repeated here because a read-only admin (view_all) lists servers they cannot
+    access, and the routes refuse those.
+
+    Args:
+        path: The server path.
+        server_info: The stored (unredacted) server record.
+        user_context: The authenticated request context.
+
+    Returns:
+        A dict with boolean ``can_edit`` and ``can_toggle``.
+    """
+    from ..services.server_service import path_in_accessible_servers
+
+    server_name = server_info.get("server_name", "")
+    owner_ok = _is_server_owner_or_admin(server_info, user_context)
+    if not user_context.get("is_admin"):
+        if not path_in_accessible_servers(path, user_context.get("accessible_servers") or []):
+            owner_ok = False
+
+    can_toggle = owner_ok and user_has_asset_permission(
+        "server", "toggle", server_name, user_context
+    )
+
+    can_edit = owner_ok
+    if _is_federated_server(server_info):
+        can_edit = False
+    if managed_openapi_slug(server_info) is not None:
+        can_edit = False
+    if server_info.get("deployment") == DeploymentType.LOCAL:
+        if not user_context.get("is_admin"):
+            can_edit = False
+    elif not user_has_asset_permission("server", "modify", server_name, user_context):
+        can_edit = False
+
+    return {"can_edit": bool(can_edit), "can_toggle": bool(can_toggle)}
+
+
+async def _edit_clears_stored_credentials(
+    service_path: str,
+    updated_entry: dict[str, Any],
+) -> bool:
+    """Return True if saving ``updated_entry`` will clear stored credentials.
+
+    Runs the same repoint helper update_server runs, on a copy of the payload,
+    so the edit response can tell the user and the two cannot disagree.
+
+    Args:
+        service_path: The server path being edited.
+        updated_entry: The edit payload about to be written.
+
+    Returns:
+        True when an outbound URL changes and the stored record has custom
+        headers, a credential, a backend OAuth config or OBO egress to clear.
+    """
+    from ..schemas.proxy_mixin import (
+        clear_backend_credentials_on_repoint,
+        outbound_target_changed,
+    )
+
+    stored = await server_service.get_server_info(service_path, include_credentials=True) or {}
+    merged = {**stored, **updated_entry}
+    if not outbound_target_changed(stored, merged):
+        return False
+    if stored.get("custom_headers_encrypted"):
+        return True
+    return bool(clear_backend_credentials_on_repoint(dict(updated_entry), stored, merged))
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -1039,6 +1221,7 @@ async def read_root(
                     "health_status": normalized_status,
                     "last_checked_iso": health_data["last_checked_iso"],
                     "mcp_endpoint": server_info.get("mcp_endpoint"),
+                    **_server_action_flags(path, server_info, user_context),
                 }
             )
             # Keep internal backend URLs out of the non-admin render context in
@@ -1310,6 +1493,9 @@ async def get_servers_json(
                     "tool_list_hash": server_info.get("tool_list_hash"),
                     "tool_list_changed_at": server_info.get("tool_list_changed_at"),
                     "sync_metadata": server_info.get("sync_metadata"),
+                    # Whether this caller may edit or toggle the server, computed by
+                    # the same checks the edit and toggle routes run.
+                    **_server_action_flags(path, server_info, user_context),
                     # ARD discovery imports (issue #1296): link to the source's
                     # original descriptor (server.json) so a client can resolve +
                     # connect at the source. None for local/non-ARD servers.
@@ -1419,6 +1605,8 @@ async def toggle_service_route(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You do not have access to this server",
             )
+
+    _require_server_owner_or_admin(server_info, user_context, "toggle")
 
     new_state = enabled == "on"
     success = await server_service.toggle_service(service_path, new_state)
@@ -1543,6 +1731,8 @@ async def _toggle_tool_impl(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You do not have access to this server",
             )
+
+    _require_server_owner_or_admin(server_info, user_context, "toggle")
 
     # The tool must actually exist on this server. This also keeps arbitrary
     # strings out of the tool_overrides map.
@@ -2893,6 +3083,8 @@ async def edit_server_form(
                 detail="You do not have access to edit this server",
             )
 
+    _require_server_owner_or_admin(server_info, user_context, "edit")
+
     return templates.TemplateResponse(
         request,
         "edit_server.html",
@@ -2923,7 +3115,7 @@ async def edit_server_submit(
     mcp_endpoint: Annotated[str | None, Form()] = None,
     sse_endpoint: Annotated[str | None, Form()] = None,
     metadata: Annotated[str | None, Form()] = None,
-    visibility: Annotated[str, Form()] = "public",
+    visibility: Annotated[str | None, Form()] = None,
     allowed_groups: Annotated[str | None, Form()] = None,
     service_status: Annotated[str | None, Form(alias="status")] = None,
     auth_scheme: Annotated[str, Form()] = "none",
@@ -2957,6 +3149,7 @@ async def edit_server_submit(
     _refuse_openapi_managed(server_info, "edit")
     if not server_info:
         raise HTTPException(status_code=404, detail="Service path not found")
+    _refuse_federated_server(server_info, user_context, service_path)
 
     service_name = server_info["server_name"]
 
@@ -3022,6 +3215,16 @@ async def edit_server_submit(
                     detail="You do not have access to edit this server",
                 )
 
+        # Scope alone is not enough: docs/scopes-mgmt.md requires scope AND
+        # ownership for a non-admin, as PUT and PATCH /servers/{path} enforce.
+        _require_server_owner_or_admin(server_info, user_context, "edit")
+
+        # A non-admin in with-gateway mode never sees the backend URL
+        # (GET /server_details redacts it), so the edit modal posts it blank.
+        # Blank means "keep the stored URL", never a change and never an error.
+        if not (proxy_pass_url or "").strip():
+            proxy_pass_url = server_info.get("proxy_pass_url")
+
     # Shape validation + local_runtime parsing are shared with /register.
     validate_deployment_shape(
         is_local=is_local,
@@ -3076,6 +3279,13 @@ async def edit_server_submit(
             ):
                 tag_list.append("security-pending-local")
 
+    # The web UI's edit form has no visibility control and never sends one. The
+    # old "public" default turned every UI save into a visibility change, so an
+    # omitted visibility now keeps the stored value and its groups.
+    if visibility is None:
+        visibility = server_info.get("visibility") or "public"
+        if allowed_groups is None:
+            allowed_groups = ",".join(server_info.get("allowed_groups") or [])
     visibility, allowed_groups_list = _validate_visibility_and_groups(visibility, allowed_groups)
 
     # Prepare updated server data
@@ -3170,26 +3380,9 @@ async def edit_server_submit(
         updated_server_entry.pop("auth_credential_encrypted", None)
         updated_server_entry.pop("auth_header_name", None)
     elif auth_scheme and auth_scheme in VALID_AUTH_SCHEMES:
-        # Changing the scheme here DESTROYS credential config: it nulls backend_oauth
-        # for every non-oauth scheme and clears the static credential for 'none'. This
-        # handler authorizes with modify_service only, which is granted to any caller
-        # holding an /execute scope on the server -- the same reason the credential
-        # routes (PATCH /credentials, PUT|GET /oauth-config, PUT|GET|DELETE
-        # /oauth-discovery) all pair it with an ownership check. Without this, a
-        # non-owner could wipe the owner's backend OAuth config by saving the edit
-        # form, and the non-owner redaction makes that an easy ACCIDENT: they open the
-        # modal, see the OAuth fields blanked, change the dropdown, and save.
-        scheme_changed = auth_scheme != (server_info.get("auth_scheme") or "none")
-        if scheme_changed and not user_context.get("is_admin"):
-            if server_info.get("registered_by") != user_context.get("username"):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=(
-                        "Only the server owner or an admin may change the backend "
-                        "authentication scheme, because doing so clears the stored "
-                        "credential configuration."
-                    ),
-                )
+        # Changing the scheme here clears credential config: it nulls backend_oauth
+        # for every non-oauth scheme and clears the static credential for 'none'. The
+        # owner-or-admin check above covers it, like every other field of this form.
         updated_server_entry["auth_scheme"] = auth_scheme
         # 'oauth' config (backend_oauth) is owned by PUT /servers/{path}/oauth-config;
         # the edit form never carries it, and the $set merge preserves the stored
@@ -3274,6 +3467,12 @@ async def edit_server_submit(
                     detail="Failed to encrypt custom headers",
                 )
 
+    # Compute before the write: afterwards the stored credential is already gone.
+    credentials_cleared = await _edit_clears_stored_credentials(
+        service_path,
+        updated_server_entry,
+    )
+
     # Update server
     success = await server_service.update_server(service_path, updated_server_entry)
 
@@ -3305,7 +3504,15 @@ async def edit_server_submit(
     # Return JSON for API clients (React SPA), redirect for browser form submissions
     accept = request.headers.get("accept", "")
     if "application/json" in accept:
-        return {"status": "ok", "message": f"Server '{name}' updated successfully"}
+        response: dict[str, Any] = {
+            "status": "ok",
+            "message": f"Server '{name}' updated successfully",
+        }
+        if credentials_cleared:
+            # The backend URL changed, so update_server dropped the stored
+            # credential, custom headers, backend OAuth config and OBO egress.
+            response["credentials_cleared"] = True
+        return response
 
     return RedirectResponse(url="/", status_code=status.HTTP_303_SEE_OTHER)
 
@@ -5126,8 +5333,8 @@ async def update_server_auth_credential(
 
     # Ownership guard: overwriting a backend credential can hijack the server's
     # upstream connection, so only the original owner (registered_by) or an
-    # admin may do it -- matching PUT /servers/{path}. modify_service alone is
-    # granted to any user with an /execute scope and is not sufficient. Fails
+    # admin may do it -- matching PUT /servers/{path}. A modify_service grant
+    # alone is not sufficient: an operator can delegate it to non-owners. Fails
     # closed when ownership cannot be established.
     if not user_context.get("is_admin") and existing_server.get(
         "registered_by"
@@ -5283,8 +5490,8 @@ async def get_server_oauth_config(
     _check_server_permission(
         "modify", existing_server.get("server_name", server_path), user_context
     )
-    # Ownership guard, matching the mutating routes: modify_service alone is
-    # granted to any user holding an /execute scope, which is not sufficient to
+    # Ownership guard, matching the mutating routes: a modify_service grant
+    # alone, which an operator can delegate to non-owners, is not sufficient to
     # read another owner's backend credential config (token_url, client_id and
     # the custom authorize/token endpoints). Fails closed when ownership cannot
     # be established.
@@ -5495,10 +5702,10 @@ async def get_server_oauth_discovery(
     _check_server_permission(
         "modify", existing_server.get("server_name", server_path), user_context
     )
-    # Ownership guard, matching the mutating routes: modify_service alone is
-    # granted to any user holding an /execute scope. This view names the human
-    # identity the registry borrows (designated_by) and its vault principal, so
-    # it must not be readable by anyone who merely holds execute on the server.
+    # Ownership guard, matching the mutating routes: a modify_service grant
+    # alone is not sufficient. This view names the human identity the registry
+    # borrows (designated_by) and its vault principal, so it must not be
+    # readable by anyone but the owner or an admin.
     # Fails closed when ownership cannot be established.
     if not user_context.get("is_admin") and existing_server.get(
         "registered_by"
@@ -5873,6 +6080,8 @@ async def toggle_service_api(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You do not have access to this server",
             )
+
+    _require_server_owner_or_admin(server_info, user_context, "toggle")
 
     # Toggle the service
     success = await server_service.toggle_service(path, new_state)
@@ -7164,9 +7373,8 @@ async def remove_server_version(
 
     # Ownership guard: removing a version mutates another user's server and can
     # break its routing, so only the owner (registered_by) or an admin may do
-    # it -- matching PUT /servers/{path}. modify_service alone (any /execute
-    # scope) is not sufficient. Fails closed when ownership cannot be
-    # established.
+    # it -- matching PUT /servers/{path}. A modify_service grant alone is not
+    # sufficient. Fails closed when ownership cannot be established.
     if not user_context.get("is_admin") and existing_server.get(
         "registered_by"
     ) != user_context.get("username"):
@@ -7231,8 +7439,8 @@ async def set_default_version(
 
     # Ownership guard: changing the default version reroutes another user's
     # server, so only the owner (registered_by) or an admin may do it --
-    # matching PUT /servers/{path}. modify_service alone (any /execute scope) is
-    # not sufficient. Fails closed when ownership cannot be established.
+    # matching PUT /servers/{path}. A modify_service grant alone is not
+    # sufficient. Fails closed when ownership cannot be established.
     if not user_context.get("is_admin") and existing_server.get(
         "registered_by"
     ) != user_context.get("username"):

@@ -137,6 +137,10 @@ export interface Server {
   deployment?: 'remote' | 'local';
   local_runtime?: LocalRuntime;
   registered_by?: string | null;
+  // Whether the current user may edit or toggle this server. Computed by the
+  // registry with the same checks the edit and toggle routes run; absent means no.
+  can_edit?: boolean;
+  can_toggle?: boolean;
   // Version routing fields
   version?: string;  // Current active version
   versions?: ServerVersion[];

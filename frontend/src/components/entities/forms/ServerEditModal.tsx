@@ -143,6 +143,23 @@ const ServerEditModal: React.FC<ServerEditModalProps> = ({
   // the backend serves a borrowed discovery token only when EGRESS_AUTH_ENABLED,
   // which requires a gateway, and local (stdio) servers have no HTTP egress.
   const egressFeatureAvailable = egressEnabled && withGateway && form.deployment !== 'local';
+  // Backend URL handling. A non-admin in with-gateway mode gets no backend URL
+  // from /server_details, so the field opens empty; leaving it blank keeps the
+  // stored URL. Any change to a URL makes the registry drop the stored
+  // credential and custom header values, so warn before the save.
+  const [openedUrls] = React.useState(() => ({
+    proxyPass: form.proxyPass,
+    mcp_endpoint: form.mcp_endpoint,
+  }));
+  const isRemote = form.deployment === 'remote';
+  const backendUrlHidden = isRemote && openedUrls.proxyPass === '';
+  const proxyPassChanged =
+    form.proxyPass.trim() !== '' && form.proxyPass !== openedUrls.proxyPass;
+  const mcpEndpointChanged = form.mcp_endpoint !== openedUrls.mcp_endpoint;
+  const hasStoredSecrets =
+    form.auth_scheme !== 'none' || form.custom_headers.some((h) => h.name.trim() !== '');
+  const showRepointNotice =
+    isRemote && (proxyPassChanged || mcpEndpointChanged) && hasStoredSecrets;
   return (
     <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
       <div
@@ -183,15 +200,22 @@ const ServerEditModal: React.FC<ServerEditModalProps> = ({
 
           {form.deployment === 'remote' && (
             <div>
-              <label className={LABEL}>Proxy Pass URL *</label>
+              <label className={LABEL}>
+                {backendUrlHidden ? 'Proxy Pass URL' : 'Proxy Pass URL *'}
+              </label>
               <input
                 type="url"
                 value={form.proxyPass}
                 onChange={(e) => setForm((prev) => ({ ...prev, proxyPass: e.target.value }))}
                 className={FIELD}
-                placeholder="http://localhost:8080"
-                required
+                placeholder={backendUrlHidden ? 'Hidden' : 'http://localhost:8080'}
+                required={!backendUrlHidden}
               />
+              {backendUrlHidden && (
+                <p className="mt-1 text-xs text-fg-muted">
+                  Hidden. Leave blank to keep the current backend URL.
+                </p>
+              )}
             </div>
           )}
 
@@ -797,6 +821,23 @@ const ServerEditModal: React.FC<ServerEditModalProps> = ({
               disabled
             />
           </div>
+
+          {showRepointNotice && (
+            <div
+              role="alert"
+              className="bg-warning-50 dark:bg-warning-900/20 border border-warning-300 dark:border-warning-800 rounded-lg px-3 py-2 text-sm text-warning-800 dark:text-warning-200"
+            >
+              Changing the backend URL removes the stored credential and custom header
+              values. Enter them again before saving.
+              {form.egress_auth_mode === 'obo_exchange' && (
+                <>
+                  {' '}
+                  This server&apos;s OBO egress will be turned off until an admin
+                  configures it again.
+                </>
+              )}
+            </div>
+          )}
 
           <div className="flex space-x-3 pt-4">
             <Button variant="primary" type="submit" disabled={loading} fullWidth>
