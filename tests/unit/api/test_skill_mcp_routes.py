@@ -151,6 +151,12 @@ class TestStatusRoute:
 
 @pytest.mark.unit
 class TestContentEncoding:
+    @pytest.fixture(autouse=True)
+    def _accept_any_bytes(self):
+        """These tests pin encodings, not baselines (see test_skill_content_gate.py)."""
+        with patch("registry.api.skill_routes.verify_served_bytes", AsyncMock()):
+            yield
+
     def test_skill_md_bytes_exact(self, client):
         upstream = httpx.Response(200, content=NON_UTF8_BYTES)
         with patch(

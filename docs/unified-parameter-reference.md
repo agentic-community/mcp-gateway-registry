@@ -268,11 +268,12 @@ Fail-closed opt-in for callers to supply their own asset `id` (UUID, ARN, URN, .
 
 ## Group 7c — Skill Frontmatter Validation
 
-Opt-in check of the SKILL.md frontmatter when a skill is registered or when an update changes its SKILL.md URL. See the [Agent Skills guide](agent-skills-operational-guide.md#step-1-create-a-skillmd-file).
+Opt-in check of the SKILL.md frontmatter when a skill is registered or when an update refetches its SKILL.md, and the setting that lets an update accept new content at an unchanged URL (issue #2200). See the [Agent Skills guide](agent-skills-operational-guide.md#step-1-create-a-skillmd-file).
 
 | Parameter | Docker (`.env`) | Terraform (`.tfvars`) | Helm (`values.yaml`) | Purpose |
 |-----------|-----------------|-----------------------|----------------------|---------|
 | Enable | `SKILL_FRONTMATTER_VALIDATION_ENABLED` | `skill_frontmatter_validation_enabled` | `registry.app.skillFrontmatterValidationEnabled` | OFF by default. When on, the request fails with 400 if the frontmatter `name` differs from the folder or the registry name, `description` is empty, or the MCP Skills extension could not list the frontmatter. When off, the skill registers and the extension skips it. The frontmatter `version` fill applies either way. |
+| Accept new content | `SKILL_UPDATE_REFETCH_ENABLED` | `skill_update_refetch_enabled` | `registry.app.skillUpdateRefetchEnabled` | ON by default. Allows a skill update with `accept_new_content: true` to fetch SKILL.md and its companion files again at an unchanged URL, record them as the new baseline and clear drift. The content is withheld until a scan of those exact bytes passes. When off, such a request returns 400. A URL-changing update is fetched and scanned either way. |
 
 ---
 

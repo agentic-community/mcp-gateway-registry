@@ -586,6 +586,8 @@ registry:
     allowCallerSuppliedAssetId: false
     # SKILL.md frontmatter validation on skill register and update. OFF by default.
     skillFrontmatterValidationEnabled: false
+    # Skill updates may accept new content at an unchanged URL (accept_new_content, issue #2200). ON by default.
+    skillUpdateRefetchEnabled: true
     # Search: hyphenated or dotted query terms (ABCASD-S1) rank exact matches first. ON by default.
     searchExactTermFirstEnabled: true
     # Registration gate / admission control (issue #809)

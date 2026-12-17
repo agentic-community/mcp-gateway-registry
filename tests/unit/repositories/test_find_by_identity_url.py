@@ -174,6 +174,9 @@ class _FakeSkillRepo(SkillRepositoryBase):
     async def update(self, path, updates):  # pragma: no cover
         return None
 
+    async def update_if_baseline(self, path, composite_hash, updates):  # pragma: no cover
+        return False
+
     async def delete(self, path):  # pragma: no cover
         return False
 

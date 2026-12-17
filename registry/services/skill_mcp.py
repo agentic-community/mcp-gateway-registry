@@ -57,6 +57,8 @@ MCP_FRONTMATTER_FIELDS: tuple[str, ...] = (
 
 # Reason keys, in the order the listing checks them.
 REASON_DRIFTED: str = "drifted"
+REASON_SCAN_PENDING: str = "scan_pending"
+REASON_SCAN_FAILED: str = "scan_failed"
 REASON_SECURITY_PENDING: str = "security_pending"
 REASON_DISABLED: str = "disabled"
 REASON_NO_BASELINE: str = "no_baseline"
@@ -74,7 +76,15 @@ MCP_REASON_TEXTS: dict[str, str] = {
         "The skill failed its security scan (tag 'security-pending'); rescan it or clear the tag"
     ),
     REASON_NO_BASELINE: "The skill has no integrity baseline; run the baseline backfill",
-    REASON_DRIFTED: "The skill's content changed since its baseline; re-register it",
+    REASON_DRIFTED: (
+        "The skill's content changed since its baseline; update it with "
+        "accept_new_content to accept the new content"
+    ),
+    REASON_SCAN_PENDING: "The skill's content is waiting for its security scan",
+    REASON_SCAN_FAILED: (
+        "The skill's content did not pass its security scan; fix it at the source and "
+        "update it with accept_new_content"
+    ),
     REASON_FRONTMATTER_NOT_PARSED: (
         "The baseline predates the MCP Skills extension; run the baseline backfill"
     ),
@@ -302,6 +312,10 @@ def mcp_skip_reason_key(
     integrity = _integrity(doc)
     if integrity is not None and integrity.get("drift_detected"):
         return REASON_DRIFTED
+    if integrity is not None and integrity.get("scan_status") == "pending":
+        return REASON_SCAN_PENDING
+    if integrity is not None and integrity.get("scan_status") == "failed":
+        return REASON_SCAN_FAILED
     if SECURITY_PENDING_TAG in (doc.get("tags") or []):
         return REASON_SECURITY_PENDING
     if doc.get("is_enabled") is False:

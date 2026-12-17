@@ -133,9 +133,59 @@ For custom curl commands with query parameters (e.g., `include_disabled`, `tag`)
 
 A skill cannot be renamed. An update with a different `name` returns HTTP 400. To rename a skill, delete it and register it again. An update that collides with another skill's name or id returns HTTP 409.
 
-If an update changes the SKILL.md URL, the registry fetches the new SKILL.md and its companion files before it saves, and rebuilds the content hashes it uses for drift detection. If the new SKILL.md cannot be fetched, the update fails with HTTP 400 and the skill keeps its previous source. With frontmatter validation on, the new SKILL.md must pass the same checks as a registration (see Step 1), or the update fails with HTTP 400. An update that leaves the URL unchanged fetches nothing.
+If an update changes the SKILL.md URL, the registry fetches the new SKILL.md and its companion files before it saves, and rebuilds the content hashes it uses for drift detection. If the new SKILL.md cannot be fetched, the update fails with HTTP 400 and the skill keeps its previous source. With frontmatter validation on, the new SKILL.md must pass the same checks as a registration (see Step 1), or the update fails with HTTP 400. If the new URL is on a different host, the stored credential is cleared unless the same request sends one, so a token given for one host never goes to another.
+
+An update that leaves the URL unchanged fetches nothing, unless it sets `accept_new_content` (below).
 
 To pin a skill to an exact revision, use a GitHub permalink with the full 40-character commit SHA, for example `https://github.com/org/repo/blob/<commit-sha>/skills/pdf-processing/SKILL.md`, or the matching `raw.githubusercontent.com/org/repo/<commit-sha>/...` URL. To move the skill to a newer revision, update the URL to the new commit SHA. A branch URL such as `.../blob/main/...` tracks the branch: pushing to it changes the content without changing the URL, so drift detection flags the change and disables the skill.
+
+#### Accept new content at the same URL
+
+When a skill registered from a branch has drifted, accept the content that is at the source now by sending the update with `accept_new_content: true`:
+
+```bash
+curl -X PUT "$REGISTRY_URL/api/skills/pdf-processing" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "pdf-processing",
+    "description": "Extract text and tables from PDF files",
+    "skill_md_url": "https://github.com/org/repo/blob/main/skills/pdf-processing/SKILL.md",
+    "accept_new_content": true
+  }'
+```
+
+The registry then:
+
+1. Fetches SKILL.md and every companion file once, and records their hashes as the new baseline. The drift flags and the `content-drifted` tag are cleared.
+2. Withholds the content while it runs the security scan on exactly those bytes, every file included. Reads return HTTP 409 until the scan finishes, usually within seconds.
+3. Releases the content when the scan passes. If drift had disabled the skill, the skill is enabled again, but only when the caller may toggle it (the `toggle_skill` permission). A skill that someone disabled for another reason stays disabled.
+4. Keeps the content withheld if the scan fails, and tags the skill `security-pending`. Fix the content at the source and accept again.
+
+The response is the skill as saved, before the scan. Poll `GET /api/skills/{path}` for `is_enabled`, or `GET /api/skills/{path}/security-scan` for the result.
+
+| Situation | Response |
+|-----------|----------|
+| The source cannot be fetched | 400, nothing saved |
+| The skill has more than 512 files, more than 16 MiB in total, or one file over 5 MiB | 400, nothing saved |
+| Frontmatter validation is on and the new SKILL.md fails it | 400, nothing saved |
+| The skill's SKILL.md is stored in the registry (federated skills) | 400, there is no source to fetch |
+| A scan of an earlier accept has not finished | 409, try again when it finishes (a scan that never finished can be retried after 15 minutes) |
+| `SKILL_UPDATE_REFETCH_ENABLED=false` | 400, accepting new content is turned off |
+
+The `content-drifted` and `security-pending` tags are managed by the registry: an update cannot remove them by leaving them out of `tags`.
+
+#### What a reader is served
+
+Every content read (`GET /api/skills/{path}/content`, the AI Registry tools' skill tools, and the MCP Skills extension) gets the bytes only when all of these hold:
+
+- The skill has not drifted.
+- Its content is not waiting for a scan, and did not fail one.
+- The skill is enabled. Its owner and admins can still read a disabled skill.
+- The bytes fetched for this read match the baseline hash of that file. A mismatch is recorded as drift, disables the skill, and returns 409 without the bytes.
+- The file has a hash in the baseline. A manifest file without one returns 409; run `POST /api/skills/{path}/refresh-resources` or accept new content.
+
+Skills registered before content baselines existed have no hashes and are served as before; register them again or run the baseline backfill described in [Serving Skills to MCP Apps](skills-over-mcp.md).
 
 **API:** For update endpoints, see the OpenAPI specification at [api/openapi.json](../api/openapi.json).
 
@@ -472,6 +522,8 @@ To list every skipped skill with its reason, run `skill-mcp-manifests --show-ski
 1. **CORS**: The registry proxies content to avoid CORS issues
 2. **Health check**: Verify the skill is healthy first
 3. **Network**: Check network connectivity to the source
+4. **HTTP 409**: The content is withheld. The message says why: it drifted (accept the new content), it is waiting for its security scan (wait), it failed the scan (fix it at the source and accept again), or a file has no baseline hash (refresh the skill's resources). See [What a reader is served](#what-a-reader-is-served).
+5. **HTTP 403 "This skill is disabled"**: Only the owner and admins can read a disabled skill's content.
 
 ## Best Practices
 

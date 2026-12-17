@@ -142,6 +142,20 @@ class ContentIntegrity(BaseModel):
     drifted_files: list[str] = Field(
         default_factory=list, description="Paths of files that changed since baseline"
     )
+    scan_status: Literal["pending", "passed", "failed", "not_scanned"] | None = Field(
+        default=None,
+        description=(
+            "Security scan state of exactly this baseline. pending: fetched, scan not "
+            "finished, content withheld. passed: scanned clean, content served. failed: "
+            "the scan found issues, or errored while SECURITY_BLOCK_ON_SCAN_FAILURE is "
+            "on, content withheld. not_scanned: scanning is off or the scan errored, "
+            "content served. None: recorded before this field existed, content served."
+        ),
+    )
+    scan_started_at: datetime | None = Field(
+        default=None,
+        description="When the scan of this baseline started, to spot a scan that never finished",
+    )
     skill_md_frontmatter: dict[str, Any] | None = Field(
         default=None,
         description=(
@@ -460,6 +474,15 @@ class SkillRegistrationRequest(ProxyableMixin):
     skill_md_url: HttpUrl = Field(..., description="URL to SKILL.md file")
     repository_url: HttpUrl | None = None
     version: str | None = Field(None, max_length=32, description="Skill version (e.g., 1.0.0)")
+    accept_new_content: bool = Field(
+        default=False,
+        description=(
+            "On update only: fetch the skill's SKILL.md and companion files again at "
+            "the current URL and record them as the new baseline. The new content is "
+            "withheld until a security scan of those exact bytes passes. Ignored on "
+            "registration."
+        ),
+    )
     id: str | None = Field(
         None,
         min_length=1,

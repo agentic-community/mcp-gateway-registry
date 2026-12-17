@@ -650,6 +650,8 @@ The registry provides comprehensive security scanning for Agent Skills (SKILL.md
 
 When registering a new Agent Skill, security scanning is automatically performed as part of the registration workflow.
 
+The scanner checks exactly the bytes the registry fetched and fingerprinted, every file of the skill included (SKILL.md and its companion scripts, references, agents and assets), not a separate download. The same scan runs when an update changes the skill's URL, when an owner accepts new content (`accept_new_content: true`), when `refresh-resources` adds files, and on an admin rescan. Until the scan records its result, the skill's content is withheld from readers. A rescan first checks the fetched bytes against the baseline; if they changed, it records drift instead of scanning. See [Accept new content at the same URL](agent-skills-operational-guide.md#accept-new-content-at-the-same-url).
+
 **Environment Variables for Skill Security Scanning:**
 - `SKILL_SECURITY_SCAN_ENABLED=true` - Enable/disable skill security scanning (default: true)
 - `SKILL_SECURITY_SCAN_ON_REGISTRATION=true` - Scan during registration (default: true)

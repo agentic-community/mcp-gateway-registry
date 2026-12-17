@@ -256,6 +256,35 @@ class SkillContentTooLargeError(SkillRegistryError):
         super().__init__(f"Content exceeds {max_size // 1024} KB limit")
 
 
+class SkillRefreshInProgressError(SkillRegistryError):
+    """An earlier content refresh for this skill is still waiting for its scan."""
+
+    def __init__(
+        self,
+        path: str,
+    ):
+        self.path = path
+        super().__init__(
+            f"A content refresh for {path} is waiting for its security scan; "
+            "try again when it finishes"
+        )
+
+
+class SkillContentDriftError(SkillRegistryError):
+    """Fetched skill content does not match the skill's approved baseline."""
+
+    def __init__(
+        self,
+        path: str,
+        file_path: str,
+        reason: str,
+    ):
+        self.path = path
+        self.file_path = file_path
+        self.reason = reason
+        super().__init__(f"{file_path} of {path}: {reason}")
+
+
 # Registration Gate exceptions
 
 

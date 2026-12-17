@@ -200,6 +200,11 @@ app:
   # frontmatter name differs from its folder or the registry name, the description is
   # empty, or the MCP Skills extension could not list it. OFF by default.
   skillFrontmatterValidationEnabled: false
+  # Allow a skill update with accept_new_content=true to fetch the skill's files
+  # again at an unchanged URL, record them as the new baseline and clear drift;
+  # the content is withheld until a scan of those bytes passes. false makes such
+  # a request fail with 400 (issue #2200). ON by default.
+  skillUpdateRefetchEnabled: true
   # List search results holding a hyphenated or dotted query term (for example
   # ABCASD-S1) in their name, path, tags or metadata first. false restores the
   # previous ranking exactly (issue #2184). ON by default.

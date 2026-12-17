@@ -301,6 +301,9 @@ module "mcp_gateway" {
   # SKILL.md frontmatter validation on skill register and update
   skill_frontmatter_validation_enabled = var.skill_frontmatter_validation_enabled
 
+  # Accept new skill content at an unchanged URL (issue #2200)
+  skill_update_refetch_enabled = var.skill_update_refetch_enabled
+
   # Search: exact matches for hyphenated and dotted query terms first (issue #2184)
   search_exact_term_first_enabled = var.search_exact_term_first_enabled
 
