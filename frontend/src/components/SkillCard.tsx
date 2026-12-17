@@ -37,6 +37,44 @@ import { SkillMdDocument, toSkillMdDocument } from '../utils/skillMdDocument';
 /**
  * Props for the SkillCard component.
  */
+// Why the content route returned 409 for a skill (issue #2200).
+type ContentHold = 'drifted' | 'scan_pending' | 'scan_failed' | 'unfingerprinted';
+
+const contentHoldFromDetail = (detail: string): ContentHold => {
+  if (detail.includes('waiting for its security scan')) return 'scan_pending';
+  if (detail.includes('did not pass its security scan')) return 'scan_failed';
+  if (detail.includes('has no fingerprint')) return 'unfingerprinted';
+  return 'drifted';
+};
+
+const CONTENT_HOLD_TITLES: Record<ContentHold, string> = {
+  drifted: 'Content changed at the source',
+  scan_pending: 'Waiting for the security scan',
+  scan_failed: 'Security scan failed',
+  unfingerprinted: 'File not approved',
+};
+
+const contentHoldMessage = (
+  hold: ContentHold,
+  detail: string,
+  canAccept: boolean,
+): string => {
+  const lines = [`> **${CONTENT_HOLD_TITLES[hold]}**`, '>', `> ${detail}`];
+  if (hold === 'scan_pending') {
+    lines.push('>', '> The content is served once the scan passes, usually within a few seconds.');
+  } else if (canAccept) {
+    lines.push(
+      '>',
+      '> Review the change at the source. To approve what is there now, choose ' +
+        '**Accept new content**: the registry fetches it again, scans every file, ' +
+        'and serves it once the scan passes.'
+    );
+  } else {
+    lines.push('>', "> Ask the skill's owner or an administrator to accept the new content.");
+  }
+  return lines.join('\n');
+};
+
 interface SkillCardProps {
   skill: Skill & { [key: string]: any };
   onToggle: (path: string, enabled: boolean) => void;
@@ -99,6 +137,7 @@ const SkillCard: React.FC<SkillCardProps> = React.memo(({
   canModify,
   canToggle = true,
   canHealthCheck = true,
+  onRefreshSuccess,
   onShowToast,
   onSkillUpdate,
   authToken
@@ -112,6 +151,9 @@ const SkillCard: React.FC<SkillCardProps> = React.memo(({
   // (SkillInfo). Capture it from the same /content fetch the modal already
   // makes so the Resources section can render against the modal-scoped data.
   const [resourceManifest, setResourceManifest] = useState<SkillResourceManifest | null>(null);
+  // Why the registry withheld this skill's content (issue #2200), or null when it was served.
+  const [contentHold, setContentHold] = useState<ContentHold | null>(null);
+  const [acceptingContent, setAcceptingContent] = useState(false);
 
   useEscapeKey(() => setShowDetails(false), showDetails);
   const [loadingToolCheck, setLoadingToolCheck] = useState(false);
@@ -205,6 +247,7 @@ const SkillCard: React.FC<SkillCardProps> = React.memo(({
     setLoadingDetails(true);
     setSkillMd(null);
     setResourceManifest(null);
+    setContentHold(null);
 
     try {
       // Fetch SKILL.md content via backend proxy to avoid CORS issues
@@ -222,14 +265,70 @@ const SkillCard: React.FC<SkillCardProps> = React.memo(({
       if (readOnlyAdminNote) {
         setSkillMd(toSkillMdDocument({ content: `> **SKILL.md not shown**\n>\n> ${readOnlyAdminNote}` }));
       } else if (error.response?.status === 409 && detail) {
-        setSkillMd(toSkillMdDocument({ content: `> **Content Drift Detected**\n>\n> ${detail}\n>\n> Re-register this skill to update the integrity baseline and re-enable it.` }));
+        const hold = contentHoldFromDetail(String(detail));
+        setContentHold(hold);
+        setSkillMd(toSkillMdDocument({ content: contentHoldMessage(hold, String(detail), Boolean(canModify)) }));
       } else if (onShowToast) {
         onShowToast(detail || 'Failed to load SKILL.md content', 'error');
       }
     } finally {
       setLoadingDetails(false);
     }
-  }, [skillApiPath, authToken, onShowToast]);
+  }, [skillApiPath, authToken, onShowToast, canModify]);
+
+  // Accept the content now at the skill's source (issue #2200). The registry
+  // fetches every file again, records them as the new baseline and withholds
+  // them until a security scan of those exact bytes passes.
+  const handleAcceptNewContent = useCallback(async () => {
+    if (acceptingContent) return;
+    setAcceptingContent(true);
+    try {
+      const headers = authToken ? { Authorization: `Bearer ${authToken}` } : undefined;
+      await axios.put(
+        `/api/skills${skillApiPath}`,
+        {
+          name: skill.name,
+          description: skill.description,
+          skill_md_url: skill.skill_md_url,
+          accept_new_content: true,
+        },
+        headers ? { headers } : undefined
+      );
+      onSkillUpdate?.(skill.path, {
+        tags: (skill.tags || []).filter((tag) => tag !== 'content-drifted'),
+      });
+      setContentHold('scan_pending');
+      setSkillMd(toSkillMdDocument({
+        content: contentHoldMessage(
+          'scan_pending',
+          'New content accepted. The registry is scanning every file of the skill.',
+          true
+        ),
+      }));
+      onShowToast?.('New content accepted; it is served once its security scan passes', 'success');
+      onRefreshSuccess?.();
+    } catch (error: any) {
+      const detail = error.response?.data?.detail;
+      onShowToast?.(
+        typeof detail === 'string' ? detail : 'Could not accept the new content',
+        'error'
+      );
+    } finally {
+      setAcceptingContent(false);
+    }
+  }, [
+    acceptingContent,
+    authToken,
+    skillApiPath,
+    skill.name,
+    skill.description,
+    skill.skill_md_url,
+    skill.path,
+    skill.tags,
+    onSkillUpdate,
+    onShowToast,
+    onRefreshSuccess,
+  ]);
 
   const handleCheckTools = useCallback(async () => {
     if (loadingToolCheck) return;
@@ -620,8 +719,8 @@ const SkillCard: React.FC<SkillCardProps> = React.memo(({
                     <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
                       {skill.is_enabled ? 'Enabled' : 'Disabled'}
                     </span>
-                    {!skill.is_enabled && skill.tags?.includes('content-drifted') && (
-                      <span className="text-xs text-danger-600 dark:text-danger-400 font-medium" title="Skill content changed since registration. Re-register to update the baseline.">
+                    {skill.tags?.includes('content-drifted') && (
+                      <span className="text-xs text-danger-600 dark:text-danger-400 font-medium" title="The skill's content changed at the source since it was approved, so it is not served. Open the skill and accept the new content.">
                         — content drifted
                       </span>
                     )}
@@ -810,6 +909,27 @@ const SkillCard: React.FC<SkillCardProps> = React.memo(({
               </div>
             ) : skillMd && skillMdContent ? (
               <SkillMdView skillMd={skillMd}>
+                {contentHold && (
+                  <div className="mt-4 flex flex-wrap items-center gap-3">
+                    {canModify && contentHold !== 'scan_pending' && (
+                      <button
+                        type="button"
+                        onClick={handleAcceptNewContent}
+                        disabled={acceptingContent}
+                        className="px-4 py-2 text-sm font-medium rounded-lg bg-skill-600 text-white hover:bg-skill-700 disabled:opacity-50 transition-colors"
+                      >
+                        {acceptingContent ? 'Accepting...' : 'Accept new content'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleViewDetails}
+                      className="px-4 py-2 text-sm font-medium rounded-lg border border-skill-300 dark:border-skill-600 text-gray-700 dark:text-gray-300 hover:bg-skill-50 dark:hover:bg-skill-900/30 transition-colors"
+                    >
+                      Check again
+                    </button>
+                  </div>
+                )}
                 {/* Resources section (self-gated: hidden for federated skills,
                     empty manifests, and skills without manifests).
 

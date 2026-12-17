@@ -141,7 +141,11 @@ To pin a skill to an exact revision, use a GitHub permalink with the full 40-cha
 
 #### Accept new content at the same URL
 
-When a skill registered from a branch has drifted, accept the content that is at the source now by sending the update with `accept_new_content: true`:
+When a skill registered from a branch has drifted, accept the content that is at the source now.
+
+**UI:** open the skill. Its content view says the content changed at the source and shows an **Accept new content** button to users who can edit the skill. Choose it, then **Check again** after a few seconds to see the content once its scan passes.
+
+**API:** send the update with `accept_new_content: true`:
 
 ```bash
 curl -X PUT "$REGISTRY_URL/api/skills/pdf-processing" \
