@@ -157,11 +157,146 @@ def clear_upstream_headers_on_repoint(
     """
     if _target_identity(existing_target) == _target_identity(new_target):
         return ()
+    return clear_upstream_headers(updates)
+
+
+def clear_upstream_headers(
+    updates: dict[str, Any],
+) -> tuple[str, ...]:
+    """Clear the stored upstream custom headers in ``updates``, unconditionally.
+
+    For a caller that has already decided the update is a repoint. Returns the
+    field names cleared.
+    """
     updates["custom_headers_encrypted"] = None
     updates["custom_header_names"] = []
     updates["custom_header_overridable_names"] = []
     updates["custom_headers_updated_at"] = None
     return UPSTREAM_HEADER_FIELDS
+
+
+# Every URL the registry may send a request to for an MCP server. An explicit
+# mcp_endpoint or sse_endpoint takes priority over proxy_pass_url as the outbound
+# URL (core/endpoint_utils.py), so a change to any of them is a repoint.
+OUTBOUND_URL_FIELDS: tuple[str, ...] = (
+    "proxy_pass_url",
+    "proxy_target_url",
+    "mcp_endpoint",
+    "sse_endpoint",
+)
+
+# Stored backend credentials that must not follow a repoint. auth_header_name is
+# left alone: it is not a secret, and readers call .get(name, default), which
+# returns None rather than the default when the stored value is null.
+BACKEND_CREDENTIAL_FIELDS: tuple[str, ...] = (
+    "auth_credential_encrypted",
+    "backend_oauth",
+)
+
+# The egress mode whose admin approval is tied to the server's URL with nothing
+# in storage to enforce it. A repoint resets it so an admin approves again.
+OBO_EGRESS_MODE: str = "obo_exchange"
+
+
+def _outbound_identities(
+    record: dict[str, Any],
+) -> tuple[str, ...]:
+    """Return the normalized identity of every outbound URL of a server record.
+
+    The gateway proxy target is compared as its effective value (proxy_target_url,
+    falling back to proxy_pass_url, as effective_proxy_target does), so opting a
+    server into the proxy with proxy_target_url equal to its proxy_pass_url is
+    not a repoint.
+    """
+    proxy_pass_url = record.get("proxy_pass_url")
+    proxy_target = record.get("proxy_target_url") or proxy_pass_url
+    return (
+        _target_identity(proxy_pass_url),
+        _target_identity(proxy_target),
+        _target_identity(record.get("mcp_endpoint")),
+        _target_identity(record.get("sse_endpoint")),
+    )
+
+
+def _reset_obo_egress_on_repoint(
+    updates: dict[str, Any],
+    existing: dict[str, Any],
+) -> list[str]:
+    """Reset an admin-approved OBO egress config when its server is repointed.
+
+    An admin approved the OBO exchange for the server at its old URL. The
+    gateway's machine token (headless discovery) and users' exchanged tokens
+    (per request) both go to whatever the URL is now, so a repoint sends the
+    approval back to an admin. Mode and config reset together, because
+    obo_exchange without a target audience fails model validation.
+
+    oauth_user and pat are left alone: their tokens are vaulted against the
+    exact upstream approved at consent, so a repoint already makes them
+    unusable until the user reconnects.
+    """
+    if existing.get("egress_auth_mode") != OBO_EGRESS_MODE:
+        return []
+    if updates.get("egress_auth_mode") or updates.get("egress_oauth"):
+        return []
+    updates["egress_auth_mode"] = "none"
+    updates["egress_oauth"] = None
+    return ["egress_auth_mode", "egress_oauth"]
+
+
+def outbound_target_changed(
+    existing: dict[str, Any],
+    merged: dict[str, Any],
+) -> bool:
+    """Return True if an update changes any outbound URL of a server.
+
+    Args:
+        existing: The stored record before the update.
+        merged: The stored record with the update applied.
+
+    Returns:
+        True when the normalized identity of any field in OUTBOUND_URL_FIELDS
+        differs. Host case and an explicit default port do not count; a path,
+        query or trailing-slash change does.
+    """
+    return _outbound_identities(existing) != _outbound_identities(merged)
+
+
+def clear_backend_credentials_on_repoint(
+    updates: dict[str, Any],
+    existing: dict[str, Any],
+    merged: dict[str, Any],
+) -> tuple[str, ...]:
+    """Clear stored backend credentials when an update changes an outbound URL.
+
+    The owner entered the credential for the old URL, and an admin approved any
+    OBO egress for it. Sending either to a new URL is a decision to make again,
+    so a repoint drops them, whoever makes it, unless the same update supplies a
+    new value. No route re-supplies a stored credential from storage, so
+    "supplied in this update" always means the caller typed it. Custom headers
+    are different (the edit form refills blank header values from storage) and
+    are cleared unconditionally by clear_upstream_headers_on_repoint.
+
+    Args:
+        updates: The update payload. Cleared fields are set in place.
+        existing: The stored record before the update.
+        merged: The stored record with the update applied.
+
+    Returns:
+        The field names cleared, so a field-scoped caller can widen its write
+        scope. Empty when no outbound URL changed or nothing was stored.
+    """
+    if not outbound_target_changed(existing, merged):
+        return ()
+    cleared: list[str] = []
+    for field in BACKEND_CREDENTIAL_FIELDS:
+        if updates.get(field):
+            continue
+        if not existing.get(field):
+            continue
+        updates[field] = None
+        cleared.append(field)
+    cleared.extend(_reset_obo_egress_on_repoint(updates, existing))
+    return tuple(cleared)
 
 
 class EgressPolicyError(ValueError):

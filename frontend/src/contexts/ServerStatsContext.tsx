@@ -87,6 +87,10 @@ interface Server {
   is_proxied?: boolean;
   proxy_target_url?: string;
   proxy_client_url?: string;
+  // Servers only: whether the current user may edit or toggle this server,
+  // computed by the registry with the same checks the routes run.
+  can_edit?: boolean;
+  can_toggle?: boolean;
 }
 
 interface ServerStats {
@@ -334,6 +338,9 @@ export const ServerStatsProvider: React.FC<ServerStatsProviderProps> = ({ childr
           deployment: serverInfo.deployment || 'remote',
           local_runtime: serverInfo.local_runtime,
           registered_by: serverInfo.registered_by ?? null,
+          // Computed by the registry for this user; a missing flag means no.
+          can_edit: serverInfo.can_edit === true,
+          can_toggle: serverInfo.can_toggle === true,
         };
         return transformed;
       });

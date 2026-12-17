@@ -281,6 +281,8 @@ Authorization is uniform across all four asset families (servers, agents, skills
 
 **Ownership** is the `registered_by` field for servers and agents, and the `owner` field for skills and custom entities (set to the creating user at registration).
 
+For servers this applies on every route that edits or toggles one, including the web UI's edit form (`GET` and `POST /api/edit/{path}`) and all toggle routes (`/api/toggle`, `/api/servers/toggle`, `/api/toggle-tool` and `/api/servers/toggle-tool`). A group that grants `modify_service` or `toggle_service` on a named server lets its members edit or toggle that server only if they also registered it. The server list (`GET /api/servers`) returns `can_edit` and `can_toggle` for each server, computed with these same checks, and the web UI shows its Edit and toggle controls only when they are true.
+
 **Discovery (`list_*`) is scope-only and fail-closed.** A caller without the `list_` grant for a family sees zero resources of that family, including public ones. Discovery does not depend on ownership.
 
 The per-family scope names for each operation are:

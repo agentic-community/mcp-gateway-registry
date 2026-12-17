@@ -109,6 +109,32 @@ def _sync_mcp_app_count(
     return [*updated_fields, "num_mcp_app_tools"]
 
 
+def path_in_accessible_servers(
+    path: str,
+    accessible_servers: list[str],
+) -> bool:
+    """Return True if ``accessible_servers`` grants access to the server at ``path``.
+
+    "*" grants every server. Otherwise names compare with slashes stripped, so
+    "currenttime", "/currenttime" and "/currenttime/" all match. Does not check
+    that the server exists; ``user_can_access_server_path`` does that.
+
+    Args:
+        path: The server path.
+        accessible_servers: The caller's accessible server names.
+
+    Returns:
+        True if the caller has access to the server.
+    """
+    if "*" in accessible_servers:
+        return True
+    technical_name = path.strip("/")
+    for accessible_server in accessible_servers:
+        if technical_name == accessible_server.strip("/"):
+            return True
+    return False
+
+
 class ServerService:
     """Service for managing server registration and state."""
 
@@ -298,6 +324,75 @@ class ServerService:
             "is_new_version": False,
         }
 
+    async def _clear_credentials_on_repoint(
+        self,
+        path: str,
+        server_info: dict[str, Any],
+        updated_fields: list[str] | None,
+    ) -> list[str] | None:
+        """Drop stored upstream credentials when an update changes an outbound URL.
+
+        Credential-misdirection guard for every server write. The custom headers,
+        the backend credential and backend OAuth config were entered for the old
+        URL, and an admin approved any OBO egress for it. When the update changes
+        any outbound URL (proxy_pass_url, proxy_target_url, mcp_endpoint or
+        sse_endpoint), they are cleared in ``server_info`` so the same write
+        removes them. The comparison reads the stored record, never a caller
+        snapshot, and does not depend on whether the server is enabled, so a
+        repoint made while the server is disabled is still caught.
+
+        Args:
+            path: Server path being updated.
+            server_info: The update payload. Cleared fields are set in place.
+            updated_fields: The caller's field scope, or None for a full write.
+
+        Returns:
+            ``updated_fields`` widened with every cleared field name, so a
+            field-scoped write persists the clear. None stays None.
+        """
+        from ..schemas.proxy_mixin import (
+            OUTBOUND_URL_FIELDS,
+            clear_backend_credentials_on_repoint,
+            clear_upstream_headers,
+            outbound_target_changed,
+        )
+
+        if not any(field in server_info for field in OUTBOUND_URL_FIELDS):
+            return updated_fields
+        existing = dict(await self._repo.get(path) or {})
+        merged = {**existing, **server_info}
+        if not outbound_target_changed(existing, merged):
+            return updated_fields
+
+        cleared = list(clear_upstream_headers(server_info))
+        cleared_credentials = clear_backend_credentials_on_repoint(server_info, existing, merged)
+        if cleared_credentials:
+            logger.info(
+                f"Repoint of {path} cleared stored backend credential fields "
+                f"{list(cleared_credentials)}"
+            )
+            self._evict_backend_tokens(path)
+        if "egress_auth_mode" in cleared_credentials:
+            previous_audience = (existing.get("egress_oauth") or {}).get("target_audience")
+            logger.warning(
+                f"Repoint of {path} turned off its admin-approved OBO egress "
+                f"(target audience {previous_audience}). An admin must configure "
+                "egress for this server again before tokens are exchanged for it."
+            )
+        cleared.extend(cleared_credentials)
+        if updated_fields is None:
+            return None
+        return [*updated_fields, *cleared]
+
+    def _evict_backend_tokens(
+        self,
+        path: str,
+    ) -> None:
+        """Drop the cached client-credentials or OBO token for a server path."""
+        from ..core import backend_oauth
+
+        backend_oauth.invalidate(path)
+
     async def update_server(
         self,
         path: str,
@@ -370,11 +465,7 @@ class ServerService:
         # is_proxied server changes the effective target and must re-validate.
         _proxy_fields = ("is_proxied", "proxy_target_url", "proxy_pass_url")
         if any(f in server_info for f in _proxy_fields):
-            from ..schemas.proxy_mixin import (
-                clear_upstream_headers_on_repoint,
-                effective_proxy_target,
-                validate_and_pin_proxy_target,
-            )
+            from ..schemas.proxy_mixin import validate_and_pin_proxy_target
 
             existing = await self._repo.get(path)
             merged = dict(existing or {})
@@ -396,21 +487,11 @@ class ServerService:
                         "proxy_target_host",
                         "proxy_disabled_reason",
                     ]
-            # Credential-misdirection guard: an MCP server's effective target is
-            # proxy_target_url OR (fallback) proxy_pass_url. Use effective_proxy_target
-            # (NOT resolve_proxy_target) so the comparison is routability-agnostic:
-            # a freshly-registered server starts DISABLED, and resolve_proxy_target
-            # returns None for a disabled entity -- which would make both sides None
-            # and skip the clear, letting a repoint-before-enable carry the old
-            # host's secret to a new host. effective_proxy_target omits that gate,
-            # so a host change is caught even while the server is disabled.
-            cleared = clear_upstream_headers_on_repoint(
-                server_info,
-                existing_target=effective_proxy_target("mcp_server", dict(existing or {})),
-                new_target=effective_proxy_target("mcp_server", merged),
-            )
-            if updated_fields is not None and cleared:
-                updated_fields = [*updated_fields, *cleared]
+        updated_fields = await self._clear_credentials_on_repoint(
+            path,
+            server_info,
+            updated_fields,
+        )
 
         result = await self._repo.update(
             path,
@@ -873,21 +954,7 @@ class ServerService:
         server_info = await self.get_server_info(path)
         if not server_info:
             return False
-
-        # Wildcard access — grant access to any existing server (non-admin with server: '*')
-        if "*" in accessible_servers:
-            return True
-
-        # Extract technical name from path (remove leading and trailing slashes)
-        technical_name = path.strip("/")
-
-        # Check with normalized paths - support "currenttime", "/currenttime", "/currenttime/"
-        for accessible_server in accessible_servers:
-            normalized_accessible = accessible_server.strip("/")
-            if technical_name == normalized_accessible:
-                return True
-
-        return False
+        return path_in_accessible_servers(path, accessible_servers)
 
     async def is_service_enabled(self, path: str) -> bool:
         """Check if a service is enabled."""

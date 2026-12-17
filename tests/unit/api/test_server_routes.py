@@ -2458,13 +2458,43 @@ class TestEditLocalServer:
         assert updated_entry["oauth_client_id"] == "mcp-gateway"
         assert updated_entry["append_mcp_path"] is False
 
-    def test_edit_remote_requires_proxy_pass_url(
+    def test_edit_remote_without_proxy_pass_url_keeps_stored_url(
         self,
         test_client_admin,
         mock_server_service,
     ):
-        """Remote edit without proxy_pass_url is rejected (regression check)."""
+        """A missing proxy_pass_url keeps the stored one.
+
+        A non-admin in with-gateway mode never sees the backend URL, so the edit
+        modal posts it blank; that must mean "unchanged", not an error.
+        """
         mock_server_service.get_server_info.return_value = self.REMOTE_SERVER_INFO
+        mock_server_service.update_server.return_value = True
+
+        with patch(
+            "registry.auth.dependencies.user_has_ui_permission_for_service", return_value=True
+        ):
+            response = test_client_admin.post(
+                "/api/edit/remote-srv",
+                data={
+                    "name": "Existing Remote",
+                    "description": "edited without the URL",
+                },
+            )
+        assert response.status_code in (200, 303), response.text
+        written = mock_server_service.update_server.call_args.args[1]
+        assert written["proxy_pass_url"] == "http://upstream:9000"
+
+    def test_edit_remote_requires_proxy_pass_url_when_none_stored(
+        self,
+        test_client_admin,
+        mock_server_service,
+    ):
+        """With no stored URL to keep, a remote edit without one is still rejected."""
+        mock_server_service.get_server_info.return_value = {
+            **self.REMOTE_SERVER_INFO,
+            "proxy_pass_url": None,
+        }
 
         with patch(
             "registry.auth.dependencies.user_has_ui_permission_for_service", return_value=True
@@ -3665,8 +3695,11 @@ class TestToggleApiAuthorization:
         mock_server_service,
         sample_server_info,
     ):
-        """Permission + access lets the toggle through."""
-        mock_server_service.get_server_info.return_value = sample_server_info
+        """Permission + access + ownership lets the toggle through."""
+        mock_server_service.get_server_info.return_value = {
+            **sample_server_info,
+            "registered_by": "testuser",
+        }
         mock_server_service.user_can_access_server_path = AsyncMock(return_value=True)
         mock_server_service.toggle_service.return_value = True
         with patch(
@@ -3680,6 +3713,30 @@ class TestToggleApiAuthorization:
 
         assert response.status_code != 403
         mock_server_service.toggle_service.assert_called_once()
+
+    def test_toggle_api_refuses_non_owner_with_permission_and_access(
+        self,
+        test_client_regular,
+        mock_server_service,
+        sample_server_info,
+    ):
+        """A toggle grant and access are not enough without ownership (scopes-mgmt.md)."""
+        mock_server_service.get_server_info.return_value = {
+            **sample_server_info,
+            "registered_by": "someone-else",
+        }
+        mock_server_service.user_can_access_server_path = AsyncMock(return_value=True)
+        with patch(
+            "registry.api.server_routes.user_has_asset_permission",
+            return_value=True,
+        ):
+            response = test_client_regular.post(
+                "/api/servers/toggle",
+                data={"path": "/test-server", "new_state": "true"},
+            )
+
+        assert response.status_code == 403
+        mock_server_service.toggle_service.assert_not_called()
 
 
 class TestRegisterApiAuthorization:
@@ -4343,7 +4400,11 @@ class TestScanFailureDoesNotDisableServer:
         assert written["proxy_pass_url"] == "https://new.example.internal/mcp"
         assert written["tags"] == ["edited", "security-pending"]
         assert service.update_server.await_args.kwargs["updated_fields"] == ["tags"]
-        assert snapshot["tags"] == ["edited", "security-pending"]
+        # The scan now works on the stored record from the start, so the record the
+        # webhook and the disable path read carries the tag, and the caller's stale
+        # snapshot is left alone.
+        assert stored["tags"] == ["edited", "security-pending"]
+        assert snapshot["tags"] == ["old"]
 
     @pytest.mark.asyncio
     async def test_security_pending_skips_write_when_already_tagged(self):
@@ -4713,3 +4774,50 @@ class TestFormRouteMetadataLimits:
 
         assert response.status_code == 200
         assert mock_server_service.update_server.call_args[0][1]["metadata"] == _AT_SIZE_LIMIT
+
+
+@pytest.mark.unit
+@pytest.mark.api
+@pytest.mark.servers
+class TestServerListActionFlags:
+    """GET /api/servers tells the UI whether this caller may edit or toggle each server."""
+
+    def _list(self, client, mock_server_service, servers: dict) -> list[dict]:
+        mock_server_service.get_servers_paginated = AsyncMock(return_value=(servers, len(servers)))
+        response = client.get("/api/servers?include_tools=false")
+        assert response.status_code == 200, response.text
+        return response.json()["servers"]
+
+    def test_admin_gets_both_flags(self, test_client_admin, mock_server_service):
+        items = self._list(
+            test_client_admin,
+            mock_server_service,
+            {
+                "/server1": {
+                    "server_name": "Server 1",
+                    "proxy_pass_url": "http://localhost:8080",
+                    "registered_by": "someone-else",
+                }
+            },
+        )
+        assert items[0]["can_edit"] is True
+        assert items[0]["can_toggle"] is True
+
+    def test_federated_server_is_not_editable_even_for_admin(
+        self,
+        test_client_admin,
+        mock_server_service,
+    ):
+        items = self._list(
+            test_client_admin,
+            mock_server_service,
+            {
+                "/peer-server": {
+                    "server_name": "Peer Server",
+                    "proxy_pass_url": "http://localhost:8080",
+                    "sync_metadata": {"is_federated": True, "source_peer_id": "peer-1"},
+                }
+            },
+        )
+        assert items[0]["can_edit"] is False
+        assert items[0]["can_toggle"] is True

@@ -306,6 +306,9 @@ const DiscoverListRow: React.FC<DiscoverListRowProps> = ({
               server={item as Server}
               onToggle={onToggle}
               onEdit={onEdit}
+              // The registry computes these per user; a missing flag hides the control.
+              canModify={(item as Server).can_edit === true}
+              canToggle={(item as Server).can_toggle === true}
               onDelete={onDelete}
               onShowToast={onShowToast}
               authToken={authToken}

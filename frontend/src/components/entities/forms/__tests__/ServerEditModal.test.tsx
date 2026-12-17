@@ -574,3 +574,101 @@ describe('ServerEditModal', () => {
     });
   });
 });
+
+describe('ServerEditModal backend URL changes', () => {
+  const NOTICE = /Changing the backend URL removes the stored credential/;
+  const withCredential: ServerEditForm = { ...baseForm, auth_scheme: 'bearer' };
+
+  it('shows no repoint notice when the URL is unchanged', () => {
+    render(<Harness initial={withCredential} />);
+    fireEvent.change(screen.getByDisplayValue('desc'), { target: { value: 'new text' } });
+    expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+  });
+
+  it('shows the notice when the proxy URL changes, and hides it when changed back', () => {
+    render(<Harness initial={withCredential} />);
+    const url = screen.getByDisplayValue('http://localhost:8080');
+    fireEvent.change(url, { target: { value: 'http://localhost:8080/' } });
+    expect(screen.getByText(NOTICE)).toBeInTheDocument();
+    fireEvent.change(url, { target: { value: 'http://localhost:8080' } });
+    expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+  });
+
+  it('shows the notice when only the MCP endpoint changes', () => {
+    render(<Harness initial={withCredential} />);
+    fireEvent.change(
+      screen.getByPlaceholderText('Custom MCP endpoint URL (overrides default)'),
+      { target: { value: 'https://other.example.net/mcp' } },
+    );
+    expect(screen.getByText(NOTICE)).toBeInTheDocument();
+  });
+
+  it('shows no notice when the server stores no credential or headers', () => {
+    render(<Harness />);
+    fireEvent.change(screen.getByDisplayValue('http://localhost:8080'), {
+      target: { value: 'https://other.example.net/mcp' },
+    });
+    expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+  });
+
+  it('shows the notice for stored custom headers even with no auth scheme', () => {
+    render(
+      <Harness initial={{ ...baseForm, custom_headers: [{ name: 'X-Key', value: '' }] }} />,
+    );
+    fireEvent.change(screen.getByDisplayValue('http://localhost:8080'), {
+      target: { value: 'https://other.example.net/mcp' },
+    });
+    expect(screen.getByText(NOTICE)).toBeInTheDocument();
+  });
+
+  it('adds the OBO sentence for an obo_exchange server', () => {
+    render(<Harness initial={{ ...withCredential, egress_auth_mode: 'obo_exchange' }} />);
+    fireEvent.change(screen.getByDisplayValue('http://localhost:8080'), {
+      target: { value: 'https://other.example.net/mcp' },
+    });
+    expect(screen.getByText(/OBO egress will be turned off/)).toBeInTheDocument();
+  });
+
+  it('treats a hidden backend URL as optional, with a hint', () => {
+    render(<Harness initial={{ ...withCredential, proxyPass: '' }} />);
+    expect(screen.getByText('Proxy Pass URL')).toBeInTheDocument();
+    expect(screen.queryByText('Proxy Pass URL *')).not.toBeInTheDocument();
+    expect(
+      screen.getByText('Hidden. Leave blank to keep the current backend URL.'),
+    ).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Hidden')).not.toBeRequired();
+    expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+  });
+
+  it('keeps the URL required when it is visible', () => {
+    render(<Harness initial={withCredential} />);
+    expect(screen.getByDisplayValue('http://localhost:8080')).toBeRequired();
+  });
+
+  it('saves a description-only edit with the loaded URL untouched', () => {
+    const onSave = jest.fn();
+    const Probe = () => {
+      const [form, setForm] = useState<ServerEditForm>(withCredential);
+      return (
+        <>
+          <ServerEditModal
+            serverName={form.name}
+            form={form}
+            setForm={setForm}
+            loading={false}
+            egressEnabled={false}
+            withGateway={true}
+            onSave={() => onSave(form)}
+            onClose={jest.fn()}
+          />
+        </>
+      );
+    };
+    render(<Probe />);
+    fireEvent.change(screen.getByDisplayValue('desc'), { target: { value: 'new text' } });
+    fireEvent.click(screen.getByText('Save Changes'));
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave.mock.calls[0][0].proxyPass).toBe('http://localhost:8080');
+    expect(onSave.mock.calls[0][0].mcp_endpoint).toBe('');
+  });
+});

@@ -98,8 +98,11 @@ async def _run(
     scanner.scan_server = AsyncMock(return_value=scan_result)
     scanner.get_scan_config = lambda: scan_config
 
+    server_entry = {"server_name": "Unsafe", "path": SERVER_PATH}
     svc = AsyncMock()
     svc.reconcile_security_blocks = AsyncMock(return_value=reconcile_returns)
+    # The scan reads the stored record before it starts; return the same server.
+    svc.get_server_info = AsyncMock(return_value=dict(server_entry))
 
     with (
         patch("registry.api.server_routes.security_scanner_service", scanner),
@@ -110,7 +113,7 @@ async def _run(
         await _perform_security_scan_on_registration(
             SERVER_PATH,
             "https://example.com/mcp",
-            {"server_name": "Unsafe", "path": SERVER_PATH},
+            server_entry,
         )
         return {
             "disabled": disable.await_count == 1,

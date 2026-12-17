@@ -8,8 +8,8 @@ its OWN headless calls (health checks, tool discovery, security scans):
 
 The writes were always owner-or-admin + CSRF. The two GETs originally enforced
 only ``_check_server_permission("modify", ...)``, which this file exists to
-prevent regressing: ``modify_service`` is granted to any caller holding an
-``/execute`` scope on the server, so on its own it let a non-owner read another
+prevent regressing: an operator can delegate a ``modify_service`` grant to users
+who do not own the server, so on its own it let a non-owner read another
 owner's ``token_url`` / ``client_id`` / custom authorize+token endpoints and the
 identity the registry borrows. The sibling write route documents exactly this
 ("modify_service alone ... is not sufficient"); the reads now match.
@@ -319,15 +319,12 @@ class TestOAuthConfigReadAuthz:
 
 @pytest.mark.unit
 class TestSchemeChangeIsOwnerOrAdmin:
-    """Changing auth_scheme via the edit form DESTROYS credential config.
+    """Changing auth_scheme via the edit form clears credential config.
 
     It nulls `backend_oauth` for every non-oauth scheme and clears the static
-    credential for `none`. That handler authorizes with modify_service only, which is
-    granted to any caller holding an /execute scope -- the same reason every dedicated
-    credential route pairs it with an ownership check. Without the guard a non-owner
-    could wipe the owner's backend OAuth config by saving the form, and the non-owner
-    OAuth redaction makes it an easy ACCIDENT: they open the modal, see the OAuth
-    fields blank, change the dropdown, save.
+    credential for `none`. The edit form now requires owner-or-admin for every
+    edit (docs/scopes-mgmt.md: modify needs scope AND owner), so a non-owner can
+    neither change the scheme nor make any other edit.
     """
 
     FORM = {
@@ -361,15 +358,19 @@ class TestSchemeChangeIsOwnerOrAdmin:
         # ...and it nulled the now-stale OAuth config, which is the point.
         assert written["backend_oauth"] is None
 
-    def test_non_owner_may_edit_without_changing_the_scheme(self, mock_server_service):
-        """The guard is scoped to a scheme CHANGE, not to editing generally.
+    def test_non_owner_cannot_edit_even_without_changing_the_scheme(
+        self,
+        mock_server_service,
+    ):
+        """A modify grant without ownership no longer allows any edit.
 
-        The stored scheme is already `oauth`, so submitting it unchanged is not a
-        credential-destroying edit.
+        The form used to check ownership only on a scheme change. It now applies
+        the owner-or-admin check to every edit, like PUT and PATCH.
         """
         with _client(_ctx(OTHER), mock_server_service) as client:
             resp = self._post(client, auth_scheme="oauth", description="just a description")
-        assert resp.status_code == 200, resp.text
+        assert resp.status_code == 403, resp.text
+        mock_server_service.update_server.assert_not_awaited()
 
 
 @pytest.mark.unit

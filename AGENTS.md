@@ -368,6 +368,7 @@ working in those areas.
   `metadata.openapi_server`) is written only through that service. Enforce it in the
   `server_service` write path (`check_openapi_ownership`), not per route, and bind every
   credential vend to a destination it derives itself, never to the record's current target.
+- **Credentials do not follow a repoint:** any change to an outbound URL (`proxy_pass_url`, `proxy_target_url`, `mcp_endpoint`, `sse_endpoint`) clears the stored custom headers, backend credential, backend OAuth config and `obo_exchange` egress in the shared write path (`ServerService._clear_credentials_on_repoint`), whoever makes it, unless the same request supplies a new credential. Background work started after a write (the security scan) reads the stored record, never the route's pre-write dict. Every route that edits or toggles a server, legacy UI routes included, enforces scope AND ownership through `_require_server_owner_or_admin`.
 - **MCP backend identity:** preserve the exact registered path (including a
   legitimate trailing `/mcp`) across auth, signed proxy token, and vend; never
   strip a transport segment twice. Bind the exact outbound URL at credential
