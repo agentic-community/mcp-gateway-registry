@@ -2,6 +2,7 @@
 
 import json
 import re
+import tempfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -13,6 +14,20 @@ from registry.schemas.virtual_server_models import (
     ToolScopeOverride,
     VirtualServerConfig,
 )
+
+
+@pytest.fixture(autouse=True)
+def _private_tempdir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Create every TemporaryDirectory in this test's own tmp_path.
+
+    The shared /tmp namespace let a temp file from another test worker take a
+    directory's name between its creation and the mapping write, so the write
+    failed with FileExistsError and the test read a missing file.
+    """
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
 
 @pytest.fixture(autouse=True)
