@@ -900,10 +900,15 @@ def _virtual_backend_is_routable(
 ) -> bool:
     """Return True when a virtual server may route to this backend.
 
-    Applies the same gate as the direct route: the server must be enabled and
-    healthy. A security scan that fails disables the server, so this also drops
-    quarantined backends. Without it, a virtual server would keep routing to a
-    backend whose direct route has been removed.
+    The server must be enabled and healthy. A security scan that fails disables
+    the server, so this also drops quarantined backends. Without it, a virtual
+    server would keep routing to a backend whose direct route has been removed.
+
+    The health half is stricter than the direct route on purpose. A direct route
+    also stays up for a server that has not been checked yet or is being checked
+    (_routable_health_status, issue #2197); a virtual server leaves such a
+    backend out until its check passes. Do not loosen this to match without a
+    reason: a virtual server fans out to many backends from one route.
 
     Args:
         active: The backend's active server document.
