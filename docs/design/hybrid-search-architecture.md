@@ -149,6 +149,8 @@ This ensures the API returns meaningful 0-1 scores that the UI can display as pe
 
 ### 3b. Tool Scoring
 
+This section covers `matching_tools` inside server results. With tool search documents on (the default), the top-level `tools[]` is ranked from per-tool documents instead; see [Tools](#tools).
+
 Tools within matched servers are scored independently based on how well their name and description match the query tokens. `_score_tool_relevance()` is the single scorer, and it blends a capped raw score with token coverage:
 
 ```
@@ -454,10 +456,22 @@ Search returns grouped results (up to `max_results` total, distributed across en
 
 ### Tools
 
-- Not indexed separately - extracted from parent server documents
+With `SEARCH_TOOL_DOCUMENTS_ENABLED=true`, the default:
+
+- Each model-visible tool has its own document in a separate collection, `mcp_tool_embeddings_<dimensions>`. Its vector is built from the tool's name, description and parameter names, followed by its server's name, description and tags, so two servers' copies of a generic tool such as `search` get different vectors.
+- A search that asks for tools (`entity_types` includes `tool`, or is unset) ranks tool documents by their own vector similarity and keyword overlap (`tool_keyword_score()`: name 3.0, description 2.0, server path or name 1.5, server tag 1.0), fused with the configured method. The best `_tool_extraction_limit(max_results)` tools fill the top-level `tools[]`, the same budget as before.
+- On DocumentDB the candidates are the tool collection's vector search hits (`k` over-requested as for servers, then the status filter), and keyword overlap re-ranks those candidates rather than adding its own. A separate keyword query would need a cap, and with no score to sort on it returns the first matches in storage order, an arbitrary set when thousands of tools share a word such as `search`. The client-side path scores every tool document on both signals.
+- Tool documents are kept in a separate collection because DocumentDB picks its `k` nearest documents before any filter runs. Mixed into the main collection, where tools outnumber servers about ten to one, they would crowd servers, agents and skills out of those `k`. Server, agent and skill results are therefore unchanged.
+- `index_server()` writes a server's tool documents every time it runs, copying the server's `is_enabled` and `status` so the status filter applies to its tools, re-embedding only tools whose text changed, and deleting tools the server no longer has. `remove_entity()` deletes them with the server, and fails if it cannot, so a deleted server's tools cannot stay searchable.
+- If there are no tool documents (the setting was just switched on and the server has not been indexed since, or the tool collection cannot be read), search falls back to the behaviour below. The lexical-only path always uses the behaviour below.
+
+With the setting off:
+
+- Tools are not indexed separately; they are extracted from parent server documents
 - When a server matches, its tools are checked for keyword matches
 - Top-level `tools[]` array contains full schema (inputSchema)
-- `matching_tools` in server results is a lightweight reference (no schema) carrying `tool_name`, `description`, `relevance_score` and `match_context`, sorted best first
+
+In both cases, `matching_tools` in server results is a lightweight reference (no schema) carrying `tool_name`, `description`, `relevance_score` and `match_context`, sorted best first, scored as in [Tool Scoring](#3b-tool-scoring).
 
 ### Virtual MCP Servers
 

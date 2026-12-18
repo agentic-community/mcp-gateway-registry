@@ -110,12 +110,19 @@ class TestRemoveStaleEmbeddings:
 class TestRemoveEntity:
     """Tests for remove_entity return value."""
 
+    @staticmethod
+    def _tool_collection(deleted: int = 0) -> AsyncMock:
+        tool_collection = AsyncMock()
+        tool_collection.delete_many.return_value = MagicMock(deleted_count=deleted)
+        return tool_collection
+
     @pytest.mark.asyncio
     async def test_returns_true_when_deleted(self):
         repo = _make_repo()
         mock_collection = AsyncMock()
         mock_collection.delete_one.return_value = MagicMock(deleted_count=1)
         repo._collection = mock_collection
+        repo._tool_collection = self._tool_collection()
 
         with patch.object(repo, "_get_collection", AsyncMock(return_value=mock_collection)):
             assert await repo.remove_entity("/server-a") is True
@@ -126,9 +133,36 @@ class TestRemoveEntity:
         mock_collection = AsyncMock()
         mock_collection.delete_one.return_value = MagicMock(deleted_count=0)
         repo._collection = mock_collection
+        repo._tool_collection = self._tool_collection()
 
         with patch.object(repo, "_get_collection", AsyncMock(return_value=mock_collection)):
             assert await repo.remove_entity("/missing") is True
+
+    @pytest.mark.asyncio
+    async def test_removes_the_servers_tool_documents(self):
+        repo = _make_repo()
+        mock_collection = AsyncMock()
+        mock_collection.delete_one.return_value = MagicMock(deleted_count=1)
+        repo._collection = mock_collection
+        repo._tool_collection = self._tool_collection(deleted=3)
+
+        with patch.object(repo, "_get_collection", AsyncMock(return_value=mock_collection)):
+            assert await repo.remove_entity("/server-a") is True
+
+        repo._tool_collection.delete_many.assert_awaited_once_with({"server_path": "/server-a"})
+
+    @pytest.mark.asyncio
+    async def test_fails_when_tool_documents_cannot_be_removed(self):
+        """Left behind, they would keep a deleted server's tools in search."""
+        repo = _make_repo()
+        mock_collection = AsyncMock()
+        mock_collection.delete_one.return_value = MagicMock(deleted_count=1)
+        repo._collection = mock_collection
+        repo._tool_collection = AsyncMock()
+        repo._tool_collection.delete_many.side_effect = RuntimeError("db down")
+
+        with patch.object(repo, "_get_collection", AsyncMock(return_value=mock_collection)):
+            assert await repo.remove_entity("/server-a") is False
 
     @pytest.mark.asyncio
     async def test_returns_false_on_exception(self):

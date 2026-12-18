@@ -490,6 +490,13 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Index every model-visible MCP tool as its own search document, embedded
+    # with its server's name, description and tags, and rank tools by their own
+    # vector and keyword score. Off: tools are found only through their server's
+    # hit and ranked by keyword overlap, as before. Tool documents live in their
+    # own collection, so server, agent and skill search is unchanged either way.
+    search_tool_documents_enabled: bool = True
+
     # Debug aid: log the raw user search query. Off by default because a query is
     # free text a user typed and can contain PII. Turning it on logs the query at
     # INFO in both the registry and mcpgw, and each logs a startup warning so it

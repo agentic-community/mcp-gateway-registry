@@ -195,14 +195,16 @@ class TestOverRequest:
 
 
 class TestNoSearchableTypes:
-    """entity_types=["tool"] has no standalone documents to match."""
+    """entity_types=["tool"] matches no document in the main collection."""
 
     @pytest.mark.asyncio
-    async def test_tool_only_request_skips_the_vector_search(
+    async def test_tool_only_request_skips_the_vector_search_without_tool_documents(
         self,
         repo_and_pipelines,
+        monkeypatch,
     ) -> None:
         """Paying for an ANN traversal whose $match rejects everything is waste."""
+        monkeypatch.setattr(settings, "search_tool_documents_enabled", False)
         repo, pipelines = repo_and_pipelines
         repo._default_search_scope = AsyncMock(return_value=["mcp_server"])
         repo._lexical_only_search = AsyncMock(
@@ -220,6 +222,25 @@ class TestNoSearchableTypes:
 
         assert _search_stages(pipelines) == []
         repo._lexical_only_search.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_tool_only_request_ranks_tool_documents_alone(
+        self,
+        repo_and_pipelines,
+        monkeypatch,
+    ) -> None:
+        """With tool documents on, only the tool collection is searched."""
+        monkeypatch.setattr(settings, "search_tool_documents_enabled", True)
+        repo, pipelines = repo_and_pipelines
+        repo._default_search_scope = AsyncMock(return_value=["mcp_server"])
+        tool = {"server_path": "/time", "tool_name": "current_time", "relevance_score": 1.0}
+        repo._vector_search_tools = AsyncMock(return_value=[tool])
+
+        results = await repo.search("time in tokyo", entity_types=["tool"], max_results=10)
+
+        assert _search_stages(pipelines) == []
+        assert results["tools"] == [tool]
+        assert results["servers"] == []
 
 
 class TestVectorAndKeywordRunConcurrently:
