@@ -85,6 +85,7 @@ try:
         record_generic_proxy_request,
         record_generic_proxy_slot_rejected,
         record_generic_proxy_stream_outcome,
+        record_mcp_upstream_duration,
         redirect_rejected_total,
         token_mint_total,
         zero_init_metrics,
@@ -106,6 +107,7 @@ except ImportError:
         record_generic_proxy_request,
         record_generic_proxy_slot_rejected,
         record_generic_proxy_stream_outcome,
+        record_mcp_upstream_duration,
         redirect_rejected_total,
         token_mint_total,
         zero_init_metrics,
@@ -10310,10 +10312,14 @@ async def mcp_proxy(
                 else ForwardOutcome.NOT_FORWARDED
             )
         mcp_trace.finish(exc.status_code)
+        _record_mcp_upstream_duration(mcp_trace)
         raise
     except BaseException as exc:
         # Includes a cancelled request (client disconnect): the span still gets finished.
         mcp_trace.finish(500 if isinstance(exc, Exception) else None)
+        if isinstance(exc, Exception):
+            # A cancelled request has no upstream outcome to count.
+            _record_mcp_upstream_duration(mcp_trace)
         raise
     if not mcp_trace.forwarded:
         mcp_trace.forward = ForwardOutcome.LOCAL
@@ -10328,6 +10334,7 @@ async def mcp_proxy(
         else:
             mcp_trace.classify(response.status_code, reply, is_sse)
     mcp_trace.finish(response.status_code)
+    _record_mcp_upstream_duration(mcp_trace)
     return response
 
 
@@ -10851,7 +10858,7 @@ async def _mcp_proxy_hop(
         shared_guarded_async_client,
     )
 
-    mcp_trace.upstream_started()
+    mcp_trace.upstream_started(upstream_url)
     if _read_propagate_trace_context():
         forward_headers = _with_gateway_traceparent(forward_headers, mcp_trace.traceparent())
     try:
@@ -10886,6 +10893,7 @@ async def _mcp_proxy_hop(
                 timeout=proxy_timeout,
             ) as upstream_response,
         ):
+            mcp_trace.upstream_responded(upstream_response.status_code)
             # The content type decides whether a truncated stream is still
             # usable, so read it before the body. httpx exposes headers while
             # the body is still streaming.
@@ -11099,6 +11107,37 @@ async def _mcp_proxy_hop(
         parsed["result"] = result
 
     return JSONResponse(content=parsed, status_code=status_code, headers=response_headers)
+
+
+def _mcp_upstream_metric_outcome(
+    mcp_trace: McpSpanContext,
+) -> str:
+    """The ``outcome`` label for the upstream duration metric (see ``MCP_UPSTREAM_OUTCOMES``).
+
+    Read from the transport result and the upstream's HTTP status only, never from the
+    reply body, so the label is the same whether or not tracing is on.
+    """
+    if mcp_trace.forward is ForwardOutcome.TIMEOUT:
+        return "timeout"
+    if mcp_trace.forward is ForwardOutcome.BLOCKED:
+        return "egress_blocked"
+    status = mcp_trace.upstream_status
+    if mcp_trace.forward is ForwardOutcome.TRANSPORT_ERROR or status is None:
+        return "upstream_error"
+    if status >= 500:
+        return "upstream_5xx"
+    if status >= 400:
+        return "upstream_4xx"
+    return "ok"
+
+
+def _record_mcp_upstream_duration(
+    mcp_trace: McpSpanContext,
+) -> None:
+    """Count one upstream call on the duration metric, when the hop made one."""
+    if not mcp_trace.forwarded or mcp_trace.upstream_ms is None:
+        return
+    record_mcp_upstream_duration(mcp_trace.upstream_ms, _mcp_upstream_metric_outcome(mcp_trace))
 
 
 def _mcp_route_label(

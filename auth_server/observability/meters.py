@@ -363,6 +363,52 @@ def record_generic_proxy_request(entity_type: str, outcome: str) -> None:
         pass
 
 
+# =============================================================================
+# MCP proxy upstream-call metrics
+# =============================================================================
+
+mcp_upstream_duration_ms = _meter.create_histogram(
+    name="mcpgw_registry_mcp_upstream_duration",
+    description=(
+        "Duration of the /mcp-proxy hop's call to the upstream MCP server, from sending "
+        "the request to reading the whole reply, labeled by outcome (ok | upstream_4xx | "
+        "upstream_5xx | upstream_error | timeout | egress_blocked). Requests the gateway "
+        "answers itself are not counted. Carries no server label, so the series count "
+        "stays flat however many servers are registered; per-server latency is the "
+        "mcpgw.upstream.duration_ms attribute on the /mcp-proxy span. The hop suppresses "
+        "the httpx auto-instrumentation, so http.client.duration no longer covers these "
+        "calls and this histogram does"
+    ),
+    unit="ms",
+)
+
+# The upstream histogram's outcome label: a closed enum, the generic-proxy names.
+MCP_UPSTREAM_OUTCOMES: tuple[str, ...] = (
+    "ok",
+    "upstream_4xx",
+    "upstream_5xx",
+    "upstream_error",
+    "timeout",
+    "egress_blocked",
+)
+
+
+def record_mcp_upstream_duration(
+    duration_ms: float,
+    outcome: str,
+) -> None:
+    """Record one upstream MCP call's duration on the /mcp-proxy hop.
+
+    Args:
+        duration_ms: Time from sending the upstream request to reading the reply.
+        outcome: One of ``MCP_UPSTREAM_OUTCOMES``.
+    """
+    try:
+        mcp_upstream_duration_ms.record(duration_ms, {"outcome": outcome})
+    except Exception:  # nosec B110 # pragma: no cover - metrics must never break the hop
+        pass
+
+
 # Known label values for the generic-proxy counters. An OTel counter reads as
 # ABSENT until its first increment, so a fresh deployment shows an empty panel and
 # a rate() alert that can never fire -- including when it should. Seeding each
