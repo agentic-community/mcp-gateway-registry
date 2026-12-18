@@ -150,3 +150,8 @@ class TestServedBytes:
     async def test_disabled_skill_is_refused_to_a_reader(self) -> None:
         status_code, _, _ = await _read(_skill(enabled=False), SKILL_MD)
         assert status_code == 403
+
+
+class TestReviewedContent:
+    def test_reviewed_content_is_served(self) -> None:
+        _refuse_held_content(_skill(scan_status="reviewed"), READER)

@@ -465,3 +465,50 @@ class TestBaselineSync:
 
         saved = service.update_skill.await_args.args[1]["content_integrity"]
         assert saved["scan_status"] == SCAN_STATUS_PENDING
+
+
+@pytest.mark.asyncio
+class TestReleaseAfterReview:
+    """An admin can serve content that failed its scan, bound to that content."""
+
+    async def test_failed_content_is_released_and_recorded(self) -> None:
+        skill = _skill(
+            enabled=False,
+            tags=["security-pending", "x"],
+            integrity=_integrity(scan_status="failed"),
+        )
+        service = _service(skill)
+        service._repo.update_if_baseline = AsyncMock(return_value=True)
+        service.toggle_skill = AsyncMock(return_value=True)
+
+        released = await service.release_after_review(
+            "/skills/pdf", "alice", "Both findings are the documented unzip step."
+        )
+
+        assert released is True
+        path, composite, updates = service._repo.update_if_baseline.await_args.args
+        assert composite == "c" * 64
+        assert updates["content_integrity.scan_status"] == "reviewed"
+        assert updates["content_integrity.scan_reviewed_by"] == "alice"
+        assert updates["content_integrity.scan_review_reason"].startswith("Both findings")
+        assert updates["tags"] == ["x"]
+        service.toggle_skill.assert_awaited_once_with("/skills/pdf", enabled=True)
+
+    @pytest.mark.parametrize("scan_status", ["pending", "passed", "not_scanned", "reviewed", None])
+    async def test_only_failed_content_can_be_released(self, scan_status) -> None:
+        service = _service(_skill(integrity=_integrity(scan_status=scan_status)))
+        service._repo.update_if_baseline = AsyncMock()
+
+        with pytest.raises(SkillValidationError, match="failed its security scan"):
+            await service.release_after_review("/skills/pdf", "alice", "reason long enough")
+        service._repo.update_if_baseline.assert_not_awaited()
+
+    async def test_changed_baseline_is_not_released(self) -> None:
+        service = _service(_skill(integrity=_integrity(scan_status="failed")))
+        service._repo.update_if_baseline = AsyncMock(return_value=False)
+        service.toggle_skill = AsyncMock()
+
+        released = await service.release_after_review("/skills/pdf", "alice", "reason long enough")
+
+        assert released is False
+        service.toggle_skill.assert_not_awaited()

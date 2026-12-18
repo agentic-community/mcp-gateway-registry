@@ -239,3 +239,61 @@ class TestRescan:
         service.hold_baseline_for_scan.assert_awaited_once_with("/skills/pdf", "c" * 64)
         assert scan.await_args.args[1] == {"SKILL.md": b"same"}
         assert result.model_dump() == {"is_safe": True}
+
+
+@pytest.mark.asyncio
+class TestReleaseReviewedRoute:
+    async def _post(
+        self,
+        user: dict,
+        release_effect=None,
+        released: bool = True,
+    ):
+        from registry.schemas.skill_models import SkillReleaseReviewedRequest
+
+        service = MagicMock()
+        service.get_skill = AsyncMock(return_value=_skill(scan_status="failed"))
+        service.release_after_review = AsyncMock(side_effect=release_effect, return_value=released)
+        http = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/skills/pdf/release-reviewed",
+                "headers": [],
+            }
+        )
+        body = SkillReleaseReviewedRequest(reason="Both findings are the documented unzip step.")
+        with patch.object(skill_routes, "get_skill_service", return_value=service):
+            result = await skill_routes.release_reviewed_skill(http, body, user, "pdf")
+        return result, service
+
+    async def test_non_admin_is_refused(self) -> None:
+        with pytest.raises(HTTPException) as err:
+            await self._post(OWNER)
+        assert err.value.status_code == 403
+
+    async def test_admin_releases_with_their_name(self) -> None:
+        result, service = await self._post({"username": "root", "is_admin": True})
+        assert result["scan_status"] == "reviewed"
+        assert service.release_after_review.await_args.args[1] == "root"
+
+    async def test_content_that_did_not_fail_is_409(self) -> None:
+        with pytest.raises(HTTPException) as err:
+            await self._post(
+                {"username": "root", "is_admin": True},
+                release_effect=SkillValidationError("Only content that failed its security scan"),
+            )
+        assert err.value.status_code == 409
+
+    async def test_changed_content_is_409(self) -> None:
+        with pytest.raises(HTTPException) as err:
+            await self._post({"username": "root", "is_admin": True}, released=False)
+        assert err.value.status_code == 409
+
+    def test_reason_must_be_given(self) -> None:
+        from pydantic import ValidationError
+
+        from registry.schemas.skill_models import SkillReleaseReviewedRequest
+
+        with pytest.raises(ValidationError):
+            SkillReleaseReviewedRequest(reason="short")

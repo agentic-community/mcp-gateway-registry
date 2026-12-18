@@ -166,6 +166,8 @@ The registry then:
 3. Releases the content when the scan passes. If drift had disabled the skill, the skill is enabled again, but only when the caller may toggle it (the `toggle_skill` permission). A skill that someone disabled for another reason stays disabled.
 4. Keeps the content withheld if the scan fails, and tags the skill `security-pending`. Fix the content at the source and accept again.
 
+If an admin judges a failed scan's findings to be false positives, they can release that content anyway: in the UI with **Release after review** in the skill's content view, or with `POST /api/skills/{path}/release-reviewed` and a body of `{"reason": "..."}` (10 to 500 characters). The registry serves the content with scan state `reviewed`, clears `security-pending`, enables the skill, and stores the admin, the time and the reason on the baseline and in the audit log. The release covers only the content that was scanned: accepting new content, a URL change or a rescan replaces it, and the new content needs its own scan.
+
 The response is the skill as saved, before the scan. Poll `GET /api/skills/{path}` for `is_enabled`, or `GET /api/skills/{path}/security-scan` for the result.
 
 | Situation | Response |

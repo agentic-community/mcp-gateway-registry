@@ -142,15 +142,28 @@ class ContentIntegrity(BaseModel):
     drifted_files: list[str] = Field(
         default_factory=list, description="Paths of files that changed since baseline"
     )
-    scan_status: Literal["pending", "passed", "failed", "not_scanned"] | None = Field(
+    scan_status: Literal["pending", "passed", "failed", "not_scanned", "reviewed"] | None = Field(
         default=None,
         description=(
             "Security scan state of exactly this baseline. pending: fetched, scan not "
             "finished, content withheld. passed: scanned clean, content served. failed: "
             "the scan found issues, or errored while SECURITY_BLOCK_ON_SCAN_FAILURE is "
             "on, content withheld. not_scanned: scanning is off or the scan errored, "
+            "content served. reviewed: failed, then released by an admin after review, "
             "content served. None: recorded before this field existed, content served."
         ),
+    )
+    scan_reviewed_by: str | None = Field(
+        default=None,
+        description="Admin who released this baseline after a failed scan",
+    )
+    scan_reviewed_at: datetime | None = Field(
+        default=None,
+        description="When an admin released this baseline after a failed scan",
+    )
+    scan_review_reason: str | None = Field(
+        default=None,
+        description="Why the admin released this baseline after a failed scan",
     )
     scan_started_at: datetime | None = Field(
         default=None,
@@ -635,6 +648,25 @@ class SkillSearchResult(BaseModel):
     )
     missing_tools: list[str] = Field(
         default_factory=list, description="Tools not available in registry"
+    )
+
+
+class SkillReleaseReviewedRequest(BaseModel):
+    """Request model for releasing a skill whose content failed its security scan."""
+
+    reason: str = Field(
+        ...,
+        min_length=10,
+        max_length=500,
+        description="Why the scan findings do not block this content, for the audit log",
+    )
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "reason": "Both findings are the documented unzip command; reviewed the source."
+            }
+        }
     )
 
 

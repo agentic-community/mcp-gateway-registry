@@ -68,6 +68,7 @@ from ..schemas.skill_models import (
     SkillMcpStatus,
     SkillMetadata,
     SkillRegistrationRequest,
+    SkillReleaseReviewedRequest,
     SkillTier1_Metadata,
     ToggleStateRequest,
     ToolValidationResult,
@@ -1281,6 +1282,60 @@ async def _scan_after_baseline_sync(
         logger.warning("Scan after resource refresh of %s not run: %s", skill.path, e.detail)
         return
     await scan_fetched_content(skill, files, composite_hash, service, False)
+
+
+@router.post(
+    "/{skill_path:path}/release-reviewed",
+    response_model=dict,
+    summary="Release content that failed its security scan, after review (admin only)",
+)
+async def release_reviewed_skill(
+    http_request: Request,
+    request: SkillReleaseReviewedRequest,
+    user_context: Annotated[dict, Depends(nginx_proxied_auth)],
+    skill_path: str = Path(..., description="Skill path"),
+    _csrf: Annotated[None, Depends(verify_csrf_token_flexible)] = None,
+) -> dict:
+    """Serve a skill whose current content failed its security scan, on an admin's review.
+
+    For a finding the admin has judged a false positive. The release covers
+    only the content the scan checked: accepting new content, a URL change or
+    a rescan replaces it. The admin, the time and the reason are stored on the
+    baseline and in the audit log. Returns 409 when the content has not failed
+    a scan.
+    """
+    if not user_context.get("is_admin"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin access required",
+        )
+
+    normalized_path = normalize_skill_path(skill_path)
+    service = get_skill_service()
+    if not await service.get_skill(normalized_path):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Skill not found: {normalized_path}",
+        )
+
+    reviewer = str(user_context.get("username") or "unknown")
+    set_audit_action(
+        http_request,
+        "release_reviewed",
+        "skill",
+        resource_id=normalized_path,
+        description=f"Released after a failed scan: {request.reason[:200]}",
+    )
+    try:
+        released = await service.release_after_review(normalized_path, reviewer, request.reason)
+    except SkillValidationError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
+    if not released:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The skill's content changed while it was being released; review it again",
+        )
+    return {"path": normalized_path, "scan_status": "reviewed", "is_enabled": True}
 
 
 @router.post(

@@ -148,6 +148,7 @@ SCAN_STATUS_PENDING: str = "pending"
 SCAN_STATUS_PASSED: str = "passed"
 SCAN_STATUS_FAILED: str = "failed"
 SCAN_STATUS_NOT_SCANNED: str = "not_scanned"
+SCAN_STATUS_REVIEWED: str = "reviewed"
 HELD_SCAN_STATUSES: frozenset[str] = frozenset({SCAN_STATUS_PENDING, SCAN_STATUS_FAILED})
 
 # Headers that may follow a skill fetch to a different origin on a redirect.
@@ -2514,6 +2515,54 @@ class SkillService:
         else:
             await self._reindex_skill(normalized)
         logger.info("Scan state of %s is now %s", normalized, scan_status)
+        return True
+
+    async def release_after_review(
+        self,
+        path: str,
+        reviewer: str,
+        reason: str,
+    ) -> bool:
+        """Release a baseline whose scan failed, on an admin's review.
+
+        Applies only to the stored baseline, and only while its scan state is
+        failed: new content gets a new baseline and its own scan, so a release
+        never covers bytes the admin did not review. Clears security-pending and
+        enables the skill.
+
+        Returns:
+            True when the baseline was released.
+
+        Raises:
+            SkillValidationError: The skill's content has not failed a scan.
+        """
+        normalized = normalize_skill_path(path)
+        current = await self._get_repo().get(normalized)
+        integrity = current.content_integrity if current else None
+        if integrity is None or integrity.scan_status != SCAN_STATUS_FAILED:
+            raise SkillValidationError(
+                "Only content that failed its security scan can be released after review"
+            )
+        tags = [tag for tag in (current.tags or []) if tag != SECURITY_PENDING_TAG]
+        updates = {
+            "content_integrity.scan_status": SCAN_STATUS_REVIEWED,
+            "content_integrity.scan_reviewed_by": reviewer,
+            "content_integrity.scan_reviewed_at": datetime.now(UTC).isoformat(),
+            "content_integrity.scan_review_reason": reason,
+            "tags": tags,
+        }
+        if not await self._get_repo().update_if_baseline(
+            normalized, integrity.composite_hash, updates
+        ):
+            logger.info("Release of %s not recorded: its baseline changed", normalized)
+            return False
+        await self.toggle_skill(normalized, enabled=True)
+        logger.warning(
+            "Skill %s released after a failed scan by %s; reason: %r",
+            normalized,
+            reviewer,
+            reason,
+        )
         return True
 
     async def hold_baseline_for_scan(
