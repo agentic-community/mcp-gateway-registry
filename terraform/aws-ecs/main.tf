@@ -376,8 +376,8 @@ module "mcp_gateway" {
   mcp_proxy_timeout             = var.mcp_proxy_timeout
   tool_filter_audit_log_level   = var.tool_filter_audit_log_level
 
-  # Send the proxy hop's own traceparent to upstream MCP servers (off by default)
-  mcp_proxy_propagate_trace_context = var.mcp_proxy_propagate_trace_context
+  # Send the gateway's trace context on proxied requests to backends (off by default)
+  propagate_trace_context_to_backends = var.propagate_trace_context_to_backends
 
   internal_token_ttl_seconds    = var.internal_token_ttl_seconds
   internal_token_leeway_seconds = var.internal_token_leeway_seconds

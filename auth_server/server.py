@@ -21,7 +21,7 @@ import time
 import urllib.parse
 import uuid
 from collections.abc import Mapping
-from contextlib import asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -199,6 +199,7 @@ from registry.egress_auth.session_vault_user import session_vault_user_id
 from registry.exceptions import UrlValidationError
 from registry.repositories.factory import get_scope_repository, get_server_repository
 from registry.utils.logging_setup import setup_logging as _setup_logging
+from registry.utils.outbound_trace_context import outbound_trace_context_allowed
 from registry.utils.request_utils import get_client_ip
 from registry.utils.url_guard import (
     PROXY_PROFILE,
@@ -1474,13 +1475,28 @@ def _read_mcp_proxy_max_body_bytes() -> int:
 
 
 def _read_propagate_trace_context() -> bool:
-    """Whether the proxy hop sends its own ``traceparent`` to the upstream MCP server.
+    """Whether a proxy hop sends the gateway's trace context to the backend.
 
-    Off by default: a trace id tells a third-party backend that the call exists in
-    the operator's tracing system. Turn it on for backends that export spans
-    into the same tracing backend.
+    Applies to both hops that forward a user's request: /mcp-proxy and the
+    generic proxy. Off by default: a trace id tells a third-party backend that the
+    call exists in the operator's tracing system. Turn it on for backends that
+    export spans into the same tracing backend. Calls the registry makes by itself
+    never send trace context (see ``registry.utils.outbound_trace_context``).
     """
-    return bool(getattr(settings, "mcp_proxy_propagate_trace_context", False))
+    return bool(getattr(settings, "propagate_trace_context_to_backends", False))
+
+
+def _generic_backend_trace_context() -> AbstractContextManager[None]:
+    """The trace-context decision for the generic proxy's upstream call.
+
+    The guarded transport sends no trace context by default. When the operator set
+    ``PROPAGATE_TRACE_CONTEXT_TO_BACKENDS``, this marks the call allowed, so the httpx
+    instrumentation adds the gateway's ``traceparent``. The caller's own trace
+    headers never cross the generic hop (they are not in the forwarded allowlist).
+    """
+    if _read_propagate_trace_context():
+        return outbound_trace_context_allowed()
+    return nullcontext()
 
 
 def _with_gateway_traceparent(
@@ -11875,10 +11891,11 @@ async def _generic_proxy_streaming(
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
             raise TimeoutError("generic proxy stream duration exceeded before headers")
-        upstream_response = await asyncio.wait_for(
-            stream_ctx.__aenter__(),
-            timeout=min(remaining, _read_generic_stream_read_timeout_seconds()),
-        )
+        with _generic_backend_trace_context():
+            upstream_response = await asyncio.wait_for(
+                stream_ctx.__aenter__(),
+                timeout=min(remaining, _read_generic_stream_read_timeout_seconds()),
+            )
     except UrlValidationError as exc:
         # Guarded transport blocked the outbound at connect time (denied/rebound
         # IP). Release the semaphore/client, then surface a deliberate 502 instead
@@ -12184,18 +12201,19 @@ async def generic_proxy(
                 follow_redirects=False,
                 verify=verify,
             ) as client:
-                async with client.stream(
-                    request.method,
-                    outbound_url,
-                    content=request_body,
-                    headers=forward_headers,
-                ) as upstream_response:
-                    body_bytes = await _read_bounded(upstream_response, max_body_bytes)
-                    status_code = upstream_response.status_code
-                    content_type = upstream_response.headers.get(
-                        "content-type", "application/octet-stream"
-                    )
-                    upstream_headers = dict(upstream_response.headers)
+                with _generic_backend_trace_context():
+                    async with client.stream(
+                        request.method,
+                        outbound_url,
+                        content=request_body,
+                        headers=forward_headers,
+                    ) as upstream_response:
+                        body_bytes = await _read_bounded(upstream_response, max_body_bytes)
+                        status_code = upstream_response.status_code
+                        content_type = upstream_response.headers.get(
+                            "content-type", "application/octet-stream"
+                        )
+                        upstream_headers = dict(upstream_response.headers)
         except HTTPException:
             raise
         except UrlValidationError as exc:
