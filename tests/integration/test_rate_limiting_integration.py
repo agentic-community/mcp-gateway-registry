@@ -19,6 +19,11 @@ from registry.rate_limiting.documentdb_backend import DocumentDBRateLimiterBacke
 from registry.rate_limiting.limiter import RateLimiter
 from registry.rate_limiting.models import RateLimitDefinition
 
+# These tests count allowed requests, so a counter call must never time out.
+# The production default (0.25 s) is shorter than a slow CI MongoDB call, and a
+# timeout under fail_open lets one request through, turning 5 allowed into 6.
+TEST_BACKEND_TIMEOUT_SECONDS: float = 5.0
+
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
@@ -109,8 +114,20 @@ class TestCrossReplicaCorrectness:
         ]
         memberships = _FixedMemberships({username: ["devs"]})
         # Two limiters, same backend collection = two replicas.
-        lim_a = RateLimiter(backend, _FixedGroupDefs(caller_defs), memberships, fail_open=True)
-        lim_b = RateLimiter(backend, _FixedGroupDefs(caller_defs), memberships, fail_open=True)
+        lim_a = RateLimiter(
+            backend,
+            _FixedGroupDefs(caller_defs),
+            memberships,
+            fail_open=True,
+            backend_timeout_seconds=TEST_BACKEND_TIMEOUT_SECONDS,
+        )
+        lim_b = RateLimiter(
+            backend,
+            _FixedGroupDefs(caller_defs),
+            memberships,
+            fail_open=True,
+            backend_timeout_seconds=TEST_BACKEND_TIMEOUT_SECONDS,
+        )
 
         allowed = 0
         for i in range(20):
@@ -149,6 +166,7 @@ class TestDenyDoesNotConsumeThroughRealBackend:
             _FixedGroupDefs(caller_defs),
             _FixedMemberships({username: ["devs"]}),
             fail_open=True,
+            backend_timeout_seconds=TEST_BACKEND_TIMEOUT_SECONDS,
         )
 
         allowed = 0
