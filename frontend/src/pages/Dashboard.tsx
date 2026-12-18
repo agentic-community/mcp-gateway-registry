@@ -2891,6 +2891,7 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
               canModify={user?.can_modify_servers || false}
               canToggle={user?.is_admin || hasUiPermission('toggle_skill', skill.path)}
               onRefreshSuccess={refreshSkills}
+              isAdmin={!!user?.is_admin}
               onShowToast={showToast}
               onSkillUpdate={handleSkillUpdate}
             />

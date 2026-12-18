@@ -81,6 +81,8 @@ interface SkillCardProps {
   onEdit?: (skill: Skill) => void;
   onDelete?: (path: string) => void;
   canModify?: boolean;
+  // Admins may release content that failed its scan after reviewing the findings.
+  isAdmin?: boolean;
   canToggle?: boolean;
   canHealthCheck?: boolean;
   onRefreshSuccess?: () => void;
@@ -135,6 +137,7 @@ const SkillCard: React.FC<SkillCardProps> = React.memo(({
   onEdit,
   onDelete,
   canModify,
+  isAdmin = false,
   canToggle = true,
   canHealthCheck = true,
   onRefreshSuccess,
@@ -154,6 +157,7 @@ const SkillCard: React.FC<SkillCardProps> = React.memo(({
   // Why the registry withheld this skill's content (issue #2200), or null when it was served.
   const [contentHold, setContentHold] = useState<ContentHold | null>(null);
   const [acceptingContent, setAcceptingContent] = useState(false);
+  const [releasingContent, setReleasingContent] = useState(false);
 
   useEscapeKey(() => setShowDetails(false), showDetails);
   const [loadingToolCheck, setLoadingToolCheck] = useState(false);
@@ -328,6 +332,54 @@ const SkillCard: React.FC<SkillCardProps> = React.memo(({
     onSkillUpdate,
     onShowToast,
     onRefreshSuccess,
+  ]);
+
+  // Release content that failed its scan, after an admin reviewed the findings
+  // (issue #2200). The registry records who released it and why.
+  const handleReleaseAfterReview = useCallback(async () => {
+    if (releasingContent) return;
+    const reason = window.prompt(
+      'Why do the scan findings not block this content? This is recorded in the audit log (10 to 500 characters).'
+    );
+    if (reason === null) return;
+    if (reason.trim().length < 10) {
+      onShowToast?.('Give a reason of at least 10 characters', 'error');
+      return;
+    }
+    setReleasingContent(true);
+    try {
+      const headers = authToken ? { Authorization: `Bearer ${authToken}` } : undefined;
+      await axios.post(
+        `/api/skills${skillApiPath}/release-reviewed`,
+        { reason: reason.trim() },
+        headers ? { headers } : undefined
+      );
+      onSkillUpdate?.(skill.path, {
+        is_enabled: true,
+        tags: (skill.tags || []).filter((tag) => tag !== 'security-pending'),
+      });
+      onShowToast?.('Content released after review', 'success');
+      onRefreshSuccess?.();
+      handleViewDetails();
+    } catch (error: any) {
+      const detail = error.response?.data?.detail;
+      onShowToast?.(
+        typeof detail === 'string' ? detail : 'Could not release the content',
+        'error'
+      );
+    } finally {
+      setReleasingContent(false);
+    }
+  }, [
+    releasingContent,
+    authToken,
+    skillApiPath,
+    skill.path,
+    skill.tags,
+    onSkillUpdate,
+    onShowToast,
+    onRefreshSuccess,
+    handleViewDetails,
   ]);
 
   const handleCheckTools = useCallback(async () => {
@@ -919,6 +971,17 @@ const SkillCard: React.FC<SkillCardProps> = React.memo(({
                         className="px-4 py-2 text-sm font-medium rounded-lg bg-skill-600 text-white hover:bg-skill-700 disabled:opacity-50 transition-colors"
                       >
                         {acceptingContent ? 'Accepting...' : 'Accept new content'}
+                      </button>
+                    )}
+                    {isAdmin && contentHold === 'scan_failed' && (
+                      <button
+                        type="button"
+                        onClick={handleReleaseAfterReview}
+                        disabled={releasingContent}
+                        className="px-4 py-2 text-sm font-medium rounded-lg border border-danger-400 text-danger-700 dark:text-danger-300 hover:bg-danger-50 dark:hover:bg-danger-900/30 disabled:opacity-50 transition-colors"
+                        title="Serve this exact content although its scan failed. Review the scan findings first."
+                      >
+                        {releasingContent ? 'Releasing...' : 'Release after review'}
                       </button>
                     )}
                     <button
