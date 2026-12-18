@@ -183,7 +183,7 @@ The direct-route answer:
 
 **200 level.**
 - Both route types forward an `input_required` result and the retry with its `inputResponses` and `requestState` unchanged, so the backend's own checks on its `requestState` still apply.
-- For an egress server before consent, with `EGRESS_CONSENT_USE_ELICITATION=true`, a `tools/call`, `prompts/get` or `resources/read` from a 2026-07-28 client that declares `elicitation.url` gets an `input_required` result holding one URL-mode `elicitation/create` with the connect link, and a gateway `requestState` that starts with `mcpgw-egress-consent.`.
+- For an egress server before consent, with `EGRESS_CONSENT_USE_ELICITATION=true`, a `tools/call`, `prompts/get` or `resources/read` from a 2026-07-28 client that declares `elicitation.url` gets an `input_required` result holding one URL-mode `elicitation/create` with the connect link, and a gateway `requestState` that starts with `mcpgw-egress-consent.`. A 2026-07-28 client that does not declare `elicitation.url` gets the `isError` result with the link instead, never `-32042`, which 2026-07-28 does not have.
 - On the retry, `_strip_gateway_consent_retry()` in `auth_server/server.py` removes the gateway's `requestState` and `inputResponses` before the gateway authorizes and forwards the body, so it checks the same bytes it sends and the upstream never sees a prompt it did not send. A declined or cancelled prompt ends with an `isError` result carrying the link.
 - With the setting off (the default), every client gets the `isError` result with the link, as before. See [egress credential vault](egress-credential-vault.md).
 
