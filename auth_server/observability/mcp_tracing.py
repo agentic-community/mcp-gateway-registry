@@ -496,7 +496,7 @@ class McpSpanContext:
         While the upstream call runs, the httpx auto-instrumentation is
         suppressed. Left on, it would write its own ``traceparent`` over
         the client's and over the gateway's, and open a second client span, so
-        the ``MCP_PROXY_PROPAGATE_TRACE_CONTEXT`` setting would not control what
+        the ``PROPAGATE_TRACE_CONTEXT_TO_BACKENDS`` setting would not control what
         the upstream receives. ``upstream_finished`` restores it.
 
         The suppression applies whether or not this request's span is recording:

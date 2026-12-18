@@ -1670,16 +1670,17 @@ class Settings(BaseSettings):
             "chain; no separate nginx change is needed."
         ),
     )
-    mcp_proxy_propagate_trace_context: bool = Field(
+    propagate_trace_context_to_backends: bool = Field(
         default=False,
         description=(
-            "Send the auth-server proxy hop's own W3C traceparent to the upstream "
-            "MCP server, so a backend that exports spans appears under the "
-            "gateway's call span. Off by default: the trace id tells a third-party "
-            "backend that the call exists in your tracing system. When on, the "
+            "Send the gateway's W3C trace context on requests the auth server proxies "
+            "to a backend: MCP servers on /mcp-proxy, and skills, agents and custom "
+            "entities on the generic proxy. A backend that exports spans then appears "
+            "under the gateway's trace. Off by default: a trace id tells a third-party "
+            "backend that the call exists in your tracing system. On the MCP hop the "
             "client's traceparent and tracestate are replaced; baggage is not changed. "
-            "The proxy suppresses the httpx auto-instrumentation on this call, so with "
-            "the setting off a backend receives no trace context from the gateway."
+            "Calls the registry makes by itself (health checks, tool discovery, agent "
+            "card and skill fetches) never send trace context, whatever this is set to."
         ),
     )
     tool_filter_audit_log_level: str = Field(

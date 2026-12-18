@@ -18,6 +18,7 @@ import ssl
 
 import httpx2
 
+from .outbound_trace_context import outbound_trace_context_blocked
 from .url_guard import (
     SKILL_PROFILE,
     _delegate_kwargs_with_ca_bundle,
@@ -123,11 +124,13 @@ class GuardedHttpx2AsyncTransport(_PinnedResolverMixin, httpx2.AsyncHTTPTranspor
         # a redirect against that URL. Rewriting it to the IP made a same-origin
         # redirect back to the hostname look like a different origin.
         outbound = _copy_request(request)
-        routed = await self._route_request_async(outbound)  # type: ignore[arg-type]
-        if routed.proxy_url is None:
-            return await super().handle_async_request(routed.request)  # type: ignore[arg-type]
-        delegate = self._proxy_delegate(routed.proxy_url)
-        return await delegate.handle_async_request(routed.request)  # type: ignore[arg-type]
+        # A registrant URL gets no trace context from the gateway (see outbound_trace_context).
+        with outbound_trace_context_blocked():
+            routed = await self._route_request_async(outbound)  # type: ignore[arg-type]
+            if routed.proxy_url is None:
+                return await super().handle_async_request(routed.request)  # type: ignore[arg-type]
+            delegate = self._proxy_delegate(routed.proxy_url)
+            return await delegate.handle_async_request(routed.request)  # type: ignore[arg-type]
 
     async def aclose(self) -> None:
         """Close the direct pool and every proxy delegate."""

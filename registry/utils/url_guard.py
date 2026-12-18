@@ -168,6 +168,7 @@ import httpx
 from ..common.log_redaction import redact_url
 from ..exceptions import UrlValidationError
 from .branding_files import BRANDING_PATH_SEGMENT
+from .outbound_trace_context import outbound_trace_context_blocked
 
 if TYPE_CHECKING:
     from ..core.config import Settings
@@ -2315,10 +2316,14 @@ class GuardedTransport(_PinnedResolverMixin, httpx.HTTPTransport):
         self,
         request: httpx.Request,
     ) -> httpx.Response:
-        routed = self._route_request(request)
-        if routed.proxy_url is None:
-            return super().handle_request(routed.request)
-        return self._proxy_delegate(routed.proxy_url).handle_request(routed.request)
+        # A registrant URL gets no trace context from the gateway (see
+        # outbound_trace_context): the httpx instrumentation's inject runs inside
+        # super().handle_request and the delegate, so both see the block.
+        with outbound_trace_context_blocked():
+            routed = self._route_request(request)
+            if routed.proxy_url is None:
+                return super().handle_request(routed.request)
+            return self._proxy_delegate(routed.proxy_url).handle_request(routed.request)
 
     def close(self) -> None:
         for delegate in list(self._proxy_delegates.values()):
@@ -2403,11 +2408,14 @@ class GuardedAsyncTransport(
         self,
         request: httpx.Request,
     ) -> httpx.Response:
-        routed = await self._route_request_async(request)
-        if routed.proxy_url is None:
-            return await super().handle_async_request(routed.request)
-        delegate = self._proxy_delegate(routed.proxy_url)
-        return await delegate.handle_async_request(routed.request)
+        # A registrant URL gets no trace context from the gateway (see
+        # outbound_trace_context), unless a proxy hop the operator opted in allowed it.
+        with outbound_trace_context_blocked():
+            routed = await self._route_request_async(request)
+            if routed.proxy_url is None:
+                return await super().handle_async_request(routed.request)
+            delegate = self._proxy_delegate(routed.proxy_url)
+            return await delegate.handle_async_request(routed.request)
 
     async def aclose(self) -> None:
         await self._aclose_proxy_delegates()

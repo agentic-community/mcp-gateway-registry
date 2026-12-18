@@ -33,6 +33,7 @@ from mcp.types import (
 from pydantic import ValidationError
 
 from ..common.log_redaction import redact_url
+from ..utils.outbound_trace_context import outbound_trace_context_blocked
 from ..utils.tool_annotations import tool_metadata_fields
 from .backend_oauth import RESOLVED_BEARER_KEY as _BACKEND_OAUTH_TOKEN_KEY
 from .backend_oauth import with_bearer as _with_backend_oauth
@@ -256,11 +257,15 @@ async def _discover_tools(
         ),
         extensions=_mcp_apps_client_extensions(),
     )
-    async with asyncio.timeout(MCP_DISCOVERY_TIMEOUT_SECONDS):
-        async with client:
-            logger.debug(f"MCP session negotiated protocol_version={client.protocol_version}")
-            tools = await _list_all_tools(client)
-            return tools, client.server_info
+    # Registry-initiated discovery never sends trace context. Blocking the whole
+    # session covers the MCP SDK's params._meta as well as the HTTP headers, and the
+    # SDK's background tasks start inside this block, so they inherit it.
+    with outbound_trace_context_blocked():
+        async with asyncio.timeout(MCP_DISCOVERY_TIMEOUT_SECONDS):
+            async with client:
+                logger.debug(f"MCP session negotiated protocol_version={client.protocol_version}")
+                tools = await _list_all_tools(client)
+                return tools, client.server_info
 
 
 def _tls_context() -> ssl.SSLContext:

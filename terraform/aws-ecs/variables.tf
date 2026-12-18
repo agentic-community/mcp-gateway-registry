@@ -1785,8 +1785,8 @@ variable "mcp_proxy_max_body_bytes" {
   }
 }
 
-variable "mcp_proxy_propagate_trace_context" {
-  description = "Send the auth-server proxy hop's own W3C traceparent to the upstream MCP server, so a backend that exports spans appears under the gateway's call span. The client's traceparent and tracestate are replaced. Off by default: the trace id tells a third-party backend that the call exists in your tracing system. No effect without a tracer provider. Default false."
+variable "propagate_trace_context_to_backends" {
+  description = "Send the gateway's W3C trace context on requests the auth server proxies to a backend (MCP servers, and skills, agents and custom entities on the generic proxy), so a backend that exports spans appears under the gateway's trace. Off by default: a trace id tells a third-party backend that the call exists in your tracing system. Calls the registry makes by itself (health checks, tool discovery, fetches) never send trace context. No effect without a tracer provider. Default false."
   type        = bool
   default     = false
 }

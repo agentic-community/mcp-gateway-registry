@@ -47,6 +47,7 @@ RUN CUTOFF=$(awk '/^\[options\]/{o=1;next} /^\[/{o=0} o&&/^exclude-newer/{gsub(/
 COPY --chown=appuser:appuser registry/exceptions.py               /app/registry/exceptions.py
 COPY --chown=appuser:appuser registry/utils/__init__.py           /app/registry/utils/__init__.py
 COPY --chown=appuser:appuser registry/utils/url_guard.py          /app/registry/utils/url_guard.py
+COPY --chown=appuser:appuser registry/utils/outbound_trace_context.py /app/registry/utils/outbound_trace_context.py
 COPY --chown=appuser:appuser registry/utils/branding_files.py     /app/registry/utils/branding_files.py
 COPY --chown=appuser:appuser registry/utils/logging_setup.py      /app/registry/utils/logging_setup.py
 COPY --chown=appuser:appuser registry/common/__init__.py          /app/registry/common/__init__.py

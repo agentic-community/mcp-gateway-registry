@@ -100,7 +100,7 @@ CONFIG_GROUPS: dict[str, dict[str, Any]] = {
             ("mcp_tools_list_filter_enabled", "MCP tools/list Filter Enabled", False),
             ("mcp_proxy_max_body_bytes", "MCP Proxy Max Body Bytes", False),
             ("mcp_proxy_timeout", "MCP Proxy Timeout (seconds)", False),
-            ("mcp_proxy_propagate_trace_context", "MCP Proxy Propagate Trace Context", False),
+            ("propagate_trace_context_to_backends", "Propagate Trace Context to Backends", False),
             ("tool_filter_audit_log_level", "Tool Filter Audit Log Level", False),
             # Tool access listing (issue #2102)
             ("tool_access_owner_view", "Tool Access Owner View", False),
