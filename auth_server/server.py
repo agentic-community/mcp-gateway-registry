@@ -8477,6 +8477,40 @@ def _has_jsonrpc_response(
     return False
 
 
+def _supported_httpx_content_encodings() -> frozenset[str]:
+    """Return the Content-Encoding tokens httpx can decode in this runtime."""
+    try:
+        from httpx._decoders import SUPPORTED_DECODERS
+
+        return frozenset(name.lower() for name in SUPPORTED_DECODERS)
+    except Exception:  # noqa: BLE001 - safe fallback if httpx internals change
+        return frozenset({"identity", "gzip", "deflate"})
+
+
+def _unsupported_content_encodings(
+    content_encoding: str | None,
+) -> list[str]:
+    """Return upstream Content-Encoding tokens that httpx cannot decode.
+
+    RFC 9110 section 8.4 allows comma-separated, case-insensitive content-coding
+    lists (e.g. ``gzip, br``). ``identity`` needs no decoding. Any remaining
+    token outside httpx's active decoder registry passes through ``aiter_bytes()``
+    still compressed while the proxy strips ``Content-Encoding`` downstream
+    (issue #2190).
+    """
+    if not content_encoding:
+        return []
+    supported = _supported_httpx_content_encodings()
+    unsupported: list[str] = []
+    for raw_token in content_encoding.split(","):
+        token = raw_token.strip().lower()
+        if not token or token == "identity":
+            continue
+        if token not in supported:
+            unsupported.append(token)
+    return unsupported
+
+
 async def _read_bounded(
     response: httpx.Response,
     max_bytes: int,
@@ -8666,6 +8700,13 @@ def _forward_headers(
             continue
         if lower == "cookie":
             # Ingress-only credential; never forwarded to any upstream.
+            continue
+        if lower == "accept-encoding":
+            # Buffering MCP proxy decodes via httpx aiter_bytes() and strips
+            # Content-Encoding from the downstream response. Forwarding caller
+            # Accept-Encoding (e.g. "br") lets an upstream return an encoding
+            # httpx cannot decode in this image (issue #2190). Omitting it lets
+            # httpx advertise only the encodings it has decoders for.
             continue
         if lower in ("authorization", "x-authorization") and not relay_authorization:
             # Ingress tokens; forwarded ONLY for the built-in internal
@@ -10686,6 +10727,25 @@ async def mcp_proxy(
             # usable, so read it before the body. httpx exposes headers while
             # the body is still streaming.
             content_type = upstream_response.headers.get("content-type", "application/json")
+            # Fail closed if an upstream ignores Accept-Encoding and replies with
+            # a content-coding httpx cannot decode (e.g. br without brotli):
+            # downstream Content-Encoding is stripped on this hop, so passing raw
+            # compressed bytes through would corrupt responses or break tools/list
+            # filtering (issue #2190).
+            upstream_content_encoding = upstream_response.headers.get("content-encoding")
+            unsupported_encodings = _unsupported_content_encodings(upstream_content_encoding)
+            if unsupported_encodings:
+                logger.error(
+                    "mcp_proxy: upstream %s returned unsupported Content-Encoding %r "
+                    "(unsupported=%s); failing closed",
+                    redact_url(upstream_url),
+                    upstream_content_encoding,
+                    ",".join(unsupported_encodings),
+                )
+                raise HTTPException(
+                    status_code=502,
+                    detail="Upstream MCP server returned an unsupported content encoding",
+                )
             # Buffer with the same cap whether or not we filter, so a
             # pathological upstream cannot DoS the proxy. An SSE stream gets
             # the partial-on-truncation read: closing the connection is one
