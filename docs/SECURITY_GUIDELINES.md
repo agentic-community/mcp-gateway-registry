@@ -563,10 +563,13 @@ sanitizer that isn't called) is equivalent to no check.
   uses (`accepted_audiences()`), so a new way to accept a token also widens the
   refusal; a test pins any audience source the check does not cover.
 - **A virtual server must not route around a backend's enable state.** The
-  direct route only exists for an enabled, healthy server, and a failed security
-  scan disables the server. Any other path to the same backend (virtual-server
-  locations and tool mappings) must apply the same gate, or disabling a server
-  leaves it reachable through every virtual server that maps it.
+  direct route only exists for an enabled server that is healthy or not yet
+  checked (a failed health check removes it), and a failed security scan
+  disables the server. Any other path to the same backend (virtual-server
+  locations and tool mappings) must apply at least the same gate, or disabling a
+  server leaves it reachable through every virtual server that maps it. Virtual
+  servers apply a stricter health gate on purpose: they leave out a backend until
+  its health check passes.
 - **Never accept a credential as a URL query parameter.** Query strings land in
   access logs, the audit trail, and browser history. Take secrets via a request
   header or POST body; a credential that arrives in the query string should be
