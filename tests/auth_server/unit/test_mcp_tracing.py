@@ -1072,3 +1072,124 @@ class TestFinishRestoresInstrumentation:
                 assert not is_http_instrumentation_enabled()
                 context.finish(200)
                 assert is_http_instrumentation_enabled()
+
+
+class TestUpstreamClientSpanHttpAttributes:
+    """The CLIENT span carries the backend host and status the httpx span used to."""
+
+    def test_client_span_has_backend_host_and_status(self, spans: InMemorySpanExporter) -> None:
+        reply = json.dumps({"jsonrpc": "2.0", "id": 7, "result": {}}).encode()
+        _post(_tool_call(), upstream=_upstream(reply, status_code=200))
+
+        (client_span,) = _by_kind(spans, SpanKind.CLIENT, "tools/call")
+        assert client_span.attributes["server.address"] == "mcp.example.com"
+        assert client_span.attributes["http.response.status_code"] == 200
+
+    def test_client_span_has_upstream_error_status(self, spans: InMemorySpanExporter) -> None:
+        _post(_tool_call(), upstream=_upstream(b"busy", status_code=503))
+
+        (client_span,) = _by_kind(spans, SpanKind.CLIENT, "tools/call")
+        assert client_span.attributes["http.response.status_code"] == 503
+
+    def test_no_status_when_the_upstream_never_answered(self, spans: InMemorySpanExporter) -> None:
+        _post(_tool_call(), stream_error=httpx.ConnectError("refused"))
+
+        (client_span,) = _by_kind(spans, SpanKind.CLIENT, "tools/call")
+        assert "http.response.status_code" not in client_span.attributes
+        assert client_span.attributes["server.address"] == "mcp.example.com"
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            ("https://user:secret@mcp.example.com:8443/mcp?key=abc", "mcp.example.com"),
+            ("http://10.0.0.5:8000/", "10.0.0.5"),
+            ("", None),
+            (None, None),
+            ("not a url", None),
+        ],
+    )
+    def test_only_the_host_is_kept(self, url: str | None, expected: str | None) -> None:
+        from auth_server.observability.mcp_tracing import _url_host
+
+        assert _url_host(url) == expected
+
+
+class TestUpstreamDurationMetric:
+    """mcpgw_registry_mcp_upstream_duration replaces httpx's http.client.duration for the hop."""
+
+    def _recorded(
+        self,
+        **post_kwargs,
+    ) -> list[tuple[float, str]]:
+        recorder = MagicMock()
+        with patch.object(server, "record_mcp_upstream_duration", recorder):
+            _post(_tool_call(), **post_kwargs)
+        return [(call.args[0], call.args[1]) for call in recorder.call_args_list]
+
+    @pytest.mark.parametrize(
+        ("status_code", "outcome"),
+        [(200, "ok"), (202, "ok"), (404, "upstream_4xx"), (503, "upstream_5xx")],
+    )
+    def test_outcome_follows_the_upstream_status(
+        self,
+        spans: InMemorySpanExporter,
+        status_code: int,
+        outcome: str,
+    ) -> None:
+        reply = json.dumps({"jsonrpc": "2.0", "id": 7, "result": {}}).encode()
+        recorded = self._recorded(upstream=_upstream(reply, status_code=status_code))
+
+        assert len(recorded) == 1
+        duration_ms, label = recorded[0]
+        assert label == outcome
+        assert duration_ms >= 0
+
+    def test_a_tool_error_inside_a_200_is_still_ok(self, spans: InMemorySpanExporter) -> None:
+        # The label reads the transport and HTTP status only, so it does not change
+        # with tracing; the tool error is on the span (mcpgw.forward.outcome).
+        reply = json.dumps({"jsonrpc": "2.0", "id": 7, "result": {"isError": True}}).encode()
+        assert [label for _, label in self._recorded(upstream=_upstream(reply))] == ["ok"]
+
+    @pytest.mark.parametrize(
+        ("error", "outcome"),
+        [
+            (httpx.ReadTimeout("slow"), "timeout"),
+            (httpx.ConnectError("refused"), "upstream_error"),
+        ],
+    )
+    def test_transport_failures(
+        self,
+        spans: InMemorySpanExporter,
+        error: Exception,
+        outcome: str,
+    ) -> None:
+        assert [label for _, label in self._recorded(stream_error=error)] == [outcome]
+
+    def test_blocked_target(self, spans: InMemorySpanExporter) -> None:
+        from registry.exceptions import UrlValidationError
+
+        with patch(
+            "registry.utils.url_guard.proxy_profile_for_mcp_hop",
+            side_effect=UrlValidationError(UPSTREAM_URL, "blocked for the test"),
+        ):
+            recorded = self._recorded(upstream=_upstream(b"{}"))
+        assert [label for _, label in recorded] == ["egress_blocked"]
+
+    def test_nothing_recorded_when_nothing_is_forwarded(self, spans: InMemorySpanExporter) -> None:
+        assert self._recorded(upstream=_upstream(b"{}"), allow=False) == []
+
+    def test_recorded_with_tracing_off(self) -> None:
+        # No spans fixture: the global provider is not recording, as in a deployment
+        # without OTEL_EXPORTER_OTLP_ENDPOINT. The metric must still count the call.
+        reply = json.dumps({"jsonrpc": "2.0", "id": 7, "result": {}}).encode()
+        assert [label for _, label in self._recorded(upstream=_upstream(reply))] == ["ok"]
+
+    def test_recorder_failure_never_fails_the_request(self, spans: InMemorySpanExporter) -> None:
+        from auth_server.observability import meters
+
+        reply = json.dumps({"jsonrpc": "2.0", "id": 7, "result": {}}).encode()
+        with patch.object(
+            meters.mcp_upstream_duration_ms, "record", side_effect=RuntimeError("exporter broke")
+        ):
+            response = _post(_tool_call(), upstream=_upstream(reply))
+        assert response.status_code == 200

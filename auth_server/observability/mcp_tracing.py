@@ -31,6 +31,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, ParamSpec, TypeVar
+from urllib.parse import urlsplit
 
 from opentelemetry import trace
 from opentelemetry.instrumentation.utils import suppress_http_instrumentation
@@ -59,6 +60,9 @@ ATTR_OPERATION_NAME: str = "gen_ai.operation.name"
 ATTR_JSONRPC_REQUEST_ID: str = "jsonrpc.request.id"
 ATTR_ERROR_TYPE: str = "error.type"
 ATTR_RPC_STATUS_CODE: str = "rpc.status_code"
+# OpenTelemetry HTTP client conventions, set on the upstream CLIENT span only.
+ATTR_SERVER_ADDRESS: str = "server.address"
+ATTR_HTTP_RESPONSE_STATUS_CODE: str = "http.response.status_code"
 
 # Gateway-specific attribute names.
 ATTR_SERVER: str = "mcpgw.server"
@@ -161,6 +165,18 @@ def _never_raises(
             return None
 
     return wrapper
+
+
+def _url_host(
+    url: str | None,
+) -> str | None:
+    """The host part of a URL, for the ``server.address`` attribute, or None.
+
+    Only the host is kept: never the path, query, port or any user info.
+    """
+    if not url:
+        return None
+    return clean_attribute(urlsplit(url).hostname)
 
 
 def clean_attribute(
@@ -400,7 +416,11 @@ class McpSpanContext:
     forwarded: bool = False
     _upstream_started: float | None = None
     upstream_ms: float | None = None
+    # The upstream's HTTP status, set once its response headers arrive. Kept whether or
+    # not the span records, because the upstream duration metric is labeled by it.
+    upstream_status: int | None = None
     _upstream_span: Span | None = None
+    _server_address: str | None = None
     # The httpx-instrumentation suppression context. It is entered in upstream_started
     # and exited in upstream_finished, not in one `with` block, because the upstream call
     # spans many lines of the proxy hop. finish() exits it again if the hop never did.
@@ -467,7 +487,10 @@ class McpSpanContext:
         self.span.add_link(context)
 
     @_never_raises
-    def upstream_started(self) -> None:
+    def upstream_started(
+        self,
+        target_url: str | None = None,
+    ) -> None:
         """Mark the start of the upstream call and open its CLIENT span.
 
         While the upstream call runs, the httpx auto-instrumentation is
@@ -480,6 +503,10 @@ class McpSpanContext:
         the instrumentation writes a ``traceparent`` for an unsampled request too,
         so gating it on ``recording`` would send the gateway's trace id to every
         backend whenever a sampler drops the request.
+
+        Args:
+            target_url: The upstream URL the hop is about to call. Only its host is
+                kept, as ``server.address`` on the CLIENT span.
         """
         self.forwarded = True
         self._upstream_started = time.perf_counter()
@@ -494,6 +521,16 @@ class McpSpanContext:
             context=trace.set_span_in_context(self.span),
             kind=SpanKind.CLIENT,
         )
+        # Parsed after the span exists, so a URL that cannot be parsed costs only this attribute.
+        self._server_address = _url_host(target_url)
+
+    @_never_raises
+    def upstream_responded(
+        self,
+        status_code: int,
+    ) -> None:
+        """Record the upstream's HTTP status, as soon as its response headers arrive."""
+        self.upstream_status = status_code
 
     @_never_raises
     def traceparent(self) -> str | None:
@@ -561,6 +598,10 @@ class McpSpanContext:
             for key, value in self.attributes.items():
                 if key != ATTR_REQUEST_ID:
                     span.set_attribute(key, value)
+            if self._server_address:
+                span.set_attribute(ATTR_SERVER_ADDRESS, self._server_address)
+            if self.upstream_status is not None:
+                span.set_attribute(ATTR_HTTP_RESPONSE_STATUS_CODE, self.upstream_status)
             if self.forward is not None:
                 span.set_attribute(ATTR_FORWARD_OUTCOME, str(self.forward))
             if self.rpc_status_code:
