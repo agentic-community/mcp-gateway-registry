@@ -401,6 +401,9 @@ class McpSpanContext:
     _upstream_started: float | None = None
     upstream_ms: float | None = None
     _upstream_span: Span | None = None
+    # The httpx-instrumentation suppression context. It is entered in upstream_started
+    # and exited in upstream_finished, not in one `with` block, because the upstream call
+    # spans many lines of the proxy hop. finish() exits it again if the hop never did.
     _suppression: Any = None
 
     @property
