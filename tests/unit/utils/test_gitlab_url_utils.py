@@ -207,7 +207,9 @@ class TestTranslateGitlabToApiUrl:
 
     def test_strips_query_and_fragment_from_raw_web_url(self):
         """Query parameters and fragments on /-/raw/ URLs should not become part of filepath."""
-        url = "https://gitlab.example.com/group/repo/-/raw/main/skills/demo/SKILL.md?inline=false#top"
+        url = (
+            "https://gitlab.example.com/group/repo/-/raw/main/skills/demo/SKILL.md?inline=false#top"
+        )
 
         result = translate_gitlab_to_api_url(url)
 
