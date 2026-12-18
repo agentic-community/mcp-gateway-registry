@@ -7663,6 +7663,69 @@
         ]
       }
     },
+    "/api/skills/{skill_path}/release-reviewed": {
+      "post": {
+        "tags": [
+          "skills",
+          "skills"
+        ],
+        "summary": "Release content that failed its security scan, after review (admin only)",
+        "description": "Serve a skill whose current content failed its security scan, on an admin's review.\n\nFor a finding the admin has judged a false positive. The release covers\nonly the content the scan checked: accepting new content, a URL change or\na rescan replaces it. The admin, the time and the reason are stored on the\nbaseline and in the audit log. Returns 409 when the content has not failed\na scan.",
+        "operationId": "release_reviewed_skill_api_skills__skill_path__release_reviewed_post",
+        "parameters": [
+          {
+            "name": "skill_path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Skill path",
+              "title": "Skill Path"
+            },
+            "description": "Skill path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkillReleaseReviewedRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Release Reviewed Skill Api Skills  Skill Path  Release Reviewed Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ]
+      }
+    },
     "/api/skills/{skill_path}/rescan": {
       "post": {
         "tags": [
@@ -19793,7 +19856,8 @@
                   "pending",
                   "passed",
                   "failed",
-                  "not_scanned"
+                  "not_scanned",
+                  "reviewed"
                 ]
               },
               {
@@ -19801,7 +19865,44 @@
               }
             ],
             "title": "Scan Status",
-            "description": "Security scan state of exactly this baseline. pending: fetched, scan not finished, content withheld. passed: scanned clean, content served. failed: the scan found issues, or errored while SECURITY_BLOCK_ON_SCAN_FAILURE is on, content withheld. not_scanned: scanning is off or the scan errored, content served. None: recorded before this field existed, content served."
+            "description": "Security scan state of exactly this baseline. pending: fetched, scan not finished, content withheld. passed: scanned clean, content served. failed: the scan found issues, or errored while SECURITY_BLOCK_ON_SCAN_FAILURE is on, content withheld. not_scanned: scanning is off or the scan errored, content served. reviewed: failed, then released by an admin after review, content served. None: recorded before this field existed, content served."
+          },
+          "scan_reviewed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scan Reviewed By",
+            "description": "Admin who released this baseline after a failed scan"
+          },
+          "scan_reviewed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scan Reviewed At",
+            "description": "When an admin released this baseline after a failed scan"
+          },
+          "scan_review_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scan Review Reason",
+            "description": "Why the admin released this baseline after a failed scan"
           },
           "scan_started_at": {
             "anyOf": [
@@ -27040,6 +27141,26 @@
         ],
         "title": "SkillRegistrationRequest",
         "description": "Request model for skill registration.\n\nInherits the ``is_proxied`` / ``proxy_target_url`` opt-in from ProxyableMixin."
+      },
+      "SkillReleaseReviewedRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 10,
+            "title": "Reason",
+            "description": "Why the scan findings do not block this content, for the audit log"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "SkillReleaseReviewedRequest",
+        "description": "Request model for releasing a skill whose content failed its security scan.",
+        "example": {
+          "reason": "Both findings are the documented unzip command; reviewed the source."
+        }
       },
       "SkillResource": {
         "properties": {
