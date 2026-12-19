@@ -11288,10 +11288,6 @@ _GENERIC_PROXY_METHODS: list[str] = ["GET", "POST", "PUT", "PATCH", "DELETE", "H
 # Policy, X-Frame-Options and other framing/policy headers — an arbitrary proxied
 # backend must NOT dictate cookie or security policy on the gateway origin. Stored
 # lowercase; matched case-insensitively. Adding an entry is security-relevant.
-# The 502 detail when a generic upstream replies in a coding the hop cannot decode
-# while a stored credential is attached (see _generic_undecodable_reply).
-_GENERIC_UNDECODABLE_DETAIL: str = "Upstream returned an unsupported content encoding"
-
 _FORWARDED_GENERIC_RESPONSE_HEADERS: frozenset[str] = frozenset(
     {
         "location",
@@ -11573,6 +11569,11 @@ def _generic_tls_verify() -> bool | str:
     return raw  # CA bundle path
 
 
+# The 502 detail when a generic upstream replies in a coding the hop cannot decode
+# while a stored credential is attached (see _generic_undecodable_reply).
+_GENERIC_UNDECODABLE_DETAIL: str = "Upstream returned an unsupported content encoding"
+
+
 def _vended_echo_forms(
     vended_defaults: Mapping[str, str],
 ) -> tuple[bytes, ...]:
@@ -11639,12 +11640,19 @@ def _generic_undecoded_encoding_header(
     with a stored credential never gets here: ``_generic_undecodable_reply``
     refuses it first.
 
+    httpx skips a coding it has no decoder for and still applies the ones it has,
+    so for ``br, gzip`` it removes the gzip layer and leaves a Brotli body. Only
+    the codings httpx skipped describe the body the client receives.
+
     Returns:
-        ``{"Content-Encoding": value}`` for a body still encoded, otherwise ``{}``.
+        ``{"Content-Encoding": <the skipped codings>}`` for a body still encoded,
+        otherwise ``{}``.
     """
-    content_encoding = _get_header_ci(upstream_headers, "content-encoding")
-    if content_encoding and _unsupported_content_encodings(content_encoding):
-        return {"Content-Encoding": content_encoding}
+    left_encoded = _unsupported_content_encodings(
+        _get_header_ci(upstream_headers, "content-encoding")
+    )
+    if left_encoded:
+        return {"Content-Encoding": ", ".join(left_encoded)}
     return {}
 
 
