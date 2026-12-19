@@ -25,6 +25,7 @@ from ..core.config import settings
 from ..core.endpoint_utils import get_endpoint_url
 from ..repositories.factory import get_security_scan_repository
 from ..schemas.security import SecurityScanConfig, SecurityScanResult
+from ..utils.outbound_trace_context import disable_tracing_for_subprocess
 from .openapi_ownership import admission_headers
 from .scanner_llm_analyzer import (
     MCP_SCANNER_LITELLM_STANDIN,
@@ -605,6 +606,8 @@ class SecurityScannerService:
         # it certifi, the trust 4.8.6 had through httpx. An operator's own
         # SSL_CERT_FILE is left alone.
         env.setdefault("SSL_CERT_FILE", certifi.where())
+        # The scanner calls the registered server; it must not send trace context.
+        disable_tracing_for_subprocess(env)
         # Parse the resolved auth headers and hand the credential over out-of-band.
         if headers:
             bearer_token = _extract_bearer_token_from_headers(headers)

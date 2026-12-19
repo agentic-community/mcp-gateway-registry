@@ -21,6 +21,11 @@ changed, so incoming trace context is still read.
 
 Internal calls between gateway services use the plain clients, which do not
 mark anything, so they keep their trace context.
+
+A scanner the registry runs as a subprocess (``mcp-scanner``, ``a2a-scanner``)
+inherits the registry's ``opentelemetry-instrument`` environment and would trace
+and inject on its own. ``disable_tracing_for_subprocess`` turns the
+OpenTelemetry SDK off in that subprocess's environment instead.
 """
 
 import logging
@@ -42,6 +47,9 @@ from opentelemetry.propagators.textmap import (
 logger = logging.getLogger(__name__)
 
 TRACE_CONTEXT_BLOCKED: str = "blocked"
+# Standard OpenTelemetry switch: a disabled SDK hands out no-op tracers, so a
+# subprocess has no trace context to write into the requests it sends.
+OTEL_SDK_DISABLED_ENV: str = "OTEL_SDK_DISABLED"
 TRACE_CONTEXT_ALLOWED: str = "allowed"
 
 # None means no decision was made here: inject behaves as OpenTelemetry configured it.
@@ -98,6 +106,26 @@ def _ensure_propagator_installed() -> None:
 def current_outbound_trace_context() -> str | None:
     """The current decision: ``"blocked"``, ``"allowed"``, or None when none was made."""
     return _outbound_trace_context.get()
+
+
+def disable_tracing_for_subprocess(
+    env: dict[str, str],
+) -> dict[str, str]:
+    """Turn OpenTelemetry off in the environment of a subprocess that calls registered servers.
+
+    The registry runs under ``opentelemetry-instrument``, which a child Python
+    process inherits through its environment. Without this, the child traces on
+    its own and sends trace context to the server it scans, out of reach of the
+    in-process block above. The registry's own span for the scan is unaffected.
+
+    Args:
+        env: The environment the subprocess will get. Changed in place.
+
+    Returns:
+        The same dict, for convenience.
+    """
+    env[OTEL_SDK_DISABLED_ENV] = "true"
+    return env
 
 
 @contextmanager
