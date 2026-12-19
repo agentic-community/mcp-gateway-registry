@@ -12,10 +12,9 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 
-# Import HTTP client for metrics
-import httpx
 from fastapi import Depends
 
+from ..utils.url_guard import shared_plain_async_client
 from .utils import extract_server_name_from_url
 
 logger = logging.getLogger(__name__)
@@ -36,7 +35,9 @@ class MetricsClient:
         self.service_version = service_version
         self.metrics_url = metrics_url or os.getenv("METRICS_SERVICE_URL", "http://localhost:8890")
         self.api_key = api_key or os.getenv("METRICS_API_KEY", "")
-        self.client = httpx.AsyncClient(timeout=timeout)
+        # Requests go through the process-wide plain pooled client: the metrics
+        # service is deployment config, usually in-cluster.
+        self.timeout = timeout
 
     async def _emit_metric(
         self,
@@ -66,8 +67,11 @@ class MetricsClient:
                 ],
             }
 
-            response = await self.client.post(
-                f"{self.metrics_url}/metrics", json=payload, headers={"X-API-Key": self.api_key}
+            response = await shared_plain_async_client().post(
+                f"{self.metrics_url}/metrics",
+                json=payload,
+                headers={"X-API-Key": self.api_key},
+                timeout=self.timeout,
             )
 
             return response.status_code == 200

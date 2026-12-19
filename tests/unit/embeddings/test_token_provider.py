@@ -84,7 +84,7 @@ class TestEmbeddingsTokenProviderGetToken:
         defaults.update(kwargs)
         return EmbeddingsTokenProvider(**defaults)
 
-    @patch("registry.embeddings.token_provider.httpx.Client")
+    @patch("registry.embeddings.token_provider.shared_plain_client")
     def test_returns_token_on_success(self, mock_client_class):
         mock_response = MagicMock()
         mock_response.json.return_value = {
@@ -107,8 +107,9 @@ class TestEmbeddingsTokenProviderGetToken:
         assert call_kwargs[1]["data"]["client_id"] == "test-client"
         assert call_kwargs[1]["data"]["client_secret"] == "test-secret"
         assert call_kwargs[1]["data"]["scope"] == "api://test/.default"
+        assert call_kwargs[1]["timeout"] == 5
 
-    @patch("registry.embeddings.token_provider.httpx.Client")
+    @patch("registry.embeddings.token_provider.shared_plain_client")
     def test_raises_on_malformed_response(self, mock_client_class):
         # A 200 with a non-numeric expires_in (ValueError from int()) must be
         # wrapped in the domain RuntimeError, not surfaced as a raw parse error.
@@ -123,7 +124,7 @@ class TestEmbeddingsTokenProviderGetToken:
         with pytest.raises(RuntimeError, match="Malformed IdP token response"):
             provider.get_token()
 
-    @patch("registry.embeddings.token_provider.httpx.Client")
+    @patch("registry.embeddings.token_provider.shared_plain_client")
     def test_caches_until_near_expiry(self, mock_client_class):
         mock_response = MagicMock()
         mock_response.json.return_value = {
@@ -143,7 +144,7 @@ class TestEmbeddingsTokenProviderGetToken:
         assert token2 == "cached-token"
         assert mock_client.post.call_count == 1
 
-    @patch("registry.embeddings.token_provider.httpx.Client")
+    @patch("registry.embeddings.token_provider.shared_plain_client")
     def test_refreshes_after_expiry(self, mock_client_class):
         mock_response = MagicMock()
         mock_response.json.return_value = {
@@ -169,7 +170,7 @@ class TestEmbeddingsTokenProviderGetToken:
         assert token == "refreshed-token"
         assert mock_client.post.call_count == 2
 
-    @patch("registry.embeddings.token_provider.httpx.Client")
+    @patch("registry.embeddings.token_provider.shared_plain_client")
     def test_raises_on_http_error(self, mock_client_class):
         mock_response = MagicMock()
         mock_response.status_code = 401
@@ -186,7 +187,7 @@ class TestEmbeddingsTokenProviderGetToken:
         with pytest.raises(RuntimeError, match="status 401"):
             provider.get_token()
 
-    @patch("registry.embeddings.token_provider.httpx.Client")
+    @patch("registry.embeddings.token_provider.shared_plain_client")
     def test_raises_on_network_error(self, mock_client_class):
         mock_client = MagicMock()
         mock_client.post.side_effect = httpx.ConnectError("Connection refused")
@@ -196,7 +197,7 @@ class TestEmbeddingsTokenProviderGetToken:
         with pytest.raises(RuntimeError, match="Network error"):
             provider.get_token()
 
-    @patch("registry.embeddings.token_provider.httpx.Client")
+    @patch("registry.embeddings.token_provider.shared_plain_client")
     def test_raises_on_missing_access_token_in_response(self, mock_client_class):
         mock_response = MagicMock()
         mock_response.json.return_value = {"token_type": "Bearer", "expires_in": 3600}
@@ -209,7 +210,7 @@ class TestEmbeddingsTokenProviderGetToken:
         with pytest.raises(RuntimeError, match="missing 'access_token'"):
             provider.get_token()
 
-    @patch("registry.embeddings.token_provider.httpx.Client")
+    @patch("registry.embeddings.token_provider.shared_plain_client")
     def test_omits_scope_when_none(self, mock_client_class):
         mock_response = MagicMock()
         mock_response.json.return_value = {
@@ -227,7 +228,7 @@ class TestEmbeddingsTokenProviderGetToken:
         call_data = mock_client.post.call_args[1]["data"]
         assert "scope" not in call_data
 
-    @patch("registry.embeddings.token_provider.httpx.Client")
+    @patch("registry.embeddings.token_provider.shared_plain_client")
     def test_secret_never_logged(self, mock_client_class, caplog):
         """The client secret and access token must never appear in logs."""
         secret = "super-secret-value-xyz"
@@ -251,7 +252,7 @@ class TestEmbeddingsTokenProviderGetToken:
         assert secret not in full_log
         assert token_value not in full_log
 
-    @patch("registry.embeddings.token_provider.httpx.Client")
+    @patch("registry.embeddings.token_provider.shared_plain_client")
     def test_defaults_expires_in_when_missing(self, mock_client_class):
         mock_response = MagicMock()
         mock_response.json.return_value = {"access_token": "tk"}

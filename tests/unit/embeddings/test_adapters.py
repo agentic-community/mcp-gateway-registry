@@ -162,7 +162,7 @@ class TestEmbedOpenAI:
         kwargs.update(overrides)
         return embed_openai(**kwargs)
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_request_shape_matches_litellm(self, mock_post):
         mock_post.return_value = _response(200, _envelope([[0.1], [0.2]]))
         self._call()
@@ -173,42 +173,42 @@ class TestEmbedOpenAI:
         assert kwargs["headers"]["Authorization"] == "Bearer sk-test"
         assert kwargs["timeout"] == 30
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_body_has_only_model_and_input(self, mock_post):
         # LiteLLM also sent encoding_format; strict endpoints reject unknown keys.
         mock_post.return_value = _response(200, _envelope([[0.1], [0.2]]))
         self._call()
         assert set(mock_post.call_args.kwargs["json"]) == {"model", "input"}
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_default_api_base_is_openai(self, mock_post):
         mock_post.return_value = _response(200, _envelope([[0.1], [0.2]]))
         self._call(api_base=None)
         assert mock_post.call_args.args[0] == "https://api.openai.com/v1/embeddings"
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_trailing_slash_on_api_base(self, mock_post):
         mock_post.return_value = _response(200, _envelope([[0.1], [0.2]]))
         self._call(api_base=API_BASE + "/")
         assert mock_post.call_args.args[0] == API_BASE + "/embeddings"
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_returns_vectors_in_order(self, mock_post):
         mock_post.return_value = _response(200, _envelope([[0.1], [0.2]]))
         assert self._call() == [[0.1], [0.2]]
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_raw_array_response(self, mock_post):
         mock_post.return_value = _response(200, [[0.1], [0.2]])
         assert self._call(response_format="raw_array") == [[0.1], [0.2]]
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_extra_headers_sent(self, mock_post):
         mock_post.return_value = _response(200, _envelope([[0.1], [0.2]]))
         self._call(extra_headers={"X-Module-Name": "registry"})
         assert mock_post.call_args.kwargs["headers"]["X-Module-Name"] == "registry"
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_retries_429_then_succeeds(self, mock_post, _no_backoff_sleep):
         mock_post.side_effect = [
             _response(429, {"error": "slow down"}),
@@ -218,7 +218,7 @@ class TestEmbedOpenAI:
         assert mock_post.call_count == 2
         _no_backoff_sleep.assert_called_once_with(adapters.BACKOFF_BASE_SECONDS)
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_retries_connection_error(self, mock_post):
         mock_post.side_effect = [
             httpx.ConnectError("refused"),
@@ -226,35 +226,35 @@ class TestEmbedOpenAI:
         ]
         assert self._call() == [[0.1], [0.2]]
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_gives_up_after_max_retries(self, mock_post):
         mock_post.return_value = _response(503, {"error": "down"})
         with pytest.raises(RuntimeError, match="HTTP 503"):
             self._call(max_retries=2)
         assert mock_post.call_count == 3
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_does_not_retry_400(self, mock_post):
         mock_post.return_value = _response(400, {"error": {"message": "input too long"}})
         with pytest.raises(RuntimeError, match="HTTP 400.*input too long"):
             self._call()
         assert mock_post.call_count == 1
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_does_not_retry_401(self, mock_post):
         mock_post.return_value = _response(401, {"message": "Unauthorized"})
         with pytest.raises(RuntimeError, match="HTTP 401"):
             self._call()
         assert mock_post.call_count == 1
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_zero_retries_means_one_attempt(self, mock_post):
         mock_post.side_effect = httpx.ConnectError("refused")
         with pytest.raises(RuntimeError, match="after 1 attempt"):
             self._call(max_retries=0)
         assert mock_post.call_count == 1
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_error_excerpt_is_bounded(self, mock_post):
         mock_post.return_value = _response(400, {"error": "x" * 5000})
         with pytest.raises(RuntimeError) as exc_info:
@@ -266,7 +266,7 @@ class TestEmbedOpenAI:
 class TestEmbedAzure:
     """Azure adapter: deployment URL, api-version, api-key header."""
 
-    @patch("registry.embeddings.adapters.httpx.post")
+    @patch("registry.embeddings.adapters._post")
     def test_request_shape_matches_litellm(self, mock_post):
         mock_post.return_value = _response(200, _envelope([[0.1]]))
         embed_azure(

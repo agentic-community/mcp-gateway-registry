@@ -1199,6 +1199,21 @@ class TestPlainProxyRoutedTransport:
         assert "NO_PROXY" in str(exc.value)
         assert "cleartext" in str(exc.value)
 
+    async def test_refusal_message_drops_the_query(self):
+        """The logout call sends id_token_hint in the query, and callers log this error."""
+        transport = url_guard.PlainProxyRoutedAsyncTransport()
+        with (
+            patch.dict("os.environ", _proxy_env(), clear=True),
+            _stub_async_dns(PUBLIC_IP),
+        ):
+            with pytest.raises(UrlValidationError) as exc:
+                await transport._proxy_url_for(
+                    httpx.Request("GET", "http://idp.example/logout?id_token_hint=eyJSECRET")
+                )
+        assert "eyJSECRET" not in str(exc.value)
+        assert "id_token_hint" not in str(exc.value)
+        assert "http://idp.example/logout" in str(exc.value)
+
     async def test_public_ip_literal_is_proxied(self):
         transport = url_guard.PlainProxyRoutedAsyncTransport()
         with patch.dict("os.environ", _proxy_env(), clear=True):
@@ -1338,6 +1353,216 @@ class TestResolvesExclusivelyPublic:
     )
     async def test_ip_literals_need_no_resolution(self, ip, expected):
         assert await url_guard._resolves_exclusively_public_async(ip, 443) is expected
+
+
+# ---------------------------------------------------------------------------
+# The SYNC plain egress client: shared_plain_client / PlainProxyRoutedTransport.
+#
+# Same contract as the async transport above, for synchronous callers: public
+# targets go through the proxy when the flag is on, everything else is dialed
+# direct, and nothing is pinned or denied.
+# ---------------------------------------------------------------------------
+
+
+def _stub_sync_dns(*ips: str):
+    """Patch the blocking resolver the sync transport uses."""
+    return patch.object(url_guard.socket, "getaddrinfo", side_effect=_resolve_to(*ips))
+
+
+class TestPlainProxyRoutedSyncTransport:
+    def test_flag_off_is_a_no_op(self):
+        transport = url_guard.PlainProxyRoutedTransport()
+        with (
+            patch.dict("os.environ", _proxy_env(enabled=None), clear=True),
+            patch.object(url_guard, "_resolves_exclusively_public") as resolver,
+        ):
+            proxy = transport._proxy_url_for(
+                httpx.Request("POST", "https://login.microsoftonline.com/t/oauth2/v2.0/token")
+            )
+        assert proxy is None
+        resolver.assert_not_called()
+        assert transport._proxy_delegates == {}
+
+    def test_public_target_is_routed_through_the_proxy(self):
+        transport = url_guard.PlainProxyRoutedTransport()
+        with patch.dict("os.environ", _proxy_env(), clear=True), _stub_sync_dns(PUBLIC_IP):
+            proxy = transport._proxy_url_for(
+                httpx.Request("POST", "https://login.microsoftonline.com/t/oauth2/v2.0/token")
+            )
+        assert proxy == PROXY_URL
+
+    def test_in_cluster_target_stays_direct_with_no_no_proxy_entry(self):
+        transport = url_guard.PlainProxyRoutedTransport()
+        with (
+            patch.dict("os.environ", _proxy_env(no_proxy=None), clear=True),
+            _stub_sync_dns(PRIVATE_IP),
+        ):
+            proxy = transport._proxy_url_for(
+                httpx.Request(
+                    "POST", "http://keycloak:8080/realms/mcp/protocol/openid-connect/token"
+                )
+            )
+        assert proxy is None
+        assert transport._proxy_delegates == {}
+
+    def test_no_proxy_override_keeps_a_public_target_direct(self):
+        transport = url_guard.PlainProxyRoutedTransport()
+        with (
+            patch.dict("os.environ", _proxy_env(no_proxy="login.microsoftonline.com"), clear=True),
+            _stub_sync_dns(PUBLIC_IP),
+        ):
+            proxy = transport._proxy_url_for(
+                httpx.Request("POST", "https://login.microsoftonline.com/t/oauth2/v2.0/token")
+            )
+        assert proxy is None
+
+    def test_mixed_public_and_internal_answers_stay_direct(self):
+        transport = url_guard.PlainProxyRoutedTransport()
+        with (
+            patch.dict("os.environ", _proxy_env(), clear=True),
+            _stub_sync_dns(PUBLIC_IP, PRIVATE_IP),
+        ):
+            proxy = transport._proxy_url_for(httpx.Request("POST", "https://split.example/token"))
+        assert proxy is None
+
+    def test_resolution_failure_falls_back_to_direct_without_raising(self):
+        transport = url_guard.PlainProxyRoutedTransport()
+        with (
+            patch.dict("os.environ", _proxy_env(), clear=True),
+            patch.object(
+                url_guard.socket, "getaddrinfo", side_effect=url_guard.socket.gaierror("nxdomain")
+            ),
+        ):
+            proxy = transport._proxy_url_for(httpx.Request("POST", "https://gone.example/token"))
+        assert proxy is None
+
+    def test_public_http_target_refuses_cleartext(self):
+        transport = url_guard.PlainProxyRoutedTransport()
+        with patch.dict("os.environ", _proxy_env(), clear=True), _stub_sync_dns(PUBLIC_IP):
+            with pytest.raises(UrlValidationError) as exc:
+                transport._proxy_url_for(httpx.Request("POST", "http://public-idp.example/token"))
+        assert "NO_PROXY" in str(exc.value)
+        assert "cleartext" in str(exc.value)
+
+    def test_refusal_message_drops_the_query(self):
+        transport = url_guard.PlainProxyRoutedTransport()
+        with patch.dict("os.environ", _proxy_env(), clear=True), _stub_sync_dns(PUBLIC_IP):
+            with pytest.raises(UrlValidationError) as exc:
+                transport._proxy_url_for(
+                    httpx.Request("POST", "http://idp.example/token?access_token=SECRET2")
+                )
+        assert "SECRET2" not in str(exc.value)
+
+    def test_request_is_handed_over_unmodified(self):
+        transport = url_guard.PlainProxyRoutedTransport()
+        delegate = MagicMock()
+        delegate.handle_request = MagicMock(return_value=httpx.Response(200))
+        request = httpx.Request("POST", "https://login.microsoftonline.com/t/oauth2/v2.0/token")
+        with (
+            patch.dict("os.environ", _proxy_env(), clear=True),
+            _stub_sync_dns(PUBLIC_IP),
+            patch.object(transport, "_proxy_delegate", return_value=delegate),
+        ):
+            transport.handle_request(request)
+        forwarded = delegate.handle_request.call_args.args[0]
+        assert forwarded.url.host == "login.microsoftonline.com"
+        assert "sni_hostname" not in forwarded.extensions
+
+    def test_direct_path_does_not_touch_a_delegate(self):
+        transport = url_guard.PlainProxyRoutedTransport()
+        with (
+            patch.dict("os.environ", _proxy_env(), clear=True),
+            _stub_sync_dns(PRIVATE_IP),
+            patch.object(
+                httpx.HTTPTransport, "handle_request", return_value=httpx.Response(200)
+            ) as direct,
+        ):
+            transport.handle_request(httpx.Request("POST", "http://keycloak:8080/token"))
+        direct.assert_called_once()
+        assert transport._proxy_delegates == {}
+
+    def test_routing_is_recorded_under_the_plain_profile(self):
+        transport = url_guard.PlainProxyRoutedTransport()
+        with (
+            patch.dict("os.environ", _proxy_env(), clear=True),
+            _stub_sync_dns(PUBLIC_IP),
+            patch.object(url_guard, "_record_egress_route") as record,
+        ):
+            transport._proxy_url_for(
+                httpx.Request("POST", "https://login.microsoftonline.com/t/oauth2/v2.0/token")
+            )
+        record.assert_called_once_with("plain", "proxied", "ok")
+
+    def test_delegate_inherits_the_transport_settings(self):
+        transport = url_guard.PlainProxyRoutedTransport(verify=False, retries=2)
+        with patch.dict("os.environ", _proxy_env(), clear=True):
+            delegate = transport._proxy_delegate(PROXY_URL)
+        assert isinstance(delegate, httpx.HTTPTransport)
+        assert transport._proxy_delegate(PROXY_URL) is delegate
+        # The delegate is built from exactly these kwargs (plus proxy=).
+        assert transport._delegate_kwargs == {"verify": False, "retries": 2}
+        transport.close()
+
+    def test_delegates_are_closed_on_close(self):
+        transport = url_guard.PlainProxyRoutedTransport()
+        delegate = MagicMock()
+        transport._proxy_delegates[PROXY_URL] = delegate
+        transport.close()
+        delegate.close.assert_called_once()
+        assert transport._proxy_delegates == {}
+
+    def test_shared_plain_client_uses_the_proxy_routed_transport(self):
+        with patch.object(url_guard, "settings", _settings_with_pool()):
+            url_guard.reset_shared_clients_for_tests()
+            client = url_guard.shared_plain_client()
+        assert isinstance(client._transport, url_guard.PlainProxyRoutedTransport)
+        client.close()
+        url_guard.reset_shared_clients_for_tests()
+
+
+class TestResolvesExclusivelyPublicSync:
+    """The sync routing classifier. Like its async twin, it must never raise."""
+
+    def test_public_hostname(self):
+        with _stub_sync_dns(PUBLIC_IP):
+            assert url_guard._resolves_exclusively_public("acme.example", 443) is True
+
+    def test_private_hostname(self):
+        with _stub_sync_dns(PRIVATE_IP):
+            assert url_guard._resolves_exclusively_public("keycloak", 8080) is False
+
+    def test_mixed_answers_are_not_exclusively_public(self):
+        with _stub_sync_dns(PUBLIC_IP, PRIVATE_IP):
+            assert url_guard._resolves_exclusively_public("split.example", 443) is False
+
+    @pytest.mark.parametrize(
+        "error",
+        [url_guard.socket.gaierror("nxdomain"), OSError("network unreachable")],
+    )
+    def test_resolution_failure_returns_none(self, error):
+        with patch.object(url_guard.socket, "getaddrinfo", side_effect=error):
+            assert url_guard._resolves_exclusively_public("gone.example", 443) is None
+
+    def test_no_answers_returns_none(self):
+        with patch.object(url_guard.socket, "getaddrinfo", return_value=[]):
+            assert url_guard._resolves_exclusively_public("empty.example", 443) is None
+
+    @pytest.mark.parametrize(
+        "ip,expected",
+        [
+            (PUBLIC_IP, True),
+            (PRIVATE_IP, False),
+            (METADATA_IP, False),
+            ("127.0.0.1", False),
+            ("100.64.0.1", False),
+            ("2001:4860:4860::8888", True),
+            ("::1", False),
+        ],
+    )
+    def test_ip_literals_need_no_resolution(self, ip, expected):
+        with patch.object(url_guard.socket, "getaddrinfo") as resolver:
+            assert url_guard._resolves_exclusively_public(ip, 443) is expected
+        resolver.assert_not_called()
 
 
 class TestCredentialEndpointBypassIsMandatory:

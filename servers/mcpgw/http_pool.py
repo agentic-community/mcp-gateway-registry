@@ -99,6 +99,7 @@ import http.cookiejar
 import ipaddress
 import logging
 import os
+import re
 import socket
 from collections.abc import Callable
 from typing import Any
@@ -111,6 +112,32 @@ logger = logging.getLogger(__name__)
 # Fallback client timeout. Every call site passes its own per-request timeout; this
 # only bounds a future caller that forgets to.
 _DEFAULT_TIMEOUT_SECONDS: float = 15.0
+
+# User-Agent on every mcpgw egress request, in the same form the registry and
+# auth-server send (registry/utils/url_guard.py egress_user_agent). mcpgw cannot
+# import that module, so the string is built here from the image's BUILD_VERSION.
+# A version outside the safe character set is sent as "unknown", as in url_guard:
+# a non-ASCII or CR/LF value would make every request fail to build.
+_USER_AGENT_VERSION_PATTERN: re.Pattern[str] = re.compile(r"[A-Za-z0-9.+_-]{1,64}")
+# Only the release part is sent, as in url_guard: a git describe suffix names the
+# exact commit.
+_USER_AGENT_RELEASE_PATTERN: re.Pattern[str] = re.compile(r"v?(\d{1,6}(?:\.\d{1,6}){1,3})")
+
+
+def _user_agent(
+    raw_version: str | None,
+) -> str:
+    """Return the mcpgw User-Agent for a raw BUILD_VERSION value."""
+    version = (raw_version or "").strip()
+    release = (
+        _USER_AGENT_RELEASE_PATTERN.match(version)
+        if _USER_AGENT_VERSION_PATTERN.fullmatch(version)
+        else None
+    )
+    return f"mcp-gateway-registry/{release.group(1) if release else 'unknown'} (mcpgw)"
+
+
+_USER_AGENT: str = _user_agent(os.environ.get("BUILD_VERSION"))
 
 # Bounds mirror registry/core/config.py's Settings fields so an operator value that
 # the registry accepts behaves identically here (and a typo cannot produce an
@@ -597,6 +624,7 @@ def shared_async_client() -> httpx.AsyncClient:
                 limits=_pool_limits(),
             ),
             timeout=_DEFAULT_TIMEOUT_SECONDS,
+            headers={"User-Agent": _USER_AGENT},
         )
         client.cookies.jar = _NoStoreCookieJar()
         _shared_client = client

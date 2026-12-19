@@ -29,10 +29,10 @@ import logging
 import os
 from datetime import UTC, datetime
 
-import httpx
 from packaging.version import InvalidVersion, Version
 
 from registry.core.config import settings
+from registry.utils.url_guard import shared_plain_async_client
 from registry.version import __version__
 
 logger = logging.getLogger(__name__)
@@ -104,26 +104,27 @@ async def _fetch_latest_release() -> tuple[str, str] | None:
         Tuple of (tag_name, html_url) on success, None on any failure.
     """
     try:
-        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
-            response = await client.get(
-                GITHUB_RELEASES_URL,
-                headers={"Accept": "application/vnd.github+json"},
-            )
-            if response.status_code != 200:
-                logger.info(f"[update-check] GitHub releases API returned {response.status_code}")
-                return None
+        client = shared_plain_async_client()
+        response = await client.get(
+            GITHUB_RELEASES_URL,
+            headers={"Accept": "application/vnd.github+json"},
+            timeout=HTTP_TIMEOUT_SECONDS,
+        )
+        if response.status_code != 200:
+            logger.info(f"[update-check] GitHub releases API returned {response.status_code}")
+            return None
 
-            content = response.content[:MAX_RESPONSE_BYTES]
-            data = json.loads(content)
-            tag = data.get("tag_name")
-            html_url = data.get("html_url")
-            if not isinstance(tag, str) or not isinstance(html_url, str):
-                logger.info("[update-check] Release payload missing tag_name or html_url")
-                return None
-            if not html_url.startswith(("http://", "https://")):
-                logger.info("[update-check] Release html_url has unexpected scheme")
-                return None
-            return tag, html_url
+        content = response.content[:MAX_RESPONSE_BYTES]
+        data = json.loads(content)
+        tag = data.get("tag_name")
+        html_url = data.get("html_url")
+        if not isinstance(tag, str) or not isinstance(html_url, str):
+            logger.info("[update-check] Release payload missing tag_name or html_url")
+            return None
+        if not html_url.startswith(("http://", "https://")):
+            logger.info("[update-check] Release html_url has unexpected scheme")
+            return None
+        return tag, html_url
     except Exception as e:
         logger.info(f"[update-check] Failed to fetch latest release: {type(e).__name__}: {e}")
         return None

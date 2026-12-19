@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from ..auth.dependencies import nginx_proxied_auth
 from ..core.config import settings
 from ..core.update_check import get_state as get_update_check_state
+from ..utils.url_guard import shared_plain_async_client
 from ..version import __version__
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,7 @@ _server_start_time: datetime | None = None
 _stats_cache: dict | None = None
 _stats_cache_time: datetime | None = None
 STATS_CACHE_TTL_SECONDS = 30  # Cache stats for 30 seconds
+AUTH_HEALTH_TIMEOUT_SECONDS: float = 5.0
 
 
 def set_server_start_time(
@@ -123,36 +125,35 @@ async def _get_auth_status() -> dict:
     provider = settings.auth_provider
     auth_url = settings.auth_server_url
 
-    # Try to ping the auth server health endpoint
+    # Try to ping the auth server health endpoint. auth_server_url is deployment
+    # config for an in-cluster service, so it uses the plain pooled client.
     try:
-        import httpx
+        client = shared_plain_async_client()
+        # Try common health check endpoints
+        health_endpoints = [
+            f"{auth_url}/health",
+            f"{auth_url}/healthcheck",
+            f"{auth_url}/.well-known/openid-configuration",
+        ]
 
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            # Try common health check endpoints
-            health_endpoints = [
-                f"{auth_url}/health",
-                f"{auth_url}/healthcheck",
-                f"{auth_url}/.well-known/openid-configuration",
-            ]
+        for endpoint in health_endpoints:
+            try:
+                response = await client.get(endpoint, timeout=AUTH_HEALTH_TIMEOUT_SECONDS)
+                if response.status_code < 500:  # 2xx, 3xx, 4xx are all "reachable"
+                    return {
+                        "provider": provider,
+                        "status": "Healthy",
+                        "url": auth_url,
+                    }
+            except Exception:  # nosec B112 - health probe: try next endpoint on failure
+                continue
 
-            for endpoint in health_endpoints:
-                try:
-                    response = await client.get(endpoint)
-                    if response.status_code < 500:  # 2xx, 3xx, 4xx are all "reachable"
-                        return {
-                            "provider": provider,
-                            "status": "Healthy",
-                            "url": auth_url,
-                        }
-                except Exception:  # nosec B112 - health probe: try next endpoint on failure
-                    continue
-
-            # If all endpoints failed, auth server is unhealthy
-            return {
-                "provider": provider,
-                "status": "Unhealthy",
-                "url": auth_url,
-            }
+        # If all endpoints failed, auth server is unhealthy
+        return {
+            "provider": provider,
+            "status": "Unhealthy",
+            "url": auth_url,
+        }
 
     except Exception as e:
         logger.error(f"Auth server health check failed: {e}")
