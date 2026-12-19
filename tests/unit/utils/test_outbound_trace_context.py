@@ -239,3 +239,64 @@ class TestMcpDiscoveryBlocksTheSession:
         assert tools == []
         assert meta_seen == [{}]
         assert current_outbound_trace_context() is None
+
+
+class TestScannerSubprocessesRunWithTracingOff:
+    """The scanners inherit opentelemetry-instrument; their environment turns the SDK off."""
+
+    def test_helper_sets_the_standard_switch(self) -> None:
+        env = {"PATH": "/usr/bin"}
+        assert otc.disable_tracing_for_subprocess(env) is env
+        assert env["OTEL_SDK_DISABLED"] == "true"
+        assert env["PATH"] == "/usr/bin"
+
+    @staticmethod
+    def _env_given_to(
+        run_scan,
+    ) -> dict:
+        seen: list[dict] = []
+
+        def _record(*args, **kwargs):
+            seen.append(dict(kwargs.get("env") or {}))
+            raise RuntimeError("stop after recording the environment")
+
+        run_scan(_record)
+        assert seen, "the scanner subprocess was never started"
+        return seen[0]
+
+    def test_mcp_scanner_subprocess(self) -> None:
+        from registry.services import security_scanner
+
+        def _run(record) -> None:
+            with patch("registry.services.security_scanner.get_security_scan_repository"):
+                service = security_scanner.SecurityScannerService()
+            with patch("registry.services.security_scanner.subprocess.run", side_effect=record):
+                try:
+                    service._run_mcp_scanner(
+                        server_url="https://mcp.example.com/mcp",
+                        analyzers="yara",
+                        timeout=5,
+                    )
+                except Exception:  # noqa: BLE001 - the recorder stops the scan on purpose
+                    pass
+
+        assert self._env_given_to(_run)["OTEL_SDK_DISABLED"] == "true"
+
+    def test_a2a_scanner_subprocess(self) -> None:
+        from registry.services import agent_scanner
+
+        def _run(record) -> None:
+            with patch("registry.services.agent_scanner.get_security_scan_repository"):
+                service = agent_scanner.AgentScannerService()
+            with patch("registry.services.agent_scanner.subprocess.run", side_effect=record):
+                try:
+                    service._run_a2a_scanner(
+                        agent_card={"name": "a", "url": "https://agent.example.com/"},
+                        agent_path="/agents/a",
+                        analyzers="yara",
+                        timeout=5,
+                    )
+                except Exception:  # noqa: BLE001 - the recorder stops the scan on purpose
+                    pass
+
+        assert self._env_given_to(_run)["OTEL_SDK_DISABLED"] == "true"

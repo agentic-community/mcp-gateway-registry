@@ -20,6 +20,7 @@ from typing import Any
 from ..core.config import settings
 from ..repositories.factory import get_security_scan_repository
 from ..schemas.agent_security import AgentSecurityScanConfig, AgentSecurityScanResult
+from ..utils.outbound_trace_context import disable_tracing_for_subprocess
 from .scanner_llm_analyzer import (
     ensure_llm_analyzer_available,
 )
@@ -360,6 +361,8 @@ class AgentScannerService:
 
             # Set environment variable for API key if provided
             env = os.environ.copy()
+            # The scanner calls the registered agent; it must not send trace context.
+            disable_tracing_for_subprocess(env)
             if api_key:
                 env["AZURE_OPENAI_API_KEY"] = api_key
 
