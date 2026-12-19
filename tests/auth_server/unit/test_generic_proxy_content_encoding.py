@@ -217,6 +217,16 @@ class TestUndecodedReplyKeepsItsEncoding:
         assert response.status_code == 200
         assert response.headers.get("content-encoding") == UNDECODABLE
 
+    def test_buffered_mixed_list_keeps_only_the_skipped_coding(self) -> None:
+        # httpx removes the gzip layer of "compress, gzip"; the body is compress-only.
+        response, _ = _buffered("compress, gzip", stored_credential=False)
+        assert response.headers.get("content-encoding") == UNDECODABLE
+
+    def test_buffered_mixed_list_with_stored_credential_is_refused(self) -> None:
+        response, reply = _buffered("gzip, compress", stored_credential=True)
+        assert response.status_code == 502
+        assert reply.body_read is False
+
     def test_buffered_decodable_reply_drops_content_encoding(self) -> None:
         # httpx decodes gzip, so the body is plain by the time the hop answers.
         response, _ = _buffered("gzip", stored_credential=False)
@@ -229,7 +239,9 @@ class TestUndecodedReplyKeepsItsEncoding:
             ("gzip", {}),
             ("identity", {}),
             ("compress", {"Content-Encoding": "compress"}),
-            ("gzip, compress", {"Content-Encoding": "gzip, compress"}),
+            # httpx removes the gzip layer, so only the skipped coding is left.
+            ("compress, gzip", {"Content-Encoding": "compress"}),
+            ("Compress , GZIP", {"Content-Encoding": "compress"}),
         ],
     )
     def test_helper(self, encoding: str | None, expected: dict) -> None:
