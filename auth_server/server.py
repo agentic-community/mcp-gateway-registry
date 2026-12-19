@@ -11627,6 +11627,27 @@ def _select_forwarded_generic_response_headers(
     return selected
 
 
+def _generic_undecoded_encoding_header(
+    upstream_headers: Mapping[str, str],
+) -> dict[str, str]:
+    """The Content-Encoding a buffered generic reply still needs, if httpx left it encoded.
+
+    The buffered path reads the body with ``aiter_bytes`` and drops the framing
+    headers, because the body is normally decoded by then. A coding httpx has no
+    decoder for (Brotli in the auth-server image) stays encoded, so without its
+    header the client receives compressed bytes it cannot read. A reply on a hop
+    with a stored credential never gets here: ``_generic_undecodable_reply``
+    refuses it first.
+
+    Returns:
+        ``{"Content-Encoding": value}`` for a body still encoded, otherwise ``{}``.
+    """
+    content_encoding = _get_header_ci(upstream_headers, "content-encoding")
+    if content_encoding and _unsupported_content_encodings(content_encoding):
+        return {"Content-Encoding": content_encoding}
+    return {}
+
+
 def _assert_outbound_host_pinned(
     outbound_url: str,
     pinned_upstream: str,
@@ -12301,6 +12322,8 @@ async def generic_proxy(
         semaphore.release()
 
     response_headers = _select_forwarded_generic_response_headers(upstream_headers)
+    # A body httpx could not decode is still encoded; give the client its coding back.
+    response_headers.update(_generic_undecoded_encoding_header(upstream_headers))
     # The body was read decoded, so a vended credential echoed in it is visible
     # here; remove it from the body and the forwarded header values.
     if echo_forms:
