@@ -1449,12 +1449,16 @@ async def refresh_skill_resources(
     raw_url = str(skill.skill_md_raw_url or skill.skill_md_url)
     auth_scheme, credential, auth_header_name = _decrypt_skill_auth(skill)
 
-    manifest = await _discover_skill_resources(
-        raw_url,
-        auth_scheme=auth_scheme,
-        auth_credential=credential,
-        auth_header_name=auth_header_name,
-    )
+    try:
+        manifest = await _discover_skill_resources(
+            raw_url,
+            auth_scheme=auth_scheme,
+            auth_credential=credential,
+            auth_header_name=auth_header_name,
+        )
+    except SkillValidationError as e:
+        # The stored manifest and baseline stay as they were.
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
     updates = {"resource_manifest": manifest.model_dump() if manifest else None}
     updated = await service.update_skill(normalized_path, updates)
