@@ -1679,6 +1679,7 @@ class Settings(BaseSettings):
             "under the gateway's trace. Off by default: a trace id tells a third-party "
             "backend that the call exists in your tracing system. On the MCP hop the "
             "client's traceparent and tracestate are replaced; baggage is not changed. "
+            "The generic proxy sends the gateway's traceparent only. "
             "Calls the registry makes by itself (health checks, tool discovery, agent "
             "card and skill fetches) never send trace context, whatever this is set to."
         ),

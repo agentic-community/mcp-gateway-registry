@@ -1027,7 +1027,7 @@ With tracing on, OpenTelemetry writes the current trace context into outgoing re
 | Outbound call | Trace context sent |
 |---|---|
 | `/mcp-proxy` hop to an MCP server (direct and virtual routes) | Only with `PROPAGATE_TRACE_CONTEXT_TO_BACKENDS=true`, as described in [The upstream call](#the-upstream-call). With it off, the client's own `traceparent` passes through unchanged. |
-| Generic proxy to a skill, agent or custom-entity backend | Only with `PROPAGATE_TRACE_CONTEXT_TO_BACKENDS=true`. The generic proxy never forwards the client's trace headers. |
+| Generic proxy to a skill, agent or custom-entity backend | Only with `PROPAGATE_TRACE_CONTEXT_TO_BACKENDS=true`, and then only the gateway's `traceparent`. The generic proxy never forwards the client's trace headers, and with the setting on it does not pass on the `tracestate` or `baggage` that came in with the client's request either. |
 | Registry health checks, tool discovery, agent card and skill fetches, skill scans, federation, OAuth token endpoints and other calls the registry or auth server makes by itself through its guarded HTTP clients | Never, whatever the setting. No user request is being continued. |
 | Security scans of MCP servers and agents, which run the `mcp-scanner` and `a2a-scanner` tools as subprocesses | Never. The registry starts them with `OTEL_SDK_DISABLED=true`, because a subprocess inherits the `opentelemetry-instrument` environment and would otherwise trace and send trace context on its own. The registry still records its own span for the scan. |
 | Internal calls between gateway services (for example the auth server's call to the registry for an egress token) | Yes, as before, so one trace still covers the gateway's own services. |

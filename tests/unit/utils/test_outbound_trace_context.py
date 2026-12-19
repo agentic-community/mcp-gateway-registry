@@ -300,3 +300,42 @@ class TestScannerSubprocessesRunWithTracingOff:
                     pass
 
         assert self._env_given_to(_run)["OTEL_SDK_DISABLED"] == "true"
+
+
+class TestAllowedSendsTraceparentOnly:
+    """An allowed call must not pass the client's tracestate or baggage to the backend."""
+
+    @pytest.fixture
+    def client_trace_with_state(self) -> Iterator[None]:
+        from opentelemetry import baggage, context
+        from opentelemetry.baggage.propagation import W3CBaggagePropagator
+        from opentelemetry.propagators.composite import CompositePropagator
+
+        propagate.set_global_textmap(
+            CompositePropagator([TraceContextTextMapPropagator(), W3CBaggagePropagator()])
+        )
+        incoming = propagate.extract(
+            {"traceparent": CLIENT_TRACEPARENT, "tracestate": "vendor=client-state"}
+        )
+        incoming = baggage.set_baggage("user", "client-chosen-value", context=incoming)
+        token = context.attach(incoming)
+        try:
+            yield
+        finally:
+            context.detach(token)
+
+    def test_without_a_decision_everything_is_written(self, client_trace_with_state: None) -> None:
+        assert set(_injected()) == {"traceparent", "tracestate", "baggage"}
+
+    def test_allowed_writes_traceparent_alone(self, client_trace_with_state: None) -> None:
+        with outbound_trace_context_allowed():
+            written = _injected()
+        assert set(written) == {"traceparent"}
+        assert written["traceparent"].split("-")[1] == "4bf92f3577b34da6a3ce929d0e0e4736"
+
+    def test_allowed_installs_the_wrapper_itself(self, client_trace_with_state: None) -> None:
+        # No blocked call ran first in this test, so only allowed() can have installed it.
+        assert not isinstance(propagate.get_global_textmap(), otc._OutboundTraceContextPropagator)
+        with outbound_trace_context_allowed():
+            assert isinstance(propagate.get_global_textmap(), otc._OutboundTraceContextPropagator)
+            assert "baggage" not in _injected()
