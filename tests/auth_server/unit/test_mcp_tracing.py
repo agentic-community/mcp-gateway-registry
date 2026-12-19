@@ -346,7 +346,9 @@ def _post(
     client.stream = MagicMock(return_value=stream_cm)
     with (
         patch("registry.utils.url_guard.shared_guarded_async_client", return_value=client),
-        patch.object(server.settings, "propagate_trace_context_to_backends", propagate, create=True),
+        patch.object(
+            server.settings, "propagate_trace_context_to_backends", propagate, create=True
+        ),
         _scope_repo(allow),
         patch.object(server, "_read_mcp_filter_enabled", return_value=False),
         patch.object(server, "_get_blocked_tools", new=AsyncMock(return_value=set())),
