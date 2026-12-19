@@ -49,6 +49,7 @@ KNOWN_AUTH_PATHS: frozenset[str] = frozenset(
         "okta",
         "auth0",
         "pingfederate",
+        "oidc",
         "unknown",
     }
 )

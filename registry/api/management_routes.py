@@ -55,6 +55,14 @@ def _translate_iam_error(exc: Exception) -> HTTPException:
     # Classify on the raw message but do NOT reflect it back: IdP (Keycloak/Entra)
     # error strings can carry internal URLs, config, and stack context. Return a
     # generic, category-appropriate message instead of the raw exception text.
+    if isinstance(exc, NotImplementedError):
+        # A read-only provider (Cognito writes, generic OIDC) refused the
+        # operation before contacting the IdP; nothing was changed.
+        return HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail="Not supported by the configured identity provider",
+        )
+
     lowered = str(exc).lower()
     status_code = status.HTTP_502_BAD_GATEWAY
     detail = "IAM provider error"

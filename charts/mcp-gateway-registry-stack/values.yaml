@@ -230,9 +230,13 @@ global:
     encryptionKey: # If not provided, a Fernet key is auto-generated
     registryId: # Unique identifier for this registry instance (optional)
   # Authentication Provider Configuration
-  # Choose ONE provider: keycloak, entra, okta, auth0, or cognito
+  # Choose ONE provider: keycloak, entra, okta, auth0, cognito, pingfederate, or oidc
+  # For "oidc" (any other OpenID Connect provider), set the issuer and client under
+  # auth-server.oidc and registry.oidc (see charts/auth-server/values.yaml and
+  # docs/idp/oidc.md). The client secrets from auth-server.oidc land in the shared
+  # oauth-provider-secret.
   authProvider:
-    # Provider type: "keycloak", "entra", "okta", "auth0", or "cognito"
+    # Provider type: "keycloak", "entra", "okta", "auth0", "cognito", "pingfederate", or "oidc"
     type: keycloak
     keycloak:
       adminUsername: &keycloakAdmin "user"
