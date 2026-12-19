@@ -66,8 +66,10 @@ tests:
       #   env[26] = SSRF_ALLOWED_HOSTS (always rendered; matches the registry)
       #   env[27] = SSRF_ALLOWED_CIDRS (issue #2018, always rendered)
       #   env[28] = GATEWAY_PROXY_ALLOW_PRIVATE_TARGETS (always rendered)
-      #   env[29] = MY_FLAG       (extraEnv[0])
-      #   env[30] = MY_SECRET_VAR (extraEnv[1])
+      #   env[29] = BUILTIN_PROXY_ALLOWED_QUERY_PARAMS (always rendered;
+      #             matches the registry)
+      #   env[30] = MY_FLAG       (extraEnv[0])
+      #   env[31] = MY_SECRET_VAR (extraEnv[1])
       - equal:
           path: spec.template.spec.containers[0].env[0].name
           value: ENTRA_CLIENT_SECRET
@@ -111,9 +113,12 @@ tests:
           value: GATEWAY_PROXY_ALLOW_PRIVATE_TARGETS
       - equal:
           path: spec.template.spec.containers[0].env[29].name
-          value: MY_FLAG
+          value: BUILTIN_PROXY_ALLOWED_QUERY_PARAMS
       - equal:
           path: spec.template.spec.containers[0].env[30].name
+          value: MY_FLAG
+      - equal:
+          path: spec.template.spec.containers[0].env[31].name
           value: MY_SECRET_VAR
 
   - it: appends extraEnv after the OpenAPI MCP pair when app.openapiMcpEnabled is true
@@ -130,20 +135,24 @@ tests:
       # NOTE: same assumptions as the test above, except app.openapiMcpEnabled=true,
       # which renders two entries after the SSRF allowlist trio (issue #2022):
       #   env[28] = GATEWAY_PROXY_ALLOW_PRIVATE_TARGETS
-      #   env[29] = OPENAPI_MCP_ENABLED
-      #   env[30] = OPENAPI_MCP_INTERNAL_URL
-      #   env[31] = MY_FLAG (extraEnv[0])
+      #   env[29] = BUILTIN_PROXY_ALLOWED_QUERY_PARAMS
+      #   env[30] = OPENAPI_MCP_ENABLED
+      #   env[31] = OPENAPI_MCP_INTERNAL_URL
+      #   env[32] = MY_FLAG (extraEnv[0])
       - equal:
           path: spec.template.spec.containers[0].env[28].name
           value: GATEWAY_PROXY_ALLOW_PRIVATE_TARGETS
       - equal:
           path: spec.template.spec.containers[0].env[29].name
-          value: OPENAPI_MCP_ENABLED
+          value: BUILTIN_PROXY_ALLOWED_QUERY_PARAMS
       - equal:
           path: spec.template.spec.containers[0].env[30].name
-          value: OPENAPI_MCP_INTERNAL_URL
+          value: OPENAPI_MCP_ENABLED
       - equal:
           path: spec.template.spec.containers[0].env[31].name
+          value: OPENAPI_MCP_INTERNAL_URL
+      - equal:
+          path: spec.template.spec.containers[0].env[32].name
           value: MY_FLAG
 
   - it: enables Entra overage recovery with a 300-second positive cache by default
@@ -413,6 +422,15 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "\"SSRF_ALLOWED_HOSTS\" is a reserved variable"
+
+  - it: fails when extraEnv contains BUILTIN_PROXY_ALLOWED_QUERY_PARAMS
+    set:
+      extraEnv:
+        - name: BUILTIN_PROXY_ALLOWED_QUERY_PARAMS
+          value: "tenant"
+    asserts:
+      - failedTemplate:
+          errorPattern: "\"BUILTIN_PROXY_ALLOWED_QUERY_PARAMS\" is a reserved variable"
 
   - it: rejects extraEnv overriding GATEWAY_PROXY_ALLOW_PRIVATE_TARGETS
     set:
