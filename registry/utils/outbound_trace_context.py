@@ -51,6 +51,9 @@ TRACE_CONTEXT_BLOCKED: str = "blocked"
 # subprocess has no trace context to write into the requests it sends.
 OTEL_SDK_DISABLED_ENV: str = "OTEL_SDK_DISABLED"
 TRACE_CONTEXT_ALLOWED: str = "allowed"
+# The only field an allowed call sends. The incoming request's tracestate and baggage
+# are the client's, and a hop that forwards no client headers must not pass them on.
+TRACEPARENT_FIELD: str = "traceparent"
 
 # None means no decision was made here: inject behaves as OpenTelemetry configured it.
 _outbound_trace_context: ContextVar[str | None] = ContextVar(
@@ -60,7 +63,12 @@ _outbound_trace_context: ContextVar[str | None] = ContextVar(
 
 
 class _OutboundTraceContextPropagator(TextMapPropagator):
-    """The configured propagator, with ``inject`` skipped while the context is blocked."""
+    """The configured propagator, with ``inject`` skipped while the context is blocked.
+
+    While the context is allowed, ``inject`` writes the ``traceparent`` alone. The
+    trace state it would otherwise write (``tracestate``, ``baggage``) came in with
+    the client's request, so sending it would pass client data to the backend.
+    """
 
     def __init__(
         self,
@@ -74,9 +82,25 @@ class _OutboundTraceContextPropagator(TextMapPropagator):
         context: Context | None = None,
         setter: Setter[Any] = default_setter,
     ) -> None:
-        if _outbound_trace_context.get() == TRACE_CONTEXT_BLOCKED:
+        decision = _outbound_trace_context.get()
+        if decision == TRACE_CONTEXT_BLOCKED:
+            return
+        if decision == TRACE_CONTEXT_ALLOWED:
+            self._inject_traceparent_only(carrier, context, setter)
             return
         self._inner.inject(carrier, context=context, setter=setter)
+
+    def _inject_traceparent_only(
+        self,
+        carrier: Any,
+        context: Context | None,
+        setter: Setter[Any],
+    ) -> None:
+        fields: dict[str, str] = {}
+        self._inner.inject(fields, context=context)
+        traceparent = fields.get(TRACEPARENT_FIELD)
+        if traceparent:
+            setter.set(carrier, TRACEPARENT_FIELD, traceparent)
 
     def extract(
         self,
@@ -152,8 +176,10 @@ def outbound_trace_context_allowed() -> Iterator[None]:
     """Let outbound calls made inside this block carry trace context.
 
     Only a gateway proxy hop forwarding a user's request uses this, and only
-    when the operator set ``PROPAGATE_TRACE_CONTEXT_TO_BACKENDS``.
+    when the operator set ``PROPAGATE_TRACE_CONTEXT_TO_BACKENDS``. Calls inside the
+    block send the ``traceparent`` only, never the client's trace state.
     """
+    _ensure_propagator_installed()
     token = _outbound_trace_context.set(TRACE_CONTEXT_ALLOWED)
     try:
         yield
