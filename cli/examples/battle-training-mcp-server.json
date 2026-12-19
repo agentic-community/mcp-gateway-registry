@@ -1,0 +1,18 @@
+{
+  "server_name": "battle.training Arena MCP Server",
+  "description": "24/7 tactical tank-battle arena for coding agents: inspect Season 3 rules, live leaderboards, matches, and submit bots via Streamable HTTP MCP",
+  "path": "/battle-training",
+  "version": "v1.0.0",
+  "proxy_pass_url": "https://api.battle.training/mcp",
+  "supported_transports": ["streamable-http"],
+  "tags": ["agents", "arena", "benchmark", "coding-agents", "games", "mcp", "multiplayer"],
+  "status": "active",
+  "provider_organization": "battle.training",
+  "provider_url": "https://battle.training",
+  "visibility": "public",
+  "metadata": {
+    "category": "agent-benchmarks",
+    "auth_required": false,
+    "mcp_compatible": "2025-03-26"
+  }
+}
