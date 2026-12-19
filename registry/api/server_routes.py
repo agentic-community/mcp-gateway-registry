@@ -92,6 +92,7 @@ from ..utils.credential_encryption import (
     encrypt_credential_in_server_dict,
     strip_credentials_from_dict,
 )
+from ..utils.merge_patch import apply_merge_patch
 from ..utils.metadata import (
     flatten_metadata_to_text,
     parse_and_validate_metadata_fields,
@@ -2016,6 +2017,23 @@ def _merge_server_update(
             merged[tag_field] = [t.strip() for t in value.split(",") if t.strip()]
 
     merged["updated_at"] = datetime.now(UTC).isoformat()
+    return merged
+
+
+def _merge_server_patch(
+    existing: dict[str, Any],
+    patch: dict[str, Any],
+) -> dict[str, Any]:
+    """Merge PATCH metadata before the policy gate and check the stored result."""
+    merged = _merge_server_update(existing, patch)
+    if "metadata" in patch:
+        metadata = patch["metadata"]
+        merged["metadata"] = (
+            {} if metadata is None else apply_merge_patch(existing.get("metadata"), metadata)
+        )
+        violation = _metadata_limit_violation(merged["metadata"], existing.get("path", ""))
+        if violation:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=violation)
     return merged
 
 
@@ -7818,6 +7836,10 @@ async def patch_server_endpoint(
 ):
     """Apply an RFC 7396 JSON Merge Patch to a server's metadata.
 
+    Nested metadata objects merge. Set a key to null to remove it or set
+    metadata to null to clear all keys. Both the patch and the merged
+    metadata must fit the metadata limits.
+
     Only fields explicitly supplied are changed. Registrant-only fields
     are rejected by the ServerCardPatch validator before this handler
     runs; this handler additionally re-pins them defensively.
@@ -7922,7 +7944,7 @@ async def patch_server_endpoint(
                 user_context,
             )
 
-    merged = _merge_server_update(existing, patch_dict)
+    merged = _merge_server_patch(existing, patch_dict)
 
     gate_result = await check_registration_gate(
         asset_type="server",

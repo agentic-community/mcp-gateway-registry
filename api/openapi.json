@@ -3635,7 +3635,7 @@
           "Server Management"
         ],
         "summary": "Patch Server Endpoint",
-        "description": "Apply an RFC 7396 JSON Merge Patch to a server's metadata.\n\nOnly fields explicitly supplied are changed. Registrant-only fields\nare rejected by the ServerCardPatch validator before this handler\nruns; this handler additionally re-pins them defensively.\n\nAuth/credential mutation goes through\nPATCH /api/servers/{path}/auth-credential.",
+        "description": "Apply an RFC 7396 JSON Merge Patch to a server's metadata.\n\nNested metadata objects merge. Set a key to null to remove it or set\nmetadata to null to clear all keys. Both the patch and the merged\nmetadata must fit the metadata limits.\n\nOnly fields explicitly supplied are changed. Registrant-only fields\nare rejected by the ServerCardPatch validator before this handler\nruns; this handler additionally re-pins them defensively.\n\nAuth/credential mutation goes through\nPATCH /api/servers/{path}/auth-credential.",
         "operationId": "patch_server_endpoint_api_servers__path__patch",
         "parameters": [
           {
