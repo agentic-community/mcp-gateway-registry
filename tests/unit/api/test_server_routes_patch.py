@@ -10,10 +10,12 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from registry.api.server_routes import router
+from registry.api.server_routes import _merge_server_patch, _merge_server_update, router
+from registry.schemas.server_update_models import ServerCardPatch
+from registry.utils.metadata_limits import MAX_METADATA_BYTES
 
 # =============================================================================
 # FIXTURES
@@ -92,6 +94,45 @@ def _gate_allow() -> MagicMock:
 # =============================================================================
 # Tests
 # =============================================================================
+
+
+@pytest.mark.unit
+@pytest.mark.api
+@pytest.mark.servers
+class TestServerMetadataPatch:
+    def test_merge_preserves_siblings_and_removes_null_keys(self):
+        stored = {"owner": "alice", "labels": {"keep": 1, "drop": 2}, "regions": ["east"]}
+        patch = ServerCardPatch(metadata={"labels": {"drop": None}, "regions": ["west"]})
+        merged = _merge_server_patch({"metadata": stored}, patch.model_dump(exclude_unset=True))
+
+        assert merged["metadata"] == {
+            "owner": "alice",
+            "labels": {"keep": 1},
+            "regions": ["west"],
+        }
+        assert stored["labels"] == {"keep": 1, "drop": 2}
+
+    @pytest.mark.parametrize("value, expected", [({}, {"owner": "alice"}), (None, {})])
+    def test_empty_object_and_null(self, value, expected):
+        merged = _merge_server_patch({"metadata": {"owner": "alice"}}, {"metadata": value})
+        assert merged["metadata"] == expected
+
+    def test_rejects_oversized_result_of_two_valid_documents(self):
+        value = "x" * (MAX_METADATA_BYTES // 2)
+        patch = ServerCardPatch(metadata={"second": value})
+        with pytest.raises(HTTPException) as exc:
+            _merge_server_patch(
+                {"metadata": {"first": value}}, patch.model_dump(exclude_unset=True)
+            )
+        assert exc.value.status_code == 422
+        assert str(MAX_METADATA_BYTES) in exc.value.detail
+
+    def test_omitted_metadata_skips_limits_and_put_replaces(self):
+        existing = {"metadata": {"legacy": "x" * MAX_METADATA_BYTES}}
+        patched = _merge_server_patch(existing, {"description": "new"})
+        assert patched["metadata"] == existing["metadata"]
+        replaced = _merge_server_update(existing, {"metadata": {"team": "payments"}})
+        assert replaced["metadata"] == {"team": "payments"}
 
 
 @pytest.mark.unit
@@ -467,6 +508,7 @@ class TestServerPatch:
 
     def test_patch_calls_server_service_update_server(self, client):
         existing = _existing()
+        existing["metadata"] = {"owner": "alice", "old": True}
         with (
             patch("registry.api.server_routes.server_service") as svc,
             patch(
@@ -484,13 +526,15 @@ class TestServerPatch:
 
             client.patch(
                 "/servers/test-server",
-                json={"description": "patched"},
+                json={"description": "patched", "metadata": {"old": None, "team": "payments"}},
             )
 
         svc.update_server.assert_called_once()
         called_path, called_dict = svc.update_server.call_args[0]
         assert called_path == "/test-server"
         assert called_dict["description"] == "patched"
+        assert called_dict["metadata"] == {"owner": "alice", "team": "payments"}
+        assert svc.update_server.call_args.kwargs["updated_fields"] == ["description", "metadata"]
 
     def test_patch_write_is_scoped_to_supplied_fields(self, client):
         """Only client-supplied fields are persisted.
