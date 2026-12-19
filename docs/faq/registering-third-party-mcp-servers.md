@@ -21,6 +21,7 @@ Ready-to-use registration files are provided under
 | Atlassian | [`atlassian-mcp-server.json`](../../cli/examples/atlassian-mcp-server.json) | `https://mcp.atlassian.com/v1/mcp` |
 | Atlassian Rovo MCP (v2) | [`atlassian-rovo-mcp-server.json`](../../cli/examples/atlassian-rovo-mcp-server.json) | `https://mcp.atlassian.com/v2/mcp` |
 | Salesforce Headless 360 (Beta) | [`salesforce-headless-360.json`](../../cli/examples/salesforce-headless-360.json) | `https://api.salesforce.com/platform/mcp/v1/platform/headless-360` |
+| Floo | [`floo-mcp-server.json`](../../cli/examples/floo-mcp-server.json) | `https://api.getfloo.com/mcp` |
 
 The `proxy_pass_url` values point at the third-party SaaS-hosted MCP endpoints.
 **Edit these as needed** — if you run a self-hosted version of one of these MCP
@@ -125,6 +126,29 @@ claude mcp add --transport http com-github-github-mcp-server \
 card generates the exact command for your deployment.) You are good to go — the
 assistant sees the server's real tools, and the gateway injects your vaulted
 per-user token on every call.
+
+## Floo
+
+Floo differs from the servers above: it does not require per-user egress OAuth.
+Its remote MCP server also supports OAuth, but the simplest setup is a static
+Bearer token, the user's Floo API key, so there is no egress OAuth
+configuration and no 3LO consent step. The registration file
+`cli/examples/floo-mcp-server.json` sets `auth_scheme: "bearer"` and an
+`Authorization: Bearer $FLOO_KEY` header; set `FLOO_KEY` in the gateway's
+environment to the Floo API key. Floo exposes 40 tools for building and running
+production web apps (hosting, Postgres, auth, scheduled jobs and storage),
+including `list_orgs`, `list_apps`, `create_app`, `plan_deploy`,
+`list_deploys`, `get_logs` and `set_env_var`.
+
+Register it the usual way:
+
+```bash
+uv run python api/registry_management.py --registry-url http://localhost --token-file .token \
+  register --config cli/examples/floo-mcp-server.json
+```
+
+Note `append_mcp_path` is `false` in the registration file, because
+`proxy_pass_url` already ends in the `/mcp` transport segment.
 
 ## Salesforce Headless 360 (Beta)
 
