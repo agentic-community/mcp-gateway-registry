@@ -8632,6 +8632,40 @@ def _unsupported_content_encodings(
     return unsupported
 
 
+def _generic_undecodable_reply(
+    upstream_headers: Mapping[str, str],
+    echo_forms: tuple[bytes, ...],
+    outbound_url: str,
+) -> str | None:
+    """Name the content codings that would hide an echoed credential from redaction.
+
+    When the generic hop attached a stored credential (``echo_forms`` is not
+    empty), it reads the reply decoded so the redactor can find an echoed copy.
+    A coding httpx cannot decode leaves the body compressed: the redactor would
+    scan compressed bytes and miss the credential, and the hop drops
+    Content-Encoding, so the client could still decompress it. Such a reply must
+    be refused before its body is read. A hop with no stored credential forwards
+    the body as it came and needs no check.
+
+    Returns:
+        The unsupported codings joined by commas, or None when the reply is safe.
+    """
+    if not echo_forms:
+        return None
+    unsupported = _unsupported_content_encodings(
+        _get_header_ci(upstream_headers, "content-encoding")
+    )
+    if not unsupported:
+        return None
+    logger.error(
+        "generic_proxy: upstream %s returned unsupported Content-Encoding (%s) on a "
+        "hop with a stored credential; refusing the reply so redaction cannot be bypassed",
+        redact_url(outbound_url),
+        ",".join(unsupported),
+    )
+    return ",".join(unsupported)
+
+
 async def _read_bounded(
     response: httpx.Response,
     max_bytes: int,
@@ -11254,6 +11288,10 @@ _GENERIC_PROXY_METHODS: list[str] = ["GET", "POST", "PUT", "PATCH", "DELETE", "H
 # Policy, X-Frame-Options and other framing/policy headers — an arbitrary proxied
 # backend must NOT dictate cookie or security policy on the gateway origin. Stored
 # lowercase; matched case-insensitively. Adding an entry is security-relevant.
+# The 502 detail when a generic upstream replies in a coding the hop cannot decode
+# while a stored credential is attached (see _generic_undecodable_reply).
+_GENERIC_UNDECODABLE_DETAIL: str = "Upstream returned an unsupported content encoding"
+
 _FORWARDED_GENERIC_RESPONSE_HEADERS: frozenset[str] = frozenset(
     {
         "location",
@@ -11943,6 +11981,12 @@ async def _generic_proxy_streaming(
         await _cleanup()
         raise
 
+    if _generic_undecodable_reply(upstream_response.headers, echo_forms, outbound_url):
+        await _cleanup()
+        record_generic_proxy_stream_outcome("upstream_error")
+        _record_hop_outcome("upstream_error")
+        raise HTTPException(status_code=502, detail=_GENERIC_UNDECODABLE_DETAIL)
+
     status_code = upstream_response.status_code
     content_type = upstream_response.headers.get("content-type", "application/octet-stream")
     response_headers = _select_forwarded_generic_response_headers(
@@ -12208,6 +12252,11 @@ async def generic_proxy(
                         content=request_body,
                         headers=forward_headers,
                     ) as upstream_response:
+                        if _generic_undecodable_reply(
+                            upstream_response.headers, echo_forms, outbound_url
+                        ):
+                            _record_hop_outcome("upstream_error")
+                            raise HTTPException(status_code=502, detail=_GENERIC_UNDECODABLE_DETAIL)
                         body_bytes = await _read_bounded(upstream_response, max_body_bytes)
                         status_code = upstream_response.status_code
                         content_type = upstream_response.headers.get(
