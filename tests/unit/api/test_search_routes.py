@@ -1421,6 +1421,37 @@ class TestEndpointUrlAppendMcpPath:
             for exact, location in locations
         ), f"{request_path} is not served by any of {locations}"
 
+    @pytest.mark.parametrize("redact", [False, True])
+    @pytest.mark.parametrize("path", ["/api/auth/me", "/validate/"])
+    def test_root_endpoint_at_template_exact_location_has_no_url(self, path, redact):
+        """nginx serves a template exact location from its own route (issue
+        #2104), so a root-endpoint server there gets no endpoint_url rather than
+        one that reaches the gateway's auth endpoint."""
+        with self._with_gateway():
+            url = _compute_endpoint_url(
+                path=path,
+                proxy_pass_url=None,
+                mcp_endpoint=None,
+                base_url=self.BASE,
+                redact_backend_urls=redact,
+                append_mcp_path=False,
+            )
+
+        assert url is None
+
+    def test_template_exact_location_keeps_url_with_mcp_suffix(self):
+        """With the /mcp suffix the URL is under the server's prefix location."""
+        with self._with_gateway():
+            url = _compute_endpoint_url(
+                path="/api/auth/me",
+                proxy_pass_url=None,
+                mcp_endpoint=None,
+                base_url=self.BASE,
+                append_mcp_path=None,
+            )
+
+        assert url == "https://gw.example.com/api/auth/me/mcp"
+
     @pytest.fixture
     def root_endpoint_server_info(self):
         """get_server_info for a server registered with append_mcp_path=False."""
