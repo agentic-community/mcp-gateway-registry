@@ -194,3 +194,25 @@ class TestIncompleteBackendOAuthIsNamed:
         assert service.server_health_status["/other-srv"] != (
             "unhealthy: backend OAuth not configured"
         )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_immediate_health_check_names_unconfigured_backend_oauth():
+    from unittest.mock import patch
+
+    service = HealthMonitoringService()
+    server_info = {
+        "deployment": "remote",
+        "proxy_pass_url": "https://upstream.example.com/mcp",
+        "auth_scheme": "oauth",
+        "backend_oauth": {},
+    }
+    with patch(
+        "registry.services.server_service.server_service.get_server_info",
+        AsyncMock(return_value=server_info),
+    ):
+        status, checked_at = await service.perform_immediate_health_check("/oauth-srv")
+
+    assert status == "unhealthy: backend OAuth not configured"
+    assert checked_at is not None

@@ -1564,7 +1564,10 @@ async def test_health_service_check_single_service_generic_error(health_service,
     ):
         await health_service._check_single_service(mock_client, service_path, mock_server_info)
 
-        assert "error: ValueError" in health_service.server_health_status[service_path]
+        assert (
+            health_service.server_health_status[service_path]
+            == HealthStatus.UNHEALTHY_ENDPOINT_CHECK_FAILED
+        )
 
 
 @pytest.mark.unit
