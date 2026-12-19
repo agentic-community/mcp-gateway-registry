@@ -132,6 +132,17 @@ spec:
               value: {{ .Values.metrics.exporterPrometheusHost | default "0.0.0.0" | quote }}
             - name: OTEL_EXPORTER_PROMETHEUS_PORT
               value: {{ .Values.metrics.exporterPrometheusPort | default "9464" | quote }}
+            {{- /* IDE OAuth client for the connect command mcpgw gives agents.
+                   Set the same values as registry.app.ideOauthClientId and
+                   registry.app.ideOauthCallbackPort. Rendered only when set. */}}
+            {{- if .Values.app.ideOauthClientId }}
+            - name: IDE_OAUTH_CLIENT_ID
+              value: {{ .Values.app.ideOauthClientId | quote }}
+            {{- if .Values.app.ideOauthCallbackPort }}
+            - name: IDE_OAUTH_CALLBACK_PORT
+              value: {{ .Values.app.ideOauthCallbackPort | toString | quote }}
+            {{- end }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

@@ -31,6 +31,12 @@ app:
   # load balancing without any further configuration. OIDC is not currently
   # wired through the chart; see issue #895.
   replicas: 1
+  # IDE OAuth login. Set to the same values as registry.app.ideOauthClientId
+  # and registry.app.ideOauthCallbackPort so the `claude mcp add` command
+  # mcpgw gives agents carries --client-id/--callback-port like the
+  # registry's Connect dialog. Needed when the IdP has no anonymous DCR.
+  ideOauthClientId: ""
+  ideOauthCallbackPort: 0
   envSecretName: mcpgw-secret
   existingSecret: "" # If set, use this existing secret instead of creating one
   port: 8000
