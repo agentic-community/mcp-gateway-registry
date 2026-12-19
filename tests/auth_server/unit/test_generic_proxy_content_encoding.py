@@ -207,3 +207,31 @@ class TestHelper:
             {"content-encoding": UNDECODABLE}, (), "https://backend.example/"
         )
         assert result is None
+
+
+class TestUndecodedReplyKeepsItsEncoding:
+    """Without a stored credential, a body httpx could not decode keeps its Content-Encoding."""
+
+    def test_buffered_undecodable_reply_keeps_content_encoding(self) -> None:
+        response, _ = _buffered(UNDECODABLE, stored_credential=False)
+        assert response.status_code == 200
+        assert response.headers.get("content-encoding") == UNDECODABLE
+
+    def test_buffered_decodable_reply_drops_content_encoding(self) -> None:
+        # httpx decodes gzip, so the body is plain by the time the hop answers.
+        response, _ = _buffered("gzip", stored_credential=False)
+        assert "content-encoding" not in response.headers
+
+    @pytest.mark.parametrize(
+        ("encoding", "expected"),
+        [
+            (None, {}),
+            ("gzip", {}),
+            ("identity", {}),
+            ("compress", {"Content-Encoding": "compress"}),
+            ("gzip, compress", {"Content-Encoding": "gzip, compress"}),
+        ],
+    )
+    def test_helper(self, encoding: str | None, expected: dict) -> None:
+        headers = {"Content-Encoding": encoding} if encoding else {}
+        assert server_module._generic_undecoded_encoding_header(headers) == expected
