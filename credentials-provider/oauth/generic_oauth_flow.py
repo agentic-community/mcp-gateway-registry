@@ -1049,7 +1049,7 @@ def interactive_configuration() -> dict[str, Any]:
             )
             suggested_redirect = f"http://{public_ip}:{DEFAULT_REDIRECT_PORT}/callback"
             print(f"Suggested (for remote access): {suggested_redirect}")
-        except:
+        except Exception:
             suggested_redirect = f"http://localhost:{DEFAULT_REDIRECT_PORT}/callback"
             print(f"Default (localhost): {suggested_redirect}")
 
