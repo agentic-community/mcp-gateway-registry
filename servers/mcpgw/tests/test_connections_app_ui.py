@@ -380,7 +380,7 @@ async function runTests() {
   for (const badUrl of [
     "http://evil.example.com/phish",
     "javascript:alert(1)",
-    "https://user:pass@gw.example.com/oauth2/egress/connect?server=%2Fdemo",
+    "https://user:pass@gw.example.com/oauth2/egress/connect?server=%2Fdemo", // pragma: allowlist secret
   ]) {
     const h = createHarness();
     await h.boot({}, [conn({ status: "not_connected", connect_url: badUrl })]);
