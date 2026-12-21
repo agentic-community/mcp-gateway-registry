@@ -44,6 +44,21 @@ from common.observability.meters import (
 from common.observability.meters import (
     egress_forward_proxy_requests_total as egress_forward_proxy_requests_total,
 )
+from common.observability.meters import (
+    rate_limit_backend_duration_ms as rate_limit_backend_duration_ms,
+)
+from common.observability.meters import (
+    rate_limit_checks_total as rate_limit_checks_total,
+)
+from common.observability.meters import (
+    rate_limit_errors_total as rate_limit_errors_total,
+)
+from common.observability.meters import (
+    rate_limit_quarantine_denied_total as rate_limit_quarantine_denied_total,
+)
+from common.observability.meters import (
+    rate_limit_throttled_total as rate_limit_throttled_total,
+)
 from common.observability.otel import get_meter
 
 logger = logging.getLogger(__name__)
@@ -115,79 +130,6 @@ tool_fetch_duration_ms = _meter.create_histogram(
 health_check_total = _meter.create_counter(
     name="health_check_total",
     description="Health check probe count",
-    unit="1",
-)
-
-
-# =============================================================================
-# Rate limiting (issue #295)
-#
-# Bounded labels only: axis (caller/target), entity_type (small allowlist),
-# window_seconds (distinct configured windows), backend/op. NEVER the subject
-# name (user/client/server/tool) -- that is unbounded. Per-entity-name
-# attribution lives in the WARNING log and the /api/rate-limits/status endpoint.
-# =============================================================================
-
-rate_limit_throttled_total = _meter.create_counter(
-    name="mcpgw_rate_limit_throttled_total",
-    description="Times an axis entity was throttled (a gate denied a request)",
-    unit="1",
-)
-
-rate_limit_checks_total = _meter.create_counter(
-    name="mcpgw_rate_limit_checks_total",
-    description="Total rate-limit gate checks (denominator for a throttle rate)",
-    unit="1",
-)
-
-rate_limit_errors_total = _meter.create_counter(
-    name="mcpgw_rate_limit_errors_total",
-    description="Rate-limit backend errors (fail-open events)",
-    unit="1",
-)
-
-rate_limit_backend_duration_ms = _meter.create_histogram(
-    name="mcpgw_rate_limit_backend_duration",
-    description="Per-op latency of the rate-limit counter-store round trip",
-    unit="ms",
-)
-
-rate_limit_quarantine_denied_total = _meter.create_counter(
-    name="mcpgw_rate_limit_quarantine_denied_total",
-    description="Requests dropped because a caller or target is quarantined (kill-switch)",
-    unit="1",
-)
-
-
-def _quarantine_members_callback(options: Any) -> Any:
-    """ObservableGauge: current member count of each reserved quarantine group.
-
-    Runs on the metrics-export cycle (NOT the request path). Each replica reports
-    the same DB-backed ``count_documents`` per reserved group, so the gauge is
-    correct across replicas. Bounded labels (only the fixed group name).
-    """
-    try:
-        from common.rate_limiting.memberships_repository import (
-            get_shared_memberships_repo,
-        )
-        from common.rate_limiting.models import (
-            QUARANTINE_CALLER_GROUP,
-            QUARANTINE_TARGET_GROUP,
-        )
-
-        repo = get_shared_memberships_repo()
-        for group in (QUARANTINE_CALLER_GROUP, QUARANTINE_TARGET_GROUP):
-            count = repo.count_group_members_cached(group)
-            yield metrics.Observation(count, {"group": group})
-    except Exception as exc:  # pragma: no cover - defensive; never break export
-        logger.debug(f"quarantine_members callback failed: {exc}")
-        return
-
-
-_meter.create_observable_gauge(
-    name="mcpgw_rate_limit_quarantine_members",
-    callbacks=[_quarantine_members_callback],
-    description="Current members in each rate-limit quarantine (kill-switch) group",
     unit="1",
 )
 
