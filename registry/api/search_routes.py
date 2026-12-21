@@ -30,6 +30,7 @@ from ..services.server_service import server_service
 from ..services.tool_blocks import blocked_names_for, hide_blocked_tools
 from ..services.virtual_server_service import get_virtual_server_service
 from ..utils.metadata import parse_and_validate_metadata_fields, project_metadata
+from ..utils.url_guard import TEMPLATE_EXACT_LOCATIONS
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +130,7 @@ def _gateway_endpoint_url(
     base_url: str,
     path: str,
     append_mcp_path: bool | None,
-) -> str:
+) -> str | None:
     """Build the public gateway URL a client connects to for a server.
 
     The ``/mcp`` transport suffix follows the server's ``append_mcp_path`` the
@@ -137,11 +138,24 @@ def _gateway_endpoint_url(
     Connect URL do: appended unless the flag is explicitly ``False``.
     Root-endpoint servers set it ``False``, and appending the suffix to theirs
     yields a URL that does not serve MCP.
+
+    Returns None for a root-endpoint server whose bare path is one of the nginx
+    template's exact-match locations: nginx serves that URI from the template's
+    own route and renders no location for the server there, so the URL would
+    not reach the server.
     """
     clean_path = path.rstrip("/")
     if not clean_path.startswith("/"):
         clean_path = f"/{clean_path}"
     if append_mcp_path is False:
+        if clean_path in TEMPLATE_EXACT_LOCATIONS:
+            logger.warning(
+                "No endpoint_url for root-endpoint server %r: the nginx template "
+                "serves '%s' itself, so the bare path does not reach the server.",
+                path,
+                clean_path,
+            )
+            return None
         return f"{base_url}{clean_path}"
     return f"{base_url}{clean_path}/mcp"
 

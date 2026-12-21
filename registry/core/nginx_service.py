@@ -43,6 +43,7 @@ from registry.utils.tool_schema import (
 )
 from registry.utils.tool_schema import stored_input_schema
 from registry.utils.url_guard import (
+    TEMPLATE_EXACT_LOCATIONS,
     is_builtin_airegistry_tools_target,
     validate_proxy_pass_url,
     validate_server_path,
@@ -116,23 +117,6 @@ AGENT_ROUTE_PREFIX: str = "/agent"
 # location block for it.
 PROXY_ROUTE_PREFIXES: frozenset[str] = frozenset(
     {AGENT_ROUTE_PREFIX.strip("/"), "virtual", "gateway"}
-)
-
-# Exact-match locations the bundled templates (docker/nginx_rev_proxy_*.conf)
-# declare themselves, without their {{ROOT_PATH}} prefix. A root-endpoint
-# server's bare-path `location =` block must never duplicate one: nginx refuses
-# to load a config with two identical exact-match locations, so a single server
-# registered at such a path would take the whole gateway config down.
-TEMPLATE_EXACT_LOCATIONS: frozenset[str] = frozenset(
-    {
-        "/502.html",
-        "/_egress_internal/egress-token",
-        "/_egress_internal/generic-upstream-headers",
-        "/api/auth/me",
-        "/favicon.ico",
-        "/oauth2/egress/callback",
-        "/validate",
-    }
 )
 
 # Agent path and backend url come from registry data and are interpolated into
