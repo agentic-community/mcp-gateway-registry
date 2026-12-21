@@ -12,7 +12,6 @@ import asyncio
 import sys
 import types
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -43,7 +42,6 @@ import servers.mcpgw.server as mcpgw_server  # noqa: E402
 
 CALLER_TOKEN: str = "caller-token"
 GATEWAY: str = "https://gw.example.com"
-FIXED_NOW: datetime = datetime(2026, 12, 21, 12, 0, 0, tzinfo=UTC)
 
 AVAILABLE: list[dict] = [
     {
@@ -169,7 +167,6 @@ async def _call(
     *,
     ctx: MagicMock | None = None,
     registry_url: str = "http://registry",
-    now: datetime = FIXED_NOW,
     **kwargs,
 ) -> dict:
     """Call a Connections tool with the fake registry and service credentials configured.
@@ -179,10 +176,6 @@ async def _call(
     """
     m2m = MagicMock()
     m2m.get_token = AsyncMock(return_value="m2m-token")
-    original_connection_rows = mcpgw_server.connection_rows
-
-    def _clocked_rows(servers, conns):
-        return original_connection_rows(servers, conns, now=now)
 
     async with registry.client() as client:
         with (
@@ -191,7 +184,6 @@ async def _call(
             patch.object(mcpgw_server, "REGISTRY_API_TOKEN", "static-service-token"),
             patch.object(mcpgw_server, "_m2m_manager", m2m),
             patch.object(mcpgw_server, "REGISTRY_EXTERNAL_URL", GATEWAY),
-            patch.object(mcpgw_server, "connection_rows", side_effect=_clocked_rows),
         ):
             tool = getattr(mcpgw_server, tool_name)
             return await tool(ctx=ctx or _caller_ctx(), **kwargs)
@@ -253,38 +245,10 @@ class TestManageConnections:
             "connect_url": f"{GATEWAY}/oauth2/egress/connect?server=%2Fatlassian",
         }
 
-    @pytest.mark.parametrize(
-        ("expires_at", "expected_status"),
-        [
-            ("2026-12-21T11:59:59Z", "needs_reconnect"),
-            ("2026-12-21T12:00:00Z", "needs_reconnect"),
-            ("2026-12-21T11:00:00", "needs_reconnect"),
-            ("2026-12-21T12:00:01Z", "connected"),
-            (None, "connected"),
-            ("", "connected"),
-            ("not-a-timestamp", "needs_reconnect"),
-            (12345, "needs_reconnect"),
-        ],
-    )
-    async def test_expiration_maps_status_with_controlled_clock(
-        self,
-        expires_at,
-        expected_status,
-    ):
-        conns = [
-            {
-                "provider": "atlassian",
-                "server_path": "/atlassian",
-                "status": "active",
-                "expires_at": expires_at,
-            }
-        ]
-
-        result = await _call("manage_connections", _Registry(connections=conns))
-
-        assert _row(result, "/atlassian")["status"] == expected_status
-
-    async def test_expired_connection_includes_sign_in_link_in_summary(self):
+    async def test_active_entry_with_past_expires_at_stays_connected(self):
+        # expires_at is the access token's expiry; the registry refreshes it
+        # lazily on vend when a refresh token is stored, so an active entry
+        # with a past expires_at is still connected rather than needs_reconnect.
         conns = [
             {
                 "provider": "atlassian",
@@ -296,10 +260,10 @@ class TestManageConnections:
 
         result = await _call("manage_connections", _Registry(connections=conns))
 
-        assert (
-            f"- Atlassian (/atlassian): needs_reconnect. Sign in: "
-            f"{GATEWAY}/oauth2/egress/connect?server=%2Fatlassian"
-        ) in result["summary"]
+        row = _row(result, "/atlassian")
+        assert row["status"] == "connected"
+        assert row["expires_at"] == "2020-01-01T00:00:00Z"
+        assert "- Atlassian (/atlassian): connected" in result["summary"]
 
     async def test_calls_registry_as_the_caller_not_the_service(self):
         registry = _Registry()

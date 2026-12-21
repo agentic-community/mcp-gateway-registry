@@ -18,7 +18,6 @@ HTML once from disk.
 """
 
 import re
-from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, TypedDict
@@ -108,61 +107,31 @@ def _connection_key(
     return (provider, server_path)
 
 
-def _is_expired(
-    expires_at: Any,
-    now: datetime,
-) -> bool:
-    """Return True when a non-empty expires_at timestamp is at/before ``now`` or invalid.
-
-    A missing or empty ``expires_at`` represents a long-lived token with no
-    recorded expiry and is not treated as expired. A non-empty value that
-    cannot be parsed fails closed as expired so the user is offered reconnect.
-    """
-    if expires_at is None or expires_at == "":
-        return False
-    if not isinstance(expires_at, str):
-        return True
-    try:
-        parsed = datetime.fromisoformat(expires_at)
-    except ValueError:
-        return True
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed <= now
-
-
 def _resolve_status(
     connection: dict[str, Any] | None,
-    *,
-    now: datetime,
 ) -> ConnectionStatus:
     """Map a vault entry (or absence of one) to the row's connection status.
 
-    Matches the registry web UI's connect dialog: a missing entry is
-    ``not_connected``; an entry whose status is not ``active`` or whose
-    ``expires_at`` is in the past is ``needs_reconnect``.
+    Status comes from the vault entry alone: no entry is ``not_connected``,
+    ``active`` is ``connected``, and ``refresh_failed`` or any other status is
+    ``needs_reconnect``. ``expires_at`` is not checked because the registry
+    refreshes expired access tokens lazily on vend when a refresh token is
+    stored.
     """
     if connection is None:
         return STATUS_NOT_CONNECTED
     raw_status = connection.get("status")
-    mapped = (
-        VAULT_STATUS_TO_ROW_STATUS.get(raw_status, STATUS_NEEDS_RECONNECT)
-        if isinstance(raw_status, str)
-        else STATUS_NEEDS_RECONNECT
-    )
-    if mapped == STATUS_CONNECTED and _is_expired(connection.get("expires_at"), now):
-        return STATUS_NEEDS_RECONNECT
-    return mapped
+    if isinstance(raw_status, str):
+        return VAULT_STATUS_TO_ROW_STATUS.get(raw_status, STATUS_NEEDS_RECONNECT)
+    return STATUS_NEEDS_RECONNECT
 
 
 def _connection_row(
     server: OAuthServerEntry,
     connection: dict[str, Any] | None,
-    *,
-    now: datetime,
 ) -> ConnectionRow:
     """Build one row from an oauth_user server and the caller's vault entry, if any."""
-    status = _resolve_status(connection, now=now)
+    status = _resolve_status(connection)
     entry = connection or {}
     connect_url = server["connect_url"]
     safe_connect_url = connect_url if is_safe_sign_in_url(connect_url) else ""
@@ -273,8 +242,6 @@ def is_reachable_oauth_server(
 def connection_rows(
     servers: list[OAuthServerEntry],
     connections: Any,
-    *,
-    now: datetime | None = None,
 ) -> list[ConnectionRow]:
     """Join oauth_user servers with the caller's vault entries.
 
@@ -285,7 +252,6 @@ def connection_rows(
     Args:
         servers: The output of ``per_user_oauth_servers``.
         connections: The parsed ``GET /api/egress-auth/connections`` body.
-        now: Optional UTC reference clock for expiry checks (defaults to now).
 
     Returns:
         One row per server, in the order the registry listed the servers.
@@ -295,9 +261,6 @@ def connection_rows(
     """
     if not isinstance(connections, list):
         raise ValueError("Registry returned an unexpected connections response")
-    clock = now if now is not None else datetime.now(UTC)
-    if clock.tzinfo is None:
-        clock = clock.replace(tzinfo=UTC)
 
     by_key: dict[ConnectionKey, dict[str, Any]] = {}
     for conn in connections:
@@ -311,7 +274,6 @@ def connection_rows(
         _connection_row(
             server,
             by_key.get((server["provider"], server["server_path"])),
-            now=clock,
         )
         for server in servers
     ]

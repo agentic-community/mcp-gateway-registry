@@ -167,7 +167,7 @@ Show which per-user OAuth servers (egress mode `oauth_user`) the caller has conn
 
 Requires per-user egress authentication (`EGRESS_AUTH_ENABLED=true`) on the registry. If it is disabled, the tool fails with HTTP 404. Clients that support [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) and allow `resources/read` on `airegistry-tools` render the Connections panel (`ui://airegistry/connections`). From the panel the user opens each server's sign-in page in the browser using the same gateway account, and the row updates once consent completes. The panel can also disconnect a server. Other clients receive the same JSON payload with a plain-text `summary` containing one sign-in link per server that is not connected.
 
-Row status matches the web UI's connect dialog: a missing vault entry is `not_connected`, a failed refresh or an `expires_at` timestamp in the past is `needs_reconnect`, and an active unexpired (or non-expiring) entry is `connected`. Note that the gateway may still refresh an expired access token automatically on the next tool call when a refresh token is stored.
+Row status comes from the vault entry: no entry is `not_connected`, an `active` entry is `connected`, and a failed refresh or any other status is `needs_reconnect`. `expires_at` is the access token's expiry and is informational. The gateway refreshes an expired access token on the next tool call when a refresh token is stored.
 
 The tool calls the registry with the caller's own token, never `REGISTRY_API_TOKEN` or the M2M token, because these routes answer for whoever is signed in. It reads `GET /api/egress-auth/available-servers` and `GET /api/egress-auth/connections`, the same data as the web UI's connect dialog.
 
