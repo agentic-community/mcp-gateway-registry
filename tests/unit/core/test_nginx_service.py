@@ -18,6 +18,7 @@ from registry.constants import HealthStatus
 from registry.core import nginx_service as nginx_module
 from registry.core.nginx_service import NginxConfigService
 from registry.exceptions import UrlValidationError
+from registry.utils import url_guard
 
 # Capture the real write-validate-promote helpers before the autouse fixture
 # stubs the module attributes, so the dedicated validation tests can exercise
@@ -456,6 +457,47 @@ async def test_get_additional_server_names_fallback_empty(nginx_service):
                 result = await nginx_service.get_additional_server_names()
 
                 assert result == ""
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_get_additional_server_names_metadata_probes_ignore_proxy_env(nginx_service):
+    """Both metadata probes use the direct instance-metadata client, never the env proxy."""
+    env = {
+        "ECS_CONTAINER_METADATA_URI": "http://169.254.170.2/v4/test",
+        "HTTP_PROXY": "http://corp-proxy.internal:3128",
+    }
+    with patch.dict("os.environ", env, clear=True):
+        with patch("httpx.AsyncClient") as mock_async_client:
+            mock_async_client.return_value.__aenter__.return_value.put.side_effect = (
+                httpx.ConnectError("No connection")
+            )
+            mock_async_client.return_value.__aenter__.return_value.get.side_effect = (
+                httpx.ConnectError("No connection")
+            )
+            with patch("subprocess.run", side_effect=Exception("Command failed")):
+                await nginx_service.get_additional_server_names()
+
+    assert mock_async_client.call_count == 2
+    for call in mock_async_client.call_args_list:
+        assert call.kwargs["trust_env"] is False
+        assert isinstance(call.kwargs["transport"], url_guard._InstanceMetadataAsyncTransport)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_get_additional_server_names_refuses_a_non_metadata_ecs_uri(nginx_service):
+    """An ECS metadata URI that is not the metadata address is refused, not fetched."""
+    env = {"ECS_CONTAINER_METADATA_URI": "http://attacker.example/v4/test", "POD_IP": "10.9.8.7"}
+    with (
+        patch.dict("os.environ", env, clear=True),
+        patch.object(httpx.AsyncHTTPTransport, "handle_async_request") as direct,
+    ):
+        result = await nginx_service.get_additional_server_names()
+
+    assert result == "10.9.8.7"
+    for call in direct.call_args_list:
+        assert call.args[0].url.host == "169.254.169.254"
 
 
 # =============================================================================

@@ -18,6 +18,7 @@ from registry.utils.url_guard import (
     post_with_reconnect,
     shared_guarded_async_client,
     shared_plain_async_client,
+    shared_plain_client,
 )
 
 
@@ -131,6 +132,124 @@ async def test_rebuilds_after_close():
     assert not b.is_closed
 
 
+# ---------------------------------------------------------------------------
+# Pooled clients carry no shared request state.
+# ---------------------------------------------------------------------------
+
+
+def _pooled_clients() -> list[httpx.AsyncClient]:
+    return [
+        shared_plain_async_client(),
+        shared_guarded_async_client(profile=PROXY_PROFILE),
+    ]
+
+
+@pytest.mark.parametrize(
+    "attribute,value",
+    [
+        ("headers", {"Authorization": "Bearer leaked"}),
+        ("auth", ("user", "password")),
+        ("cookies", {"sid": "leaked"}),
+        ("params", {"api_key": "leaked"}),
+        ("base_url", "https://other.example"),
+        ("event_hooks", {"request": [], "response": []}),
+        ("timeout", 99.0),
+        ("follow_redirects", True),
+        ("max_redirects", 50),
+    ],
+)
+async def test_pooled_client_refuses_shared_attribute_reassignment(attribute, value):
+    for client in _pooled_clients():
+        with pytest.raises(AttributeError, match="pooled egress client"):
+            setattr(client, attribute, value)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        pytest.param(lambda h: h.__setitem__("Authorization", "Bearer leaked"), id="setitem"),
+        pytest.param(lambda h: h.update({"Authorization": "Bearer leaked"}), id="update"),
+        pytest.param(lambda h: h.setdefault("X-Api-Key", "leaked"), id="setdefault"),
+        pytest.param(lambda h: h.__delitem__("accept"), id="delitem"),
+        pytest.param(lambda h: h.pop("accept"), id="pop"),
+    ],
+)
+async def test_pooled_client_default_headers_refuse_in_place_edits(mutate):
+    for client in _pooled_clients():
+        with pytest.raises(AttributeError, match="pooled egress client"):
+            mutate(client.headers)
+        assert "authorization" not in client.headers
+
+
+async def test_pooled_client_cookie_jar_cannot_be_swapped_for_a_storing_one():
+    import http.cookiejar
+
+    for client in _pooled_clients():
+        with pytest.raises(AttributeError, match="pooled egress client"):
+            client.cookies.jar = http.cookiejar.CookieJar()
+        assert isinstance(client.cookies.jar, url_guard.NoStoreCookieJar)
+
+
+async def test_pooled_client_event_hooks_cannot_be_appended():
+    for client in _pooled_clients():
+        with pytest.raises(AttributeError):
+            client.event_hooks["request"].append(lambda request: None)
+
+
+async def test_pooled_client_refuses_async_with():
+    # Leaving an ``async with`` block would close the pool for every other caller.
+    client = shared_plain_async_client()
+    with pytest.raises(TypeError, match="async with"):
+        async with client:
+            pass
+    assert not client.is_closed
+
+
+async def test_pooled_client_headers_copy_is_editable():
+    copied = shared_plain_async_client().headers.copy()
+    copied["X-Request-Id"] = "abc"
+    assert copied["X-Request-Id"] == "abc"
+
+
+async def test_per_request_credentials_do_not_persist_on_a_pooled_client():
+    seen: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, headers={"set-cookie": "sid=from-upstream; Path=/"})
+
+    client = url_guard._PooledAsyncClient(transport=httpx.MockTransport(_handler))
+    await client.get("https://idp.example/a", headers={"Authorization": "Bearer user-a"})
+    await client.get("https://idp.example/b")
+    await client.aclose()
+
+    first, second = seen
+    assert first.headers["authorization"] == "Bearer user-a"
+    assert "authorization" not in second.headers
+    assert "cookie" not in second.headers
+
+
+async def test_pooled_client_construction_arguments_still_apply():
+    calls: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200)
+
+    async def _hook(request: httpx.Request) -> None:
+        calls.append(str(request.url))
+
+    client = url_guard._PooledAsyncClient(
+        transport=httpx.MockTransport(_handler),
+        headers={"X-Component": "registry"},
+        event_hooks={"request": [_hook]},
+    )
+    response = await client.get("https://idp.example/a")
+    await client.aclose()
+
+    assert response.request.headers["x-component"] == "registry"
+    assert calls == ["https://idp.example/a"]
+
+
 async def test_aclose_closes_all_and_accessor_rebuilds():
     guarded = shared_guarded_async_client(profile=PROXY_PROFILE)
     plain = shared_plain_async_client()
@@ -224,3 +343,164 @@ async def test_pinning_coalesces_hostnames_sharing_an_ip(monkeypatch):
 
     # Both hostnames pinned to the same IP -> same httpcore pool origin -> coalesce.
     assert pinned_hosts == ["203.0.113.7", "203.0.113.7"]
+
+
+# ---------------------------------------------------------------------------
+# verify keying, and the sync plain client (shared_plain_client).
+# ---------------------------------------------------------------------------
+
+
+async def test_plain_client_shared_per_verify():
+    a = shared_plain_async_client()
+    assert shared_plain_async_client(verify=True) is a
+    # A verify=False client is never reused where verification is expected.
+    assert shared_plain_async_client(verify=False) is not a
+
+
+async def test_plain_client_passes_verify_to_its_transport():
+    import ssl
+
+    context = ssl.create_default_context()
+    client = shared_plain_async_client(verify=context)
+    assert client._transport._delegate_kwargs["verify"] is context
+    # An SSLContext keys by identity, so the same context reuses the same pool.
+    assert shared_plain_async_client(verify=context) is client
+
+
+async def test_sync_plain_client_shared_per_verify():
+    a = shared_plain_client()
+    assert shared_plain_client() is a
+    assert shared_plain_client(verify=False) is not a
+
+
+async def test_sync_plain_client_uses_the_proxy_routed_transport_and_pool_limits():
+    client = shared_plain_client()
+    assert isinstance(client._transport, url_guard.PlainProxyRoutedTransport)
+    pool = client._transport._pool
+    assert pool._max_connections == 42
+    assert pool._max_keepalive_connections == 7
+    assert pool._keepalive_expiry == 11.0
+    assert pool._retries == 3
+
+
+@pytest.mark.parametrize(
+    "attribute,value",
+    [
+        ("headers", {"Authorization": "Bearer leaked"}),
+        ("auth", ("user", "password")),
+        ("cookies", {"sid": "leaked"}),
+        ("event_hooks", {"request": [], "response": []}),
+    ],
+)
+async def test_sync_plain_client_refuses_shared_attribute_reassignment(attribute, value):
+    with pytest.raises(AttributeError, match="pooled egress client"):
+        setattr(shared_plain_client(), attribute, value)
+
+
+async def test_sync_plain_client_default_headers_refuse_in_place_edits():
+    with pytest.raises(AttributeError, match="pooled egress client"):
+        shared_plain_client().headers["Authorization"] = "Bearer leaked"
+
+
+async def test_sync_plain_client_refuses_with():
+    client = shared_plain_client()
+    with pytest.raises(TypeError, match="'with'"):
+        with client:
+            pass
+    assert not client.is_closed
+
+
+async def test_sync_plain_client_stores_no_cookies():
+    client = shared_plain_client()
+    assert isinstance(client.cookies.jar, url_guard.NoStoreCookieJar)
+    client.cookies.set("sid", "secret", domain="example.com")
+    assert len(client.cookies) == 0
+
+
+async def test_sync_plain_client_creation_is_thread_safe():
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        clients = list(pool.map(lambda _: shared_plain_client(), range(64)))
+    assert len({id(client) for client in clients}) == 1
+
+
+async def test_sync_per_request_credentials_do_not_persist():
+    seen: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, headers={"set-cookie": "sid=from-upstream; Path=/"})
+
+    client = url_guard._PooledClient(transport=httpx.MockTransport(_handler))
+    client.get("https://idp.example/a", headers={"Authorization": "Bearer user-a"})
+    client.get("https://idp.example/b")
+    client.close()
+
+    first, second = seen
+    assert first.headers["authorization"] == "Bearer user-a"
+    assert "authorization" not in second.headers
+    assert "cookie" not in second.headers
+
+
+async def test_aclose_closes_sync_plain_clients_and_accessor_rebuilds():
+    client = shared_plain_client()
+    await url_guard.aclose_shared_clients()
+    assert client.is_closed
+    rebuilt = shared_plain_client()
+    assert rebuilt is not client
+    assert not rebuilt.is_closed
+
+
+# ---------------------------------------------------------------------------
+# httpx names re-exported for callers, so they need no httpx import.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name,expected",
+    [
+        ("HTTPError", httpx.HTTPError),
+        ("HTTPStatusError", httpx.HTTPStatusError),
+        ("RequestError", httpx.RequestError),
+        ("TimeoutException", httpx.TimeoutException),
+        ("ConnectError", httpx.ConnectError),
+        ("TransportError", httpx.TransportError),
+        ("InvalidURL", httpx.InvalidURL),
+        ("HTTPResponse", httpx.Response),
+    ],
+)
+async def test_reexported_names_are_the_httpx_classes(name, expected):
+    assert getattr(url_guard, name) is expected
+
+
+async def test_reexported_error_catches_what_the_pooled_client_raises():
+    def _handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    client = url_guard._PooledAsyncClient(transport=httpx.MockTransport(_handler))
+    with pytest.raises(url_guard.RequestError):
+        await client.get("https://idp.example/")
+    await client.aclose()
+
+
+@pytest.mark.parametrize(
+    "alias,target",
+    [("AsyncHTTPClient", httpx.AsyncClient), ("HTTPClient", httpx.Client)],
+)
+async def test_client_aliases_are_annotation_only(alias, target):
+    value = getattr(url_guard, alias)
+    assert value.__value__ is target
+    # Not callable, so the alias cannot be used to build a bare, unguarded client.
+    with pytest.raises(TypeError):
+        value()
+
+
+async def test_is_http_status_error_tells_status_errors_apart():
+    request = httpx.Request("GET", "https://idp.example/groups/g1")
+    status_error = httpx.HTTPStatusError(
+        "404", request=request, response=httpx.Response(404, request=request)
+    )
+    assert url_guard.is_http_status_error(status_error) is True
+    assert url_guard.is_http_status_error(httpx.ConnectError("refused")) is False
+    assert url_guard.is_http_status_error(ValueError("Group 'x' not found")) is False

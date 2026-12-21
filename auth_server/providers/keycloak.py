@@ -7,9 +7,9 @@ from typing import Any
 from urllib.parse import urlencode
 
 import jwt
-import requests
 
 from .base import (
+    PROVIDER_HTTP_ERRORS,
     AuthProvider,
     IdTokenVerificationError,
     normalize_groups_claim,
@@ -46,6 +46,9 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger(__name__)
+
+# Timeout for the Keycloak readiness probe.
+_HEALTH_CHECK_TIMEOUT_SECONDS: float = 5.0
 
 
 def _unverified_subject(token: str) -> str:
@@ -460,7 +463,7 @@ class KeycloakProvider(AuthProvider):
 
         try:
             logger.debug(f"Fetching JWKS from {self.jwks_url}")
-            response = requests.get(self.jwks_url, timeout=10)
+            response = self._http_get(self.jwks_url)
             response.raise_for_status()
 
             self._jwks_cache = response.json()
@@ -486,7 +489,7 @@ class KeycloakProvider(AuthProvider):
                 "redirect_uri": redirect_uri,
             }
 
-            response = requests.post(self.token_url, data=data, timeout=10)
+            response = self._http_post(self.token_url, data=data)
             response.raise_for_status()
 
             token_data = response.json()
@@ -494,7 +497,7 @@ class KeycloakProvider(AuthProvider):
 
             return token_data
 
-        except requests.RequestException as e:
+        except PROVIDER_HTTP_ERRORS as e:
             logger.error(f"Failed to exchange code for token: {e}")
             raise ValueError(f"Token exchange failed: {e}")
 
@@ -504,7 +507,7 @@ class KeycloakProvider(AuthProvider):
             logger.debug("Fetching user info from Keycloak")
 
             headers = {"Authorization": f"Bearer {access_token}"}
-            response = requests.get(self.userinfo_url, headers=headers, timeout=10)
+            response = self._http_get(self.userinfo_url, headers=headers)
             response.raise_for_status()
 
             user_info = response.json()
@@ -514,7 +517,7 @@ class KeycloakProvider(AuthProvider):
 
             return user_info
 
-        except requests.RequestException as e:
+        except PROVIDER_HTTP_ERRORS as e:
             logger.error(f"Failed to get user info: {e}")
             raise ValueError(f"User info retrieval failed: {e}")
 
@@ -558,7 +561,7 @@ class KeycloakProvider(AuthProvider):
                 "client_secret": self.client_secret,
             }
 
-            response = requests.post(self.token_url, data=data, timeout=10)
+            response = self._http_post(self.token_url, data=data)
             response.raise_for_status()
 
             token_data = response.json()
@@ -566,7 +569,7 @@ class KeycloakProvider(AuthProvider):
 
             return token_data
 
-        except requests.RequestException as e:
+        except PROVIDER_HTTP_ERRORS as e:
             logger.error(f"Failed to refresh token: {e}")
             raise ValueError(f"Token refresh failed: {e}")
 
@@ -592,7 +595,7 @@ class KeycloakProvider(AuthProvider):
                 "scope": scope or "openid",
             }
 
-            response = requests.post(self.token_url, data=data, timeout=10)
+            response = self._http_post(self.token_url, data=data)
             response.raise_for_status()
 
             token_data = response.json()
@@ -600,7 +603,7 @@ class KeycloakProvider(AuthProvider):
 
             return token_data
 
-        except requests.RequestException as e:
+        except PROVIDER_HTTP_ERRORS as e:
             logger.error(f"Failed to get M2M token: {e}")
             raise ValueError(f"M2M token generation failed: {e}")
 
@@ -687,7 +690,7 @@ class KeycloakProvider(AuthProvider):
         """Check if Keycloak is healthy and accessible."""
         try:
             health_url = f"{self.keycloak_url}/health/ready"
-            response = requests.get(health_url, timeout=5)
+            response = self._http_get(health_url, timeout=_HEALTH_CHECK_TIMEOUT_SECONDS)
             return response.status_code == 200
         except Exception:
             return False

@@ -14,6 +14,7 @@ import httpx
 from ..auth.openapi_mcp_sync import mint_sync_token
 from ..common.log_redaction import redact_url
 from ..core.config import settings
+from ..exceptions import UrlValidationError
 from ..utils.url_guard import shared_plain_async_client
 from .openapi_errors import (
     OpenApiServerError,
@@ -55,7 +56,7 @@ async def _request(
         response = await shared_plain_async_client().request(
             method, url, json=json_body, headers=_auth_headers(purpose), timeout=timeout
         )
-    except httpx.HTTPError as e:
+    except (httpx.HTTPError, UrlValidationError) as e:
         logger.warning(f"openapi-mcp unreachable at {redact_url(url)} ({type(e).__name__})")
         raise container_unavailable(f"openapi-mcp did not answer {purpose}") from e
     if response.status_code == 401:
@@ -124,7 +125,7 @@ async def health() -> dict[str, Any] | None:
         response = await shared_plain_async_client().get(
             _url("/health"), timeout=HEALTH_TIMEOUT_SECONDS
         )
-    except httpx.HTTPError:
+    except (httpx.HTTPError, UrlValidationError):
         return None
     if response.status_code != 200:
         return None

@@ -164,10 +164,13 @@ The login form dynamically loads available OAuth2 providers:
 async def get_oauth2_providers():
     """Fetch available OAuth2 providers from auth server"""
     try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(f"{settings.auth_server_url}/oauth2/providers")
-            if response.status_code == 200:
-                return response.json().get("providers", [])
+        # The process-wide plain pooled client (registry/utils/url_guard.py).
+        response = await shared_plain_async_client().get(
+            f"{settings.auth_server_url}/oauth2/providers",
+            timeout=_OAUTH2_PROVIDERS_TIMEOUT_SECONDS,
+        )
+        if response.status_code == 200:
+            return response.json().get("providers", [])
     except Exception as e:
         logger.warning(f"Failed to fetch OAuth2 providers: {e}")
     return []

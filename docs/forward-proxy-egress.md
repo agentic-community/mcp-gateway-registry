@@ -28,6 +28,21 @@ Routing comes from the DNS classification rather than from a list you maintain. 
 
 The flag applies to every guarded egress path, so one setting covers the health probe, tool discovery, the runtime tool call that carries an injected egress credential, the OAuth token exchange that mints that credential, and peer federation. Set it on the registry and on the auth-server. The registry runs the probe and tool discovery; the auth-server runs the runtime hop and the token exchange. Setting it on one service fixes half the paths and produces a partial failure that is hard to read.
 
+### Calls to operator-configured services
+
+The same flag also routes the calls the gateway makes to services named in its own configuration rather than by a registrant. Almost all of them go through the plain pooled client, which does no SSRF denial and no pinning, because their targets are often in-cluster. Entra ID sign-in is the exception: its token exchange uses the guarded credentialed-OAuth client. Both follow the flag the same way:
+
+- IdP calls: browser sign-in, JWKS and discovery, token refresh, M2M tokens, userinfo, the user and group admin APIs for Keycloak, Okta, Entra ID, Auth0 and PingFederate, and the Okta and Auth0 M2M client sync
+- registration webhooks, the registration gate and its OAuth2 token, the ANS API, the GitHub App token and the GitHub release check
+- telemetry, the remote embeddings endpoint and its IdP token, and the federation token endpoint
+- the registry's calls to the auth-server and the metrics service
+
+With the flag on, a target that resolves exclusively to public addresses goes through the proxy, and everything else is dialed direct. An in-cluster Keycloak, auth-server or metrics service therefore needs no `NO_PROXY` entry. A public plain-`http` target is refused rather than sent through the proxy, because a token request or webhook would hand its credential to the proxy in cleartext. Use `https`, or add the host to `NO_PROXY`.
+
+With the flag off, these calls dial direct even when `HTTPS_PROXY` is set. Before this release most of them used `HTTPS_PROXY` whenever it was set, so a deployment that exported the proxy variables without the flag must now set `EGRESS_FORWARD_PROXY_ENABLED=true`. The startup warning about proxy variables being ignored now names these paths too.
+
+The cloud metadata probes are the exception. They always dial direct, whatever the flag, because the metadata addresses are link-local.
+
 ## The security trade-off
 
 The guard normally defeats DNS rebinding by pinning: it resolves the hostname, classifies every answer, and then connects to a validated IP address, leaving no window for the name to rebind to a private address between the check and the connect.
