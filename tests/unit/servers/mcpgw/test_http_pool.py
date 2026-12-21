@@ -6,9 +6,10 @@ EGRESS_HTTP_POOL_* env vars (with the registry's clamp and bounds semantics), no
 cookie persistence, a clean rebuild after close, and the single transparent retry
 when a pooled keep-alive was closed while idle.
 
-The mcpgw image does not contain the `registry` package, so this module is a
-deliberate port of common/url_guard.py's pooled accessors; these tests are
-the mcpgw-side counterpart of tests/unit/utils/test_shared_http_clients.py.
+The mcpgw image does not contain the `registry` package. It imports only the
+dependency-free ``common.net`` address primitive; its distinct egress policy and
+pooling implementation remain local. These tests are the mcpgw-side counterpart
+of tests/unit/utils/test_shared_http_clients.py.
 """
 
 from __future__ import annotations
@@ -956,8 +957,14 @@ async def test_url_userinfo_is_rejected(captured_requests):
 
 
 # ---------------------------------------------------------------------------
-# Drift guard: the denial table is duplicated from url_guard by necessity.
+# Drift guards: address decoding is shared; the policy remains mcpgw-specific.
 # ---------------------------------------------------------------------------
+
+
+def test_embedded_ipv4_normalization_uses_common_contract():
+    from common.net import unwrap_embedded_ipv4
+
+    assert http_pool.unwrap_embedded_ipv4 is unwrap_embedded_ipv4
 
 
 async def test_credential_endpoint_set_matches_url_guard():

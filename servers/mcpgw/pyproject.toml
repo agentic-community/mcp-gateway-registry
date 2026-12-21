@@ -35,3 +35,4 @@ exclude-newer-package = { certifi = "2026-10-22T00:00:00Z" }
 # Tests that need the real fastmcp run in this project's environment:
 #   uv run --no-sync --with pytest python -m pytest tests -q
 testpaths = ["tests"]
+pythonpath = ["../.."]

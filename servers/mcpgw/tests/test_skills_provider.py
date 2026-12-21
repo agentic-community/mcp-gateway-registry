@@ -19,6 +19,7 @@ from skills_fakes import (
 )
 
 MCPGW_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = MCPGW_DIR.parents[1]
 
 
 def _ctx_with_headers(
@@ -48,6 +49,10 @@ def _import_server_with_env(
 ) -> subprocess.CompletedProcess:
     """Import server.py in a fresh interpreter, because it reads env at import."""
     full_env = {**os.environ, **env}
+    existing_pythonpath = full_env.get("PYTHONPATH")
+    full_env["PYTHONPATH"] = (
+        f"{REPO_ROOT}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(REPO_ROOT)
+    )
     full_env.pop("VIRTUAL_ENV", None)
     return subprocess.run(  # nosec B603 - fixed interpreter and test-authored code
         [sys.executable, "-c", f"import server\n{code}"],

@@ -121,6 +121,7 @@ images:
       - latest
     build_args:
       SERVER_DIR: "servers/mcpgw"
+      FINAL_STAGE: "mcpgw"
 
   # OpenAPI MCP server container (issue #2022). Built from the repo root because
   # the image copies a few registry modules (the SSRF guard and sync-token verifier).

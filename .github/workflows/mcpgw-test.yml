@@ -10,11 +10,15 @@ on:
     branches: [main, develop]
     paths:
       - 'servers/mcpgw/**'
+      - 'common/net/**'
+      - 'common/__init__.py'
       - '.github/workflows/mcpgw-test.yml'
   push:
     branches: [main, develop]
     paths:
       - 'servers/mcpgw/**'
+      - 'common/net/**'
+      - 'common/__init__.py'
   workflow_dispatch:
 
 permissions:

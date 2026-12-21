@@ -2,7 +2,11 @@
 # Each server must have pyproject.toml, uv.lock, and server.py.
 # Build context can be either the server directory directly, or the repo
 # root with --build-arg SERVER_DIR=servers/<name>.
-FROM python:3.14.9-slim
+# Generic builds select the default stage. mcpgw builds select the narrow stage
+# that also carries the dependency-free common network package.
+ARG FINAL_STAGE=generic
+
+FROM python:3.14.9-slim AS runtime
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -121,3 +125,16 @@ ENV BUILD_VERSION=$BUILD_VERSION
 USER appuser
 
 ENTRYPOINT ["/entrypoint.sh"]
+
+# Default generic server image: only the selected server directory.
+FROM runtime AS generic
+
+# mcpgw additionally imports one dependency-free common package. Keeping this
+# in its own stage preserves server-directory build contexts for every other
+# generic MCP server.
+FROM runtime AS mcpgw
+COPY --chown=appuser:appuser common/__init__.py /app/common/__init__.py
+COPY --chown=appuser:appuser common/net/ /app/common/net/
+
+# FINAL_STAGE is "generic" by default and "mcpgw" only for mcpgw builds.
+FROM ${FINAL_STAGE} AS final
