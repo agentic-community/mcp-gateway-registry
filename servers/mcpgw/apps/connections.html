@@ -1,0 +1,953 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connections</title>
+<style>
+  :root {
+    --bg: var(--color-background-primary, #ffffff);
+    --bg-2: var(--color-background-secondary, #f6f6f4);
+    --fg: var(--color-text-primary, #1f1e1d);
+    --fg-2: var(--color-text-secondary, #6b6a66);
+    --border: var(--color-border-primary, #e6e4de);
+    --accent: #1f1e1d;
+    --accent-fg: #ffffff;
+    --ok: #1d7a46;   --ok-bg: #e7f4ec;
+    --warn: #9a5b00; --warn-bg: #fdf1dc;
+    --off: #6b6a66;  --off-bg: #efeeea;
+    --danger: #b42318; --danger-bg: #fef3f2;
+    --radius: var(--border-radius-md, 10px);
+    --font: var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Inter, sans-serif);
+  }
+  [data-theme="dark"] {
+    --bg: var(--color-background-primary, #262624);
+    --bg-2: var(--color-background-secondary, #1f1e1d);
+    --fg: var(--color-text-primary, #f5f4ef);
+    --fg-2: var(--color-text-secondary, #a6a39a);
+    --border: var(--color-border-primary, #3a3936);
+    --accent: #f5f4ef;
+    --accent-fg: #1f1e1d;
+    --ok: #6fcf97;   --ok-bg: #1d3327;
+    --warn: #f2b45a; --warn-bg: #3a2c14;
+    --off: #a6a39a;  --off-bg: #33322f;
+    --danger: #f97066; --danger-bg: #3b1c1a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: transparent; color: var(--fg); font: 14px/1.45 var(--font); }
+  .card { background: var(--bg); border: 1px solid var(--border); border-radius: calc(var(--radius) + 4px); overflow: hidden; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+  header .titles { flex: 1; min-width: 0; }
+  header h1 { margin: 0; font-size: 15px; font-weight: 600; }
+  header .sub { color: var(--fg-2); font-size: 12.5px; }
+  .meter { height: 4px; border-radius: 2px; background: var(--off-bg); overflow: hidden; margin-top: 8px; max-width: 160px; width: 100%; }
+  .meter > span { display: block; height: 100%; background: var(--ok); transition: width .3s; }
+  .banner { display: none; align-items: center; gap: 10px; padding: 10px 16px; background: var(--warn-bg); color: var(--warn); font-size: 13px; border-bottom: 1px solid var(--border); }
+  .banner.show { display: flex; }
+  .banner.error { background: var(--danger-bg); color: var(--danger); }
+  .banner .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .banner button.dismiss { border: 0; background: none; color: inherit; padding: 2px 6px; font-size: 15px; line-height: 1; opacity: .8; }
+  .banner button.dismiss:hover { opacity: 1; background: none; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li.row { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); transition: background .4s; }
+  li.row:last-child { border-bottom: 0; }
+  li.row.flash { background: var(--ok-bg); }
+  .body { min-width: 0; }
+  .avatar { width: 36px; height: 36px; border-radius: 9px; display: grid; place-items: center; font-weight: 600; font-size: 13px; color: #fff; }
+  .name { font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
+  .detail { color: var(--fg-2); font-size: 12.5px; margin-top: 2px; overflow-wrap: anywhere; }
+  .detail code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .pill { font-size: 11.5px; font-weight: 500; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+  .pill.ok { color: var(--ok); background: var(--ok-bg); }
+  .pill.warn { color: var(--warn); background: var(--warn-bg); }
+  .pill.off { color: var(--off); background: var(--off-bg); }
+  .actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+  button { font: inherit; font-size: 13px; border-radius: 8px; padding: 6px 12px; cursor: pointer; border: 1px solid var(--border); background: var(--bg); color: var(--fg); white-space: nowrap; }
+  button:hover { background: var(--bg-2); }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+  button.primary:hover { opacity: .88; background: var(--accent); }
+  button.link { border: 0; background: none; padding: 6px 4px; color: var(--fg-2); }
+  button.link:hover { color: var(--fg); background: none; text-decoration: underline; }
+  button.danger { color: var(--danger); }
+  button.icon { padding: 6px 8px; line-height: 0; }
+  .spin { width: 14px; height: 14px; border: 2px solid var(--off-bg); border-top-color: var(--fg); border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; vertical-align: -2px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .waiting { display: flex; align-items: center; gap: 8px; color: var(--fg-2); font-size: 12.5px; overflow-wrap: anywhere; }
+  footer { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--border); background: var(--bg-2); color: var(--fg-2); font-size: 12px; }
+  footer .grow { flex: 1; }
+  .empty, .error-state { padding: 28px 16px; text-align: center; color: var(--fg-2); }
+  .error-state { color: var(--danger); }
+  .fallback { margin-top: 6px; font-size: 12px; color: var(--fg-2); word-break: break-all; }
+  @media (max-width: 440px) {
+    li.row { grid-template-columns: 36px minmax(0, 1fr); }
+    .actions { grid-column: 1 / -1; justify-content: flex-start; padding-left: 48px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .meter > span, li.row { transition: none; }
+    .spin { animation: none; }
+  }
+</style>
+</head>
+<body>
+<div class="card">
+  <header>
+    <div class="titles">
+      <h1>Connections</h1>
+      <div class="sub" id="summary" role="status" aria-live="polite">Loading…</div>
+      <div class="meter"><span id="meter" style="width:0"></span></div>
+    </div>
+    <button type="button" class="icon" id="refresh" title="Refresh" aria-label="Refresh">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+    </button>
+  </header>
+  <div class="banner" id="notice" role="alert" aria-live="assertive"></div>
+  <div class="banner" id="attention" role="status" aria-live="polite"></div>
+  <ul id="list"><li class="empty"><span class="spin"></span></li></ul>
+  <footer>
+    <span class="grow">Sign-in opens in your browser. Tokens stay in the gateway and are never shown here.</span>
+  </footer>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  const LIST_TOOL = "manage_connections";
+  const DISCONNECT_TOOL = "disconnect_connection";
+  const PROTOCOL_VERSION = "2026-01-26";
+  const POLL_MS = 3000;
+  const POLL_TIMEOUT_MS = 5 * 60 * 1000;
+  const UI_RPC_TIMEOUT_MS = 30000;
+  const TOOL_RPC_TIMEOUT_MS = 65000;
+  const BOOT_FALLBACK_MS = 150;
+  const FLASH_MS = 1600;
+  const MAX_MODEL_CONTEXT_CHARS = 2000;
+  const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+  const AVATAR_COLORS = ["#c96442", "#2f6fdf", "#1d7a46", "#7a4fd6", "#b8860b", "#0f7d8c", "#a33b6b"];
+  const UNSUPPORTED_LINK_PATTERN = /\b(method not found|unknown method|unsupported method)\b|ui\/open-link\b.*\b(not supported|unsupported|not implemented|unavailable)\b/i;
+
+  const STATUS_CONFIG = {
+    connected: {
+      pillClass: "ok",
+      pillLabel: "Connected",
+      detail: (conn) => conn.last_refreshed_at
+        ? "Refreshed " + relativeTime(conn.last_refreshed_at)
+        : "Ready to use",
+      canDisconnect: true,
+      connectLabel: null,
+    },
+    needs_reconnect: {
+      pillClass: "warn",
+      pillLabel: "Reconnect",
+      detail: () => "Sign-in no longer works. Reconnect to use this server's tools.",
+      canDisconnect: true,
+      connectLabel: "Reconnect",
+    },
+    not_connected: {
+      pillClass: "off",
+      pillLabel: "Not connected",
+      detail: () => "Sign in to use this server's tools.",
+      canDisconnect: false,
+      connectLabel: "Connect",
+    },
+  };
+
+  const state = {
+    data: null,
+    loadError: null,
+    notice: null,
+    noticeSeq: 0,
+    pending: new Map(),
+    confirming: null,
+    busy: new Set(),
+    flashing: new Map(),
+    initialized: false,
+    tornDown: false,
+    hostCapabilities: {},
+    nextAttemptId: 1,
+    resultSeq: 0,
+    inflightRefresh: null,
+    pollTimer: null,
+    bootTimer: null,
+    lastSize: null,
+    lastModelContext: null,
+  };
+
+  // MCP Apps (ui/*) JSON-RPC with the host, over postMessage.
+  let nextId = 1;
+  const inflight = new Map();
+
+  function makeError(message, code) {
+    const err = new Error(message);
+    if (code) err.code = code;
+    return err;
+  }
+
+  function rpc(method, params, timeoutMs = UI_RPC_TIMEOUT_MS) {
+    if (state.tornDown) return Promise.reject(makeError("App is torn down", "TEARDOWN"));
+    const id = nextId++;
+    window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        inflight.delete(id);
+        reject(makeError(method + " timed out", "TIMEOUT"));
+      }, timeoutMs);
+      inflight.set(id, { resolve, reject, timer });
+    });
+  }
+
+  function notify(method, params) {
+    if (state.tornDown) return;
+    window.parent.postMessage({ jsonrpc: "2.0", method, params }, "*");
+  }
+
+  function reply(id, result) {
+    window.parent.postMessage({ jsonrpc: "2.0", id, result }, "*");
+  }
+
+  function teardown() {
+    if (state.tornDown) return;
+    state.tornDown = true;
+    if (state.pollTimer !== null) {
+      clearTimeout(state.pollTimer);
+      state.pollTimer = null;
+    }
+    if (state.bootTimer !== null) {
+      clearTimeout(state.bootTimer);
+      state.bootTimer = null;
+    }
+    for (const timer of state.flashing.values()) clearTimeout(timer);
+    state.flashing.clear();
+    for (const call of inflight.values()) {
+      clearTimeout(call.timer);
+      call.reject(makeError("App is torn down", "TEARDOWN"));
+    }
+    inflight.clear();
+    if (resizeObserver) resizeObserver.disconnect();
+  }
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent) return;
+    const msg = event.data;
+    if (!msg || msg.jsonrpc !== "2.0") return;
+
+    if (msg.id !== undefined && !msg.method) {
+      const call = inflight.get(msg.id);
+      if (!call) return;
+      inflight.delete(msg.id);
+      clearTimeout(call.timer);
+      if (msg.error) call.reject(makeError(msg.error.message || "request failed", msg.error.code));
+      else call.resolve(msg.result);
+      return;
+    }
+
+    if (msg.method === "ui/resource-teardown") {
+      teardown();
+      if (msg.id !== undefined) reply(msg.id, {});
+      return;
+    }
+    if (state.tornDown) return;
+    if (msg.method === "ui/notifications/tool-result") onToolResult(msg.params);
+    else if (msg.method === "ui/notifications/tool-cancelled") onToolCancelled(msg.params);
+    else if (msg.method === "ui/notifications/host-context-changed") applyHostContext(msg.params);
+  });
+
+  function applyHostContext(ctx) {
+    if (!ctx) return;
+    if (ctx.theme) document.documentElement.dataset.theme = ctx.theme;
+    const vars = ctx.styles && ctx.styles.variables;
+    if (vars) {
+      for (const [key, value] of Object.entries(vars)) {
+        if (key.startsWith("--") && typeof value === "string") {
+          document.documentElement.style.setProperty(key, value);
+        }
+      }
+    }
+  }
+
+  function rowKey(conn) {
+    return String(conn && conn.provider || "") + "\0" + String(conn && conn.server_path || "");
+  }
+
+  function statusConfig(conn) {
+    return STATUS_CONFIG[conn && conn.status] || STATUS_CONFIG.not_connected;
+  }
+
+  function findRow(key) {
+    if (!state.data || !Array.isArray(state.data.connections)) return null;
+    return state.data.connections.find((conn) => rowKey(conn) === key) || null;
+  }
+
+  function resultText(result) {
+    return ((result && result.content) || [])
+      .map((item) => (item && typeof item.text === "string" ? item.text : ""))
+      .filter(Boolean)
+      .join(" ");
+  }
+
+  function extractToolData(result) {
+    if (result && result.structuredContent && typeof result.structuredContent === "object") {
+      return result.structuredContent;
+    }
+    const text = resultText(result);
+    if (!text) return null;
+    try {
+      const parsed = JSON.parse(text);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function setNotice(tone, text) {
+    state.noticeSeq += 1;
+    state.notice = { tone, text };
+  }
+
+  function clearNotice() {
+    if (state.notice === null) return;
+    state.noticeSeq += 1;
+    state.notice = null;
+  }
+
+  function isValidConnectionRow(row) {
+    return Boolean(
+      row &&
+      typeof row === "object" &&
+      !Array.isArray(row) &&
+      typeof row.server_path === "string" &&
+      row.server_path &&
+      typeof row.provider === "string" &&
+      row.provider &&
+      typeof row.status === "string"
+    );
+  }
+
+  function parseConnectionsSnapshot(result) {
+    if (result && result.isError) {
+      return { error: resultText(result) || "Could not load connections" };
+    }
+    const data = extractToolData(result);
+    if (!data) {
+      return { error: LIST_TOOL + " returned an unexpected response" };
+    }
+    if (data.status === "failed") {
+      return { error: data.error || "Could not load connections" };
+    }
+    if (
+      data.status !== "success" ||
+      !Array.isArray(data.connections) ||
+      !data.connections.every(isValidConnectionRow)
+    ) {
+      return { error: LIST_TOOL + " returned an unexpected response" };
+    }
+    return { data };
+  }
+
+  async function callToolRaw(name, args) {
+    return rpc("tools/call", { name, arguments: args || {} }, TOOL_RPC_TIMEOUT_MS);
+  }
+
+  async function callTool(name, args) {
+    const result = await callToolRaw(name, args);
+    if (result && result.isError) {
+      throw makeError(resultText(result) || name + " failed", "TOOL_ERROR");
+    }
+    const data = extractToolData(result);
+    if (!data) throw makeError(name + " returned an unexpected response", "INVALID_RESPONSE");
+    if (data.status === "failed") throw makeError(data.error || name + " failed", "TOOL_FAILED");
+    return data;
+  }
+
+  function clearBootTimer() {
+    if (state.bootTimer !== null) {
+      clearTimeout(state.bootTimer);
+      state.bootTimer = null;
+    }
+  }
+
+  function onToolResult(result) {
+    clearBootTimer();
+    const parsed = parseConnectionsSnapshot(result);
+    if (parsed.error) {
+      if (!state.data) state.loadError = parsed.error;
+      else setNotice("error", parsed.error);
+      render();
+      return;
+    }
+    applySnapshot(parsed.data, ++state.resultSeq);
+  }
+
+  function onToolCancelled(params) {
+    clearBootTimer();
+    if (!state.data) {
+      state.resultSeq += 1;
+      const reason = params && typeof params.reason === "string" && params.reason
+        ? params.reason
+        : "Request was cancelled.";
+      state.loadError = reason;
+      render();
+    }
+  }
+
+  // Helpers
+  // Sign-in links come from the registry. Open only HTTPS, or plain HTTP on
+  // loopback for a local stack, with no embedded credentials or control chars.
+  function isSafeSignInUrl(url) {
+    if (typeof url !== "string" || !url) return false;
+    for (let i = 0; i < url.length; i++) {
+      const code = url.charCodeAt(i);
+      if (code <= 32 || code === 127) return false;
+    }
+    try {
+      const parsed = new URL(url);
+      if (parsed.username || parsed.password) return false;
+      if (parsed.protocol === "https:") return true;
+      return parsed.protocol === "http:" && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+
+  function el(tag, attrs, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs || {})) {
+      if (key === "class") node.className = value;
+      else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+      else if (value !== undefined && value !== null && value !== false) {
+        node.setAttribute(key, value === true ? "" : String(value));
+      }
+    }
+    for (const child of children.flat()) {
+      if (child === null || child === undefined || child === false) continue;
+      node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    return node;
+  }
+
+  function initials(name) {
+    const words = String(name || "").replace(/[^A-Za-z0-9 ]/g, " ").trim().split(/\s+/);
+    const first = words[0] || "?";
+    return (first[0] + (words[1] ? words[1][0] : first[1] || "")).toUpperCase();
+  }
+
+  function colorFor(key) {
+    let hash = 0;
+    for (const ch of String(key || "")) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+    return AVATAR_COLORS[hash % AVATAR_COLORS.length];
+  }
+
+  function relativeTime(iso) {
+    if (!iso) return "";
+    const seconds = Math.round((Date.now() - new Date(iso).getTime()) / 1000);
+    if (Number.isNaN(seconds)) return "";
+    if (seconds < 60) return "just now";
+    if (seconds < 3600) return Math.floor(seconds / 60) + " min ago";
+    if (seconds < 86400) return Math.floor(seconds / 3600) + " h ago";
+    return Math.floor(seconds / 86400) + " d ago";
+  }
+
+  // State reconciliation and polling
+  function flashRow(key) {
+    const prior = state.flashing.get(key);
+    if (prior !== undefined) clearTimeout(prior);
+    const timer = setTimeout(() => {
+      state.flashing.delete(key);
+      if (!state.tornDown) render();
+    }, FLASH_MS);
+    state.flashing.set(key, timer);
+  }
+
+  function applySnapshot(data, seq, options = {}) {
+    if (state.tornDown || seq < state.resultSeq) return false;
+    state.data = data;
+    state.loadError = null;
+    const settled = reconcileState(data.connections);
+    syncPolling();
+    render();
+    if (settled && !options.deferContext) {
+      publishModelContext();
+      return true;
+    }
+    return false;
+  }
+
+  function reconcileState(connections) {
+    const byKey = new Map(connections.map((conn) => [rowKey(conn), conn]));
+
+    if (state.confirming !== null) {
+      const target = byKey.get(state.confirming);
+      if (!target || !statusConfig(target).canDisconnect) {
+        state.confirming = null;
+      }
+    }
+
+    let settled = false;
+    for (const [key] of Array.from(state.pending.entries())) {
+      const conn = byKey.get(key);
+      if (!conn) {
+        state.pending.delete(key);
+        continue;
+      }
+      if (conn.status === "connected") {
+        state.pending.delete(key);
+        flashRow(key);
+        settled = true;
+      }
+    }
+    return settled;
+  }
+
+  function syncPolling() {
+    if (state.tornDown || state.pending.size === 0) {
+      if (state.pollTimer !== null) {
+        clearTimeout(state.pollTimer);
+        state.pollTimer = null;
+      }
+      return;
+    }
+    if (state.pollTimer !== null) return;
+    state.pollTimer = setTimeout(pollTick, POLL_MS);
+  }
+
+  async function pollTick() {
+    state.pollTimer = null;
+    if (state.tornDown) return;
+
+    const now = Date.now();
+    const timedOut = [];
+    for (const [key, pending] of Array.from(state.pending.entries())) {
+      if (now - pending.started >= POLL_TIMEOUT_MS) {
+        state.pending.delete(key);
+        timedOut.push(pending.server_name || pending.server_path);
+      }
+    }
+    if (timedOut.length > 0) {
+      setNotice("warn", "Sign-in timed out for " + timedOut.join(", ") + ". Try Connect again.");
+      render();
+    }
+    if (state.pending.size === 0) return;
+
+    await refresh();
+    syncPolling();
+  }
+
+  // Actions
+  async function refresh(options = {}) {
+    if (state.tornDown) return false;
+    const fromUser = Boolean(options.fromUser);
+    const fresh = Boolean(options.fresh);
+    const deferContext = Boolean(options.deferContext);
+
+    if (fromUser && state.notice) {
+      clearNotice();
+      render();
+    }
+    if (!fresh && state.inflightRefresh) {
+      return state.inflightRefresh;
+    }
+
+    const reqSeq = ++state.resultSeq;
+    const startedNoticeSeq = state.noticeSeq;
+    const run = (async () => {
+      try {
+        const result = await callToolRaw(LIST_TOOL, {});
+        const parsed = parseConnectionsSnapshot(result);
+        if (parsed.error) throw makeError(parsed.error, "INVALID_RESPONSE");
+        if (state.tornDown || reqSeq < state.resultSeq) return false;
+        if (fromUser && state.noticeSeq === startedNoticeSeq) clearNotice();
+        applySnapshot(parsed.data, reqSeq, { deferContext });
+        return true;
+      } catch (err) {
+        if (state.tornDown || reqSeq < state.resultSeq) return false;
+        if (!state.data) {
+          state.loadError = err.message;
+        } else if (!state.notice || (fromUser && state.noticeSeq === startedNoticeSeq)) {
+          setNotice("error", "Could not refresh connections: " + err.message);
+        }
+        render();
+        return false;
+      } finally {
+        if (state.inflightRefresh === run) state.inflightRefresh = null;
+      }
+    })();
+    state.inflightRefresh = run;
+    return run;
+  }
+
+  function isUnsupportedOpenLinkError(code, message) {
+    if (code === -32601) return true;
+    return UNSUPPORTED_LINK_PATTERN.test(String(message || ""));
+  }
+
+  function handleOpenLinkFailure(key, attemptId, url, code, message) {
+    const current = state.pending.get(key);
+    if (state.tornDown || !current || current.attemptId !== attemptId) return;
+    if (isUnsupportedOpenLinkError(code, message)) {
+      current.fallbackUrl = url;
+      render();
+      return;
+    }
+    state.pending.delete(key);
+    setNotice("warn", "Your client did not open the sign-in link for " + current.server_name + ".");
+    syncPolling();
+    render();
+  }
+
+  async function openValidatedLink(key, attemptId, url) {
+    const caps = state.hostCapabilities || {};
+    if (caps.openLinks === false) {
+      const current = state.pending.get(key);
+      if (current && current.attemptId === attemptId) {
+        current.fallbackUrl = url;
+        render();
+      }
+      return;
+    }
+
+    try {
+      const result = await rpc("ui/open-link", { url }, UI_RPC_TIMEOUT_MS);
+      if (result && result.isError) {
+        handleOpenLinkFailure(key, attemptId, url, null, resultText(result));
+      }
+    } catch (err) {
+      handleOpenLinkFailure(key, attemptId, url, err && err.code, err && err.message);
+    }
+  }
+
+  async function connect(conn) {
+    const key = rowKey(conn);
+    const live = findRow(key) || conn;
+    if (!isSafeSignInUrl(live.connect_url)) {
+      setNotice(
+        "error",
+        "Blocked a sign-in link that is not HTTPS for " + (live.server_name || live.server_path) + "."
+      );
+      render();
+      return;
+    }
+
+    clearNotice();
+    if (state.confirming === key) state.confirming = null;
+    const attemptId = state.nextAttemptId++;
+    state.pending.set(key, {
+      provider: live.provider,
+      server_path: live.server_path,
+      server_name: live.server_name,
+      connect_url: live.connect_url,
+      started: Date.now(),
+      attemptId,
+      fallbackUrl: null,
+    });
+    render();
+    syncPolling();
+    await openValidatedLink(key, attemptId, live.connect_url);
+  }
+
+  async function reopen(conn) {
+    const key = rowKey(conn);
+    const pending = state.pending.get(key);
+    if (!pending) return;
+    if (!isSafeSignInUrl(pending.connect_url)) {
+      state.pending.delete(key);
+      setNotice(
+        "error",
+        "Blocked a sign-in link that is not HTTPS for " + (pending.server_name || pending.server_path) + "."
+      );
+      syncPolling();
+      render();
+      return;
+    }
+    await openValidatedLink(key, pending.attemptId, pending.connect_url);
+  }
+
+  function cancelPending(key) {
+    if (!state.pending.delete(key)) return;
+    syncPolling();
+    render();
+  }
+
+  async function disconnect(conn) {
+    const key = rowKey(conn);
+    const live = findRow(key);
+    if (!live || !statusConfig(live).canDisconnect) {
+      state.confirming = null;
+      render();
+      return;
+    }
+
+    state.confirming = null;
+    clearNotice();
+    state.busy.add(key);
+    render();
+
+    let revoked = false;
+    try {
+      const data = await callTool(DISCONNECT_TOOL, {
+        provider: live.provider,
+        server_path: live.server_path,
+      });
+      if (data.status !== "revoked") {
+        throw makeError(DISCONNECT_TOOL + " returned an unexpected response", "INVALID_RESPONSE");
+      }
+      revoked = true;
+    } catch (err) {
+      if (err && err.code === "TIMEOUT") {
+        setNotice(
+          "warn",
+          "Disconnect timed out for " + live.server_name + ". Refreshing current status."
+        );
+      } else {
+        setNotice("error", "Disconnect failed: " + err.message);
+      }
+    } finally {
+      state.busy.delete(key);
+      render();
+    }
+
+    const refreshed = await refresh({ fresh: true, deferContext: revoked });
+    if (revoked) {
+      if (refreshed) publishModelContext();
+      else sendModelContext("Per-user OAuth connection status updated: " + live.server_path + " (" + live.provider + "): disconnected.");
+    }
+  }
+
+  function sendModelContext(text) {
+    if (state.tornDown) return;
+    const caps = state.hostCapabilities || {};
+    if (caps.updateModelContext === false) return;
+    const bounded = text.length > MAX_MODEL_CONTEXT_CHARS
+      ? text.slice(0, MAX_MODEL_CONTEXT_CHARS - 1) + "…"
+      : text;
+    if (bounded === state.lastModelContext) return;
+    state.lastModelContext = bounded;
+    rpc("ui/update-model-context", { content: [{ type: "text", text: bounded }] }, UI_RPC_TIMEOUT_MS).catch(() => {});
+  }
+
+  function publishModelContext() {
+    if (!state.data || !Array.isArray(state.data.connections)) return;
+    const parts = state.data.connections.map(
+      (conn) => conn.server_path + " (" + conn.provider + "): " + conn.status
+    );
+    const text = parts.length
+      ? "Per-user OAuth connection status updated: " + parts.join("; ") + "."
+      : "Per-user OAuth connection status updated: no per-user OAuth servers available.";
+    sendModelContext(text);
+  }
+
+  // Rendering
+  function renderNotice() {
+    const box = document.getElementById("notice");
+    if (!state.notice) {
+      box.className = "banner";
+      box.replaceChildren();
+      return;
+    }
+    box.className = "banner show" + (state.notice.tone === "error" ? " error" : "");
+    box.replaceChildren(
+      el("span", { class: "grow" }, state.notice.text),
+      el(
+        "button",
+        {
+          type: "button",
+          class: "dismiss",
+          "aria-label": "Dismiss message",
+          onclick: () => {
+            clearNotice();
+            render();
+          },
+        },
+        "×"
+      )
+    );
+  }
+
+  function renderAttention(attentionCount) {
+    const box = document.getElementById("attention");
+    if (!attentionCount) {
+      box.className = "banner";
+      box.textContent = "";
+      return;
+    }
+    box.className = "banner show";
+    box.textContent =
+      attentionCount +
+      (attentionCount === 1 ? " connection needs" : " connections need") +
+      " you to sign in again.";
+  }
+
+  function renderActions(conn) {
+    const key = rowKey(conn);
+    const cfg = statusConfig(conn);
+
+    if (state.busy.has(key)) return [el("span", { class: "spin", "aria-label": "Working" })];
+
+    if (state.confirming === key) {
+      return [
+        el("span", { class: "detail" }, "Disconnect?"),
+        el("button", {
+          type: "button",
+          class: "danger",
+          "data-focus-key": "confirm:" + key,
+          onclick: () => disconnect(conn),
+        }, "Disconnect"),
+        el("button", {
+          type: "button",
+          class: "link",
+          "data-focus-key": "cancel-confirm:" + key,
+          onclick: () => { state.confirming = null; render(); },
+        }, "Cancel"),
+      ];
+    }
+
+    if (state.pending.has(key)) {
+      return [
+        el("button", {
+          type: "button",
+          class: "link",
+          "data-focus-key": "reopen:" + key,
+          onclick: () => reopen(conn),
+        }, "Reopen"),
+        el("button", {
+          type: "button",
+          class: "link",
+          "data-focus-key": "cancel-pending:" + key,
+          onclick: () => cancelPending(key),
+        }, "Cancel"),
+      ];
+    }
+
+    const buttons = [];
+    if (cfg.connectLabel) {
+      buttons.push(
+        el("button", {
+          type: "button",
+          class: "primary",
+          disabled: !conn.connect_url,
+          "data-focus-key": "connect:" + key,
+          onclick: () => connect(conn),
+        }, cfg.connectLabel)
+      );
+    }
+    if (cfg.canDisconnect) {
+      buttons.push(
+        el("button", {
+          type: "button",
+          class: cfg.connectLabel ? "link" : "",
+          "data-focus-key": "disconnect:" + key,
+          onclick: () => { state.confirming = key; render(); },
+        }, "Disconnect")
+      );
+    }
+    return buttons;
+  }
+
+  function renderRow(conn) {
+    const key = rowKey(conn);
+    const cfg = statusConfig(conn);
+    const displayName = (typeof conn.server_name === "string" && conn.server_name) || conn.server_path;
+    const pending = state.pending.get(key);
+    const detail = pending
+      ? el("div", { class: "waiting" }, el("span", { class: "spin" }), "Finish signing in to " + displayName + " in your browser…")
+      : el("div", { class: "detail" }, el("code", {}, conn.server_path), " · ", cfg.detail(conn));
+    const fallback = pending && pending.fallbackUrl
+      ? el("div", { class: "fallback" }, "Your client could not open the link. Copy it into your browser: ", pending.fallbackUrl)
+      : null;
+
+    return el("li", { class: "row" + (state.flashing.has(key) ? " flash" : "") },
+      el("div", { class: "avatar", style: "background:" + colorFor(conn.provider || conn.server_path) }, initials(displayName)),
+      el("div", { class: "body" },
+        el("div", { class: "name" }, displayName, el("span", { class: "pill " + cfg.pillClass }, cfg.pillLabel)),
+        detail,
+        fallback),
+      el("div", { class: "actions" }, renderActions(conn)));
+  }
+
+  function render() {
+    if (state.tornDown) return;
+    renderNotice();
+
+    const list = document.getElementById("list");
+    const activeEl = document.activeElement;
+    const focusKey = activeEl && activeEl.getAttribute ? activeEl.getAttribute("data-focus-key") : null;
+
+    if (!state.data) {
+      renderAttention(0);
+      if (state.loadError) {
+        list.replaceChildren(
+          el("li", { class: "error-state" }, "Could not load connections: " + state.loadError)
+        );
+        document.getElementById("summary").textContent = "Unavailable";
+        document.getElementById("meter").style.width = "0";
+      }
+      return;
+    }
+
+    const conns = state.data.connections;
+    const connected = conns.filter((c) => c.status === "connected").length;
+    const attention = conns.filter((c) => c.status === "needs_reconnect").length;
+
+    document.getElementById("summary").textContent =
+      conns.length === 0 ? "No servers need sign-in" : connected + " of " + conns.length + " connected";
+    document.getElementById("meter").style.width = conns.length ? (100 * connected / conns.length) + "%" : "0";
+    renderAttention(attention);
+
+    list.replaceChildren(...(conns.length
+      ? conns.map(renderRow)
+      : [el("li", { class: "empty" }, "None of the servers you can reach use per-user OAuth sign-in.")]));
+
+    if (focusKey && list.querySelectorAll) {
+      for (const btn of list.querySelectorAll("button[data-focus-key]")) {
+        if (btn.getAttribute("data-focus-key") === focusKey) {
+          if (typeof btn.focus === "function") btn.focus();
+          break;
+        }
+      }
+    }
+  }
+
+  function emitSize() {
+    if (!state.initialized || state.tornDown) return;
+    const rect = document.documentElement.getBoundingClientRect();
+    const width = Math.ceil(rect.width);
+    const height = Math.ceil(rect.height);
+    if (state.lastSize && state.lastSize.width === width && state.lastSize.height === height) return;
+    state.lastSize = { width, height };
+    notify("ui/notifications/size-changed", { width, height });
+  }
+
+  // Boot
+  document.getElementById("refresh").addEventListener("click", () => { refresh({ fromUser: true }); });
+
+  const resizeObserver = typeof ResizeObserver === "function"
+    ? new ResizeObserver(emitSize)
+    : null;
+  if (resizeObserver) resizeObserver.observe(document.documentElement);
+
+  rpc("ui/initialize", {
+    appInfo: { name: "airegistry-connections", version: "0.1.0" },
+    appCapabilities: {},
+    protocolVersion: PROTOCOL_VERSION,
+  }, UI_RPC_TIMEOUT_MS).then((init) => {
+    if (state.tornDown) return;
+    state.hostCapabilities = (init && init.hostCapabilities) || {};
+    applyHostContext(init && init.hostContext);
+    state.initialized = true;
+    notify("ui/notifications/initialized", {});
+    emitSize();
+    if (!state.data && !state.loadError) {
+      state.bootTimer = setTimeout(() => {
+        state.bootTimer = null;
+        if (!state.tornDown && !state.data && !state.loadError) refresh();
+      }, BOOT_FALLBACK_MS);
+    }
+  }).catch((err) => {
+    if (state.tornDown) return;
+    state.loadError = err.message;
+    render();
+  });
+})();
+</script>
+</body>
+</html>
