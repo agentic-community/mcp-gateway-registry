@@ -15,6 +15,7 @@ def _settings(
     enabled: bool = True,
     internal_url: str = CONTAINER,
     ssrf_allowed_hosts: str = "",
+    builtin_proxy_allowed_query_params: str = "",
 ) -> SimpleNamespace:
     return SimpleNamespace(
         openapi_mcp_enabled=enabled,
@@ -24,6 +25,7 @@ def _settings(
         gateway_proxy_allow_private_targets=False,
         github_extra_hosts="",
         egress_oauth_trusted_idp_hosts="",
+        builtin_proxy_allowed_query_params=builtin_proxy_allowed_query_params,
     )
 
 
@@ -167,6 +169,49 @@ class TestProfileReach:
                 url_guard.validate_url(
                     f"{CONTAINER}/s/x/mcp", profile=url_guard.BUILTIN_AIREGISTRY_TOOLS_PROFILE
                 )
+
+    def test_client_query_refused_with_the_default_empty_allowlist(self):
+        with patch.object(url_guard, "settings", _settings()):
+            with patch.object(url_guard.socket, "getaddrinfo", _resolve_to("172.18.0.9")):
+                with pytest.raises(UrlValidationError, match="identity pattern"):
+                    url_guard.validate_url(
+                        f"{CONTAINER}/s/weather-apis/mcp?codemode=false",
+                        profile=url_guard.BUILTIN_OPENAPI_MCP_PROFILE,
+                    )
+
+    def test_allowlisted_client_query_reaches_the_server_path(self):
+        with patch.object(
+            url_guard, "settings", _settings(builtin_proxy_allowed_query_params="codemode")
+        ):
+            with patch.object(url_guard.socket, "getaddrinfo", _resolve_to("172.18.0.9")):
+                ips = url_guard.validate_url(
+                    f"{CONTAINER}/s/weather-apis/mcp?codemode=false",
+                    profile=url_guard.BUILTIN_OPENAPI_MCP_PROFILE,
+                )
+
+        assert ips == ["172.18.0.9"]
+
+    def test_allowlisted_query_cannot_reopen_the_control_api(self):
+        with patch.object(
+            url_guard, "settings", _settings(builtin_proxy_allowed_query_params="codemode")
+        ):
+            with patch.object(url_guard.socket, "getaddrinfo", _resolve_to("172.18.0.9")):
+                with pytest.raises(UrlValidationError, match="identity pattern"):
+                    url_guard.validate_url(
+                        f"{CONTAINER}/internal/status?codemode=false",
+                        profile=url_guard.BUILTIN_OPENAPI_MCP_PROFILE,
+                    )
+
+    def test_unlisted_query_still_refused_when_another_name_is_allowlisted(self):
+        with patch.object(
+            url_guard, "settings", _settings(builtin_proxy_allowed_query_params="codemode")
+        ):
+            with patch.object(url_guard.socket, "getaddrinfo", _resolve_to("172.18.0.9")):
+                with pytest.raises(UrlValidationError, match="identity pattern"):
+                    url_guard.validate_url(
+                        f"{CONTAINER}/s/weather-apis/mcp?tenant=other",
+                        profile=url_guard.BUILTIN_OPENAPI_MCP_PROFILE,
+                    )
 
     def test_builtin_profile_still_blocks_metadata(self):
         with patch.object(url_guard, "settings", _settings()):

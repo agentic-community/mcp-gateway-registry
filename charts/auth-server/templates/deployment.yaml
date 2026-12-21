@@ -371,6 +371,12 @@ spec:
               value: {{ .Values.global.ssrfAllowedCidrs | default .Values.app.ssrfAllowedCidrs | default "" | quote }}
             - name: GATEWAY_PROXY_ALLOW_PRIVATE_TARGETS
               value: {{ or .Values.global.gatewayProxyAllowPrivateTargets .Values.app.gatewayProxyAllowPrivateTargets | default false | toString | quote }}
+            # Query parameter names the built-in proxy profiles ignore when
+            # matching an outbound URL against their exact identity. The MCP
+            # proxy hop applies the same comparison as the registry's health
+            # check, so this must equal the registry's value.
+            - name: BUILTIN_PROXY_ALLOWED_QUERY_PARAMS
+              value: {{ .Values.global.builtinProxyAllowedQueryParams | default .Values.app.builtinProxyAllowedQueryParams | default "" | quote }}
             # OpenAPI MCP servers (issue #2022): the mcp-proxy hop forwards
             # per-user-credential calls to the openapi-mcp container. Rendered
             # only when enabled. Never OPENAPI_MCP_SYNC_SECRET: the registry  # pragma: allowlist secret
