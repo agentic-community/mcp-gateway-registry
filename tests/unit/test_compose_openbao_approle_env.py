@@ -64,7 +64,7 @@ def _openbao_vars_read_by_factory(repo_root: Path) -> set[str]:
     both ``os.environ.get("OPENBAO_X")`` and the ``settings.openbao_x`` fields
     that pydantic-settings populates from ``OPENBAO_X``.
     """
-    source = (repo_root / "registry" / "secrets" / "factory.py").read_text()
+    source = (repo_root / "common" / "secrets" / "factory.py").read_text()
     from_environ = set(re.findall(r'os\.environ\.get\(\s*"(OPENBAO_[A-Z_]+)"', source))
     from_settings = {
         f"OPENBAO_{name.upper()}" for name in re.findall(r"settings\.openbao_([a-z_]+)", source)

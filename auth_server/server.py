@@ -2425,33 +2425,6 @@ def _mask_sensitive_dict(
     return masked
 
 
-# Substrings that mark a header name (case-insensitive) as credential-bearing.
-# Matching is fail-closed: any header whose name contains one of these markers
-# has its value masked, so a new credential header (e.g. ``X-Auth-Credential``,
-# ``X-Api-Key``) forwarded on the auth subrequest is never logged in plaintext.
-#
-# KEEP IN SYNC with ``common.log_redaction.SENSITIVE_HEADER_SUBSTRINGS``
-# -- this is a duplicate because the auth server is a separate deployable and
-# cannot import the registry package. ``test_header_substrings_match_shared_redactor``
-# (tests/auth_server/unit/test_server.py) fails if the two lists drift apart.
-_SENSITIVE_HEADER_SUBSTRINGS: tuple[str, ...] = (
-    "authorization",
-    "cookie",
-    "token",
-    "secret",
-    "credential",
-    "x-mcp-connector-",
-    "password",
-    "api-key",
-    "apikey",
-    "auth",
-    "jwt",
-    "bearer",
-    "session",
-    "key",
-)
-
-
 def _is_sensitive_header_name(name: str) -> bool:
     """Return True when a header name should be masked before logging.
 
@@ -4785,6 +4758,7 @@ async def _validate_request(request: Request):
         request.headers.get("X-Correlation-ID") or request.headers.get("X-Request-ID")
     )
     mcp_session_id = request.headers.get("Mcp-Session-Id")
+    client_ip = get_client_ip(request)
     # The audit request id is signed into the hop token as ``rid``, so putting it on
     # this span too is what lets a trace backend join the /validate and /mcp-proxy traces.
     _mcp_trace_of(request).describe(request_id=request_id)
@@ -4982,7 +4956,6 @@ async def _validate_request(request: Request):
             body_parse_failed = True
 
         # Log request for debugging with anonymized IP
-        client_ip = get_client_ip(request)
         logger.debug("Validation request from %s", anonymize_ip(client_ip))
         logger.debug("Request Method: %s", request.method)
 
@@ -7750,10 +7723,16 @@ async def oauth2_callback(
             if provider in _OIDC_ID_TOKEN_PROVIDERS:
                 if adapter is None:
                     raise HTTPException(status_code=401, detail="OIDC mapper unavailable")
-                mapped_user = await adapter.map_session_user(
-                    user_info,
-                    access_token=token_data.get("access_token"),
-                )
+                try:
+                    mapped_user = await adapter.map_session_user(
+                        user_info,
+                        access_token=token_data.get("access_token"),
+                    )
+                except ValueError as mapping_error:
+                    raise HTTPException(
+                        status_code=401,
+                        detail="Invalid userInfo claims",
+                    ) from mapping_error
             else:
                 mapped_user = map_user_info(user_info, provider_config)
             logger.info(

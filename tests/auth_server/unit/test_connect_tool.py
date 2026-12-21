@@ -81,14 +81,10 @@ def _legacy_proxy_headers(server_name: str = "github") -> dict:
     still accepts it as a direct route, but it must not earn the connect-tool
     exemption: only an explicit ``virtual_backend: False`` does.
     """
-    from auth_server.internal_request_token import (
-        MCP_PROXY_AUDIENCE,
-        MCP_PROXY_TOKEN_USE,
-        _mint_internal_token,
-    )
+    from common.auth.hop_tokens import MCP_PROXY, mint
 
-    token = _mint_internal_token(
-        audience=MCP_PROXY_AUDIENCE,
+    token = mint(
+        MCP_PROXY,
         subject="test-user",
         scopes=[LIMITED_SCOPE],
         extra_claims={
@@ -96,7 +92,6 @@ def _legacy_proxy_headers(server_name: str = "github") -> dict:
             "upstream_url": "https://api.githubcopilot.com/mcp",
             "auth_method": "",
             "egress_user": "",
-            "token_use": MCP_PROXY_TOKEN_USE,
         },
     )
     return {"X-Internal-Token": token}
@@ -127,7 +122,6 @@ def _proxy_patches(vend: dict | None):
         patch.object(server_module, "_read_mcp_filter_enabled", return_value=False),
         patch("auth_server.server.get_scope_repository", return_value=_limited_scope_repo()),
         patch("auth_server.server._get_blocked_tools", new=AsyncMock(return_value=set())),
-        patch("auth_server.server.httpx.AsyncClient", plain_client),
         patch("common.url_guard.shared_guarded_async_client", guarded_client),
     ):
         yield {"plain": plain_client, "guarded": guarded_client}

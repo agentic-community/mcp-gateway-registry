@@ -14,9 +14,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx2
 import pytest
 
-from common import url_guard, url_guard_httpx2
+from common import url_guard
 from common.exceptions import UrlValidationError
 from common.url_guard import EGRESS_UPSTREAM_PROFILE, PROXY_PROFILE
+from registry.utils import url_guard_httpx2
 from registry.utils.url_guard_httpx2 import GuardedHttpx2AsyncTransport
 
 PUBLIC_IP: str = "93.184.216.34"

@@ -114,7 +114,11 @@ def _is_audit_origin(record: logging.LogRecord) -> bool:
     server heartbeats from a background thread for as long as any client in the
     process is alive, which would make this capture non-deterministic.
     """
-    return record.name == "root" or record.name.split(".", 1)[0] == "registry"
+    return (
+        record.name == "root"
+        or record.name.split(".", 1)[0] == "registry"
+        or record.name.startswith("common.audit")
+    )
 
 
 @pytest.fixture

@@ -332,7 +332,7 @@ class CognitoProvider(AuthProvider):
             "username": username,
             "email": username,
             "name": username,
-            "subject": claims.get("sub") or username,
+            "subject": claims.get("sub"),
             "groups": normalize_groups_claim(
                 claims.get("groups"),
                 source="cognito session groups",

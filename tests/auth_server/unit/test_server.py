@@ -3873,8 +3873,15 @@ class TestKeycloakLoginGroupPaths:
             filter_input["called"] = True
             return self._MAPPED_GROUPS
 
-        fake_provider = MagicMock()
-        fake_provider.validate_id_token.return_value = id_token_claims
+        from common.providers.keycloak import KeycloakProvider
+
+        fake_provider = KeycloakProvider(
+            keycloak_url="https://keycloak.example.test",
+            realm="test-realm",
+            client_id="gateway-web",
+            client_secret="test-secret",
+        )
+        fake_provider.validate_id_token = MagicMock(return_value=id_token_claims)
 
         patched_config = dict(srv.OAUTH2_CONFIG)
         patched_config["providers"] = dict(patched_config.get("providers", {}))

@@ -159,7 +159,7 @@ class TestLogEvent:
             audit_repository=mock_repo,
         )
 
-        with patch("registry.observability.meters.audit_integrity_degraded_total") as counter:
+        with patch("common.observability.meters.audit_integrity_degraded_total") as counter:
             await logger.log_event(make_test_record("req-dropped"))
 
         counter.add.assert_called_once_with(1, {"reason": "record_dropped"})
@@ -173,7 +173,7 @@ class TestLogEvent:
             audit_repository=mock_repo,
         )
 
-        with patch("registry.observability.meters.audit_integrity_degraded_total") as counter:
+        with patch("common.observability.meters.audit_integrity_degraded_total") as counter:
             await logger.log_event(make_test_record("req-ok"))
 
         counter.add.assert_not_called()
@@ -189,7 +189,7 @@ class TestLogEvent:
             audit_repository=mock_repo,
         )
 
-        with patch("registry.observability.meters.audit_integrity_degraded_total") as counter:
+        with patch("common.observability.meters.audit_integrity_degraded_total") as counter:
             await logger.log_event(make_test_record("req-unbounded"))
 
         attributes = counter.add.call_args.args[1]
@@ -206,7 +206,7 @@ class TestLogEvent:
             audit_repository=mock_repo,
         )
 
-        with patch("registry.observability.meters.audit_integrity_degraded_total") as counter:
+        with patch("common.observability.meters.audit_integrity_degraded_total") as counter:
             counter.add.side_effect = RuntimeError("meter exploded")
 
             await logger.log_event(make_test_record("req-meter-down"))

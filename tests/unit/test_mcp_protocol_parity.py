@@ -7,7 +7,7 @@ copy of these values. This test fails when the two copies drift apart.
 import re
 from pathlib import Path
 
-from registry.common import mcp_protocol
+from common import mcp_protocol
 
 ROUTER: Path = Path(__file__).resolve().parents[2] / "docker" / "lua" / "virtual_router.lua"
 

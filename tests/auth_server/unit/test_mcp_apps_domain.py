@@ -393,7 +393,8 @@ class TestMcpProxyRewritesUiDomain:
             assert response.content == body
 
     def test_virtual_token_omits_direct_connector(self):
-        from auth_server.internal_request_token import _decode_internal_token, mint_mcp_proxy_token
+        from auth_server.internal_request_token import mint_mcp_proxy_token
+        from common.auth.hop_tokens import MCP_PROXY, decode
 
         token = mint_mcp_proxy_token(
             subject="test-user",
@@ -403,7 +404,7 @@ class TestMcpProxyRewritesUiDomain:
             virtual_backend=True,
             connector_url=GATEWAY_URL + "/drawio",
         )
-        assert "connector_url" not in _decode_internal_token(token, "mcp-proxy")
+        assert "connector_url" not in decode(token, MCP_PROXY)
 
 
 class TestRewriteGate:

@@ -560,6 +560,21 @@ class ScopeRepositoryBase(ABC):
         pass
 
     @abstractmethod
+    async def list_server_access(self) -> dict[str, list[dict[str, Any]]]:
+        """Return every group's server access entries keyed by group name."""
+        pass
+
+    @abstractmethod
+    async def replace_server_access(
+        self,
+        group_name: str,
+        expected: list[dict[str, Any]],
+        new: list[dict[str, Any]],
+    ) -> bool:
+        """Compare-and-set one group's complete server access list."""
+        pass
+
+    @abstractmethod
     async def import_group(
         self,
         group_name: str,

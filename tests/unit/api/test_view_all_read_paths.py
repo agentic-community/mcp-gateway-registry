@@ -8,10 +8,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from common.auth.resource_binding import (
-    ResourceType,
-    validate_user_can_bind_resource,
-)
+from common.auth.resource_binding import ResourceType
 from registry.api.agent_routes import (
     _filter_agents_by_access,
     _filter_agents_for_read,
@@ -26,6 +23,7 @@ from registry.api.skill_routes import (
     _user_can_read_skill,
 )
 from registry.api.virtual_server_routes import _require_virtual_server_access
+from registry.auth.resource_bind_check import validate_user_can_bind_resource
 from registry.schemas.custom_entity_models import CustomEntityRecord
 from registry.schemas.skill_models import VisibilityEnum
 

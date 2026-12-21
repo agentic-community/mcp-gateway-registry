@@ -347,7 +347,6 @@ class TestSettingsPathsLocalDev:
         monkeypatch.delenv("APP_LOG_DIR", raising=False)
 
     @patch("common.config.Path")
-    @patch("common.config.Path")
     def test_is_local_dev_true(self, mock_path_class) -> None:
         """Test is_local_dev property when /app does not exist."""
         # Arrange

@@ -52,7 +52,7 @@ class _RecordingTransport:
 
 @pytest.fixture
 def recording_transport(monkeypatch):
-    from common import url_guard_httpx2
+    from registry.utils import url_guard_httpx2
 
     _RecordingTransport.built = []
     monkeypatch.setattr(url_guard_httpx2, "GuardedHttpx2AsyncTransport", _RecordingTransport)

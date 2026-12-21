@@ -98,7 +98,7 @@ class TestAtomicWrite:
     ) -> None:
         """Mapping files pass record_metric=False so the counter stays config-only."""
         target = tmp_path / "mapping.json"
-        with patch("registry.core.nginx_service.NGINX_CONFIG_WRITES") as counter:
+        with patch("registry.core.nginx_service.nginx_config_writes_total") as counter:
             _atomic_write_text(target, "{}", record_metric=record_metric)
         assert counter.labels.call_count == expected_calls
         assert target.read_text() == "{}"
