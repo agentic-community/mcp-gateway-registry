@@ -20,6 +20,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
+from connect_command import claude_code_add_command_from_env
 from fastmcp import Context, FastMCP
 from http_pool import (
     DEFAULT_KEYCLOAK_INTERNAL_URL,
@@ -345,6 +346,21 @@ async def _lifespan(_server: FastMCP) -> AsyncIterator[dict[str, Any]]:
         await aclose_shared_client()
 
 
+# The `claude mcp add` command agents are told to run for a discovered server.
+# Carries --client-id/--callback-port when IDE_OAUTH_CLIENT_ID is set, matching the
+# registry's Connect dialog, so an IdP without DCR still works.
+CLAUDE_CODE_ADD_COMMAND = claude_code_add_command_from_env()
+_CONNECT_COMMAND_PLACEHOLDER = "{claude_code_add_command}"
+
+
+def _with_connect_command(func):
+    """Put the configured connect command into a tool's description."""
+    func.__doc__ = (func.__doc__ or "").replace(
+        _CONNECT_COMMAND_PLACEHOLDER, CLAUDE_CODE_ADD_COMMAND
+    )
+    return func
+
+
 mcp = FastMCP(
     "AI Registry",
     instructions=(
@@ -355,7 +371,7 @@ mcp = FastMCP(
         "you can use its tools in one of two ways. "
         "The recommended way is to add the server to your MCP client, which then "
         "signs the user in with OAuth, so you never handle a token. For Claude "
-        "Code: claude mcp add --transport http --scope user <name> <endpoint_url>. "
+        f"Code: {CLAUDE_CODE_ADD_COMMAND}. "
         "The user then authenticates it through /mcp, and its tools usually "
         "appear only after the session restarts. "
         "To call a tool right away instead, if you can run shell commands, send "
@@ -1216,6 +1232,7 @@ async def get_custom_entity(
 
 @mcp.tool(title="Search the registry", annotations=READ_ONLY_TOOL_ANNOTATIONS)
 @track_tool()
+@_with_connect_command
 async def search_registry(
     query: str,
     max_results: int = 10,
@@ -1249,7 +1266,7 @@ async def search_registry(
     - Keep it (recommended): add the endpoint_url to your MCP client, which
       signs the user in with OAuth, so you never handle a token. For Claude
       Code, run
-        claude mcp add --transport http --scope user <server-name> <endpoint_url>
+        {claude_code_add_command}
       then the user authenticates it through /mcp. The new tools usually
       appear only after the session restarts.
     - Call a tool now: if you can run shell commands, POST MCP JSON-RPC to the
