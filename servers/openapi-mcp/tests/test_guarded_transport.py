@@ -14,7 +14,7 @@ from guarded_transport import (
 )
 from settings import GuardSettings
 
-URL_GUARD_SOURCE: Path = Path(__file__).resolve().parents[3] / "registry" / "utils" / "url_guard.py"
+URL_GUARD_SOURCE: Path = Path(__file__).resolve().parents[3] / "common" / "url_guard.py"
 SETTINGS_READ_PATTERNS: tuple[re.Pattern, ...] = (
     re.compile(r"(?:_get_settings\(\)|\b_settings|\bs)\.([a-z][a-z0-9]*_[a-z0-9_]+)"),
     re.compile(r"getattr\(\s*(?:_get_settings\(\)|_settings|s)\s*,\s*\"([a-z0-9_]+)\""),
