@@ -64,6 +64,7 @@ PER_USER_AUTH_METHODS: frozenset[str] = frozenset(
         "auth0",
         "entra",
         "pingfederate",
+        "oidc",
     }
 )
 # Non-per-user callers: their sub is a constant or operator-chosen and must
@@ -224,6 +225,7 @@ _PER_USER_IDP_METHODS: frozenset[str] = frozenset(
         "okta",
         "auth0",
         "pingfederate",
+        "oidc",
     }
 )
 # The validator ``method`` of a JWT this gateway minted and signed itself.

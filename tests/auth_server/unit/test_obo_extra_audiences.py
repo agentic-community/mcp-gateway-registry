@@ -61,6 +61,11 @@ class TestServerAdvertisesPerServerPrm:
         """obo_exchange / oauth_user ingress on any provider needs it -> egress on."""
         assert self._call(_settings(auth_provider="keycloak", egress_enabled=True)) is True
 
+    def test_oidc_egress_enabled_false(self):
+        """oidc obo_exchange servers keep the gateway-wide PRM, so there is no
+        per-server audience to accept."""
+        assert self._call(_settings(auth_provider="oidc", egress_enabled=True)) is False
+
     def test_non_entra_egress_disabled_false(self):
         """Plain server on a lenient IdP with egress off uses the global PRM."""
         assert self._call(_settings(auth_provider="keycloak", egress_enabled=False)) is False
