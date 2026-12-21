@@ -1844,6 +1844,44 @@ def _build_skill_card(
     )
 
 
+def skill_to_info(
+    skill: SkillCard,
+) -> SkillInfo:
+    """Project a stored skill card onto the catalog summary contract."""
+    return SkillInfo(
+        id=skill.id,
+        path=skill.path,
+        name=skill.name,
+        description=skill.description,
+        skill_md_url=str(skill.skill_md_url),
+        skill_md_raw_url=str(skill.skill_md_raw_url) if skill.skill_md_raw_url else None,
+        repository_url=skill.repository_url,
+        tags=skill.tags,
+        author=skill.metadata.author if skill.metadata else None,
+        version=skill.metadata.version if skill.metadata else None,
+        metadata=skill.metadata,
+        compatibility=skill.compatibility,
+        target_agents=skill.target_agents,
+        is_enabled=skill.is_enabled,
+        visibility=skill.visibility,
+        allowed_groups=skill.allowed_groups,
+        registry_name=skill.registry_name,
+        owner=skill.owner,
+        auth_scheme=skill.auth_scheme,
+        auth_header_name=skill.auth_header_name,
+        num_stars=skill.num_stars,
+        rating_details=skill.rating_details,
+        health_status=skill.health_status,
+        last_checked_time=skill.last_checked_time,
+        created_at=skill.created_at,
+        updated_at=skill.updated_at,
+        status=skill.status,
+        is_proxied=skill.is_proxied,
+        proxy_target_url=skill.proxy_target_url,
+        proxy_client_url=skill.proxy_client_url,
+    )
+
+
 class SkillService:
     """Service for skill CRUD operations.
 
@@ -2073,43 +2111,7 @@ class SkillService:
             registry_name=registry_name,
         )
 
-        return [
-            SkillInfo(
-                id=s.id,
-                path=s.path,
-                name=s.name,
-                description=s.description,
-                skill_md_url=str(s.skill_md_url),
-                skill_md_raw_url=str(s.skill_md_raw_url) if s.skill_md_raw_url else None,
-                repository_url=s.repository_url,
-                tags=s.tags,
-                author=s.metadata.author if s.metadata else None,
-                version=s.metadata.version if s.metadata else None,
-                metadata=s.metadata,
-                compatibility=s.compatibility,
-                target_agents=s.target_agents,
-                is_enabled=s.is_enabled,
-                visibility=s.visibility,
-                allowed_groups=s.allowed_groups,
-                registry_name=s.registry_name,
-                owner=s.owner,
-                auth_scheme=s.auth_scheme,
-                auth_header_name=s.auth_header_name,
-                num_stars=s.num_stars,
-                rating_details=s.rating_details,
-                health_status=s.health_status,
-                last_checked_time=s.last_checked_time,
-                created_at=s.created_at,
-                updated_at=s.updated_at,
-                status=s.status,
-                # Gateway-proxy opt-in: carry through so listings show the badge
-                # and the edit modal populates (proxy_client_url is server-derived).
-                is_proxied=s.is_proxied,
-                proxy_target_url=s.proxy_target_url,
-                proxy_client_url=s.proxy_client_url,
-            )
-            for s in skills
-        ]
+        return [skill_to_info(skill) for skill in skills]
 
     async def list_skills_for_user(
         self,
