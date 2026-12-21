@@ -82,6 +82,7 @@ from .skill_frontmatter import (
     read_registration_frontmatter,
 )
 from .skill_mcp import (
+    MCP_MAX_SKILL_FILES,
     baseline_gaps,
     frontmatter_serve_problem,
     mcp_manifest_from_doc,
@@ -456,8 +457,10 @@ def _resolve_tree_api(
     return tree_url, f"{owner}/{repo}", ref, skill_dir
 
 
-# Files that live in the skill folder but should never be classified as
-# resources (the SKILL.md itself, plus standard repo metadata).
+# Files at the root of the skill folder that are never classified as resources
+# (the SKILL.md itself, plus standard repo metadata). The same names deeper in
+# the folder are ordinary supporting files: templates/README.md is content, and
+# SEP-2640 counts a nested skill's SKILL.md among the enclosing skill's files.
 _SKILL_DIR_EXCLUDED_FILENAMES: frozenset[str] = frozenset(
     {
         "SKILL.MD",
@@ -468,6 +471,9 @@ _SKILL_DIR_EXCLUDED_FILENAMES: frozenset[str] = frozenset(
     }
 )
 
+# Directories holding generated or installed files, never skill content.
+_SKILL_DIR_EXCLUDED_DIRS: frozenset[str] = frozenset({"__pycache__", "__MACOSX", "node_modules"})
+
 
 def _classify_resource(
     path: str,
@@ -476,36 +482,31 @@ def _classify_resource(
     """Classify a file's resource type given its repo-relative path.
 
     Two-tier classification:
-      1. Subfolder convention (Anthropic style): if the immediate parent
-         directory is one of references/scripts/agents/assets, use that.
-      2. Flat-skill fallback: when the file lives directly under
-         ``skill_dir`` (no recognised subfolder), classify by extension:
+      1. Subfolder convention (Anthropic style): the nearest enclosing
+         directory, inside the skill folder, named
+         references/scripts/agents/assets decides the type.
+      2. Fallback when there is no such directory: classify by extension:
          ``.py``/``.sh``/``.bash``/``.js``/``.ts`` -> script,
          ``.md``/``.txt``/``.rst``                 -> reference,
          everything else                           -> asset.
 
-    Returns None when the file should be excluded from the manifest
-    (e.g. nested test/ directories or build outputs that don't fit the
-    convention).
-    """
-    parts = path.split("/")
+    The Agent Skills format allows any additional files or directories, so a
+    directory with another name (phases/, templates/, tests/) is skill content
+    and never a reason to leave a file out.
 
-    # Subfolder convention -- works regardless of nesting depth.
-    if len(parts) >= 2:
-        subdir = parts[-2]
-        resource_type = _RESOURCE_TYPE_MAP.get(subdir)
+    Returns None only for a file without an extension at the root of the skill
+    folder (e.g. Makefile).
+    """
+    relative_path = path[len(skill_dir) + 1 :] if skill_dir else path
+    *directories, name = relative_path.split("/")
+
+    for directory in reversed(directories):
+        resource_type = _RESOURCE_TYPE_MAP.get(directory)
         if resource_type:
             return resource_type
 
-    # Flat-skill fallback: only files DIRECTLY under skill_dir qualify.
-    # We don't want to vacuum up nested test/, build/, __pycache__/ trees.
-    parent = "/".join(parts[:-1])
-    if parent != skill_dir:
-        return None
-
-    name = parts[-1]
     if "." not in name:
-        return None
+        return "asset" if directories else None
     ext = "." + name.rsplit(".", 1)[-1].lower()
 
     if ext in {".py", ".sh", ".bash", ".js", ".ts"}:
@@ -536,12 +537,16 @@ async def _discover_skill_resources(
     GitHub / GHES via :func:`_resolve_tree_api`) to find files alongside
     SKILL.md and classifies them into the resource manifest.
 
-    Classification falls back to extension-based heuristics for skills
-    that keep all files at the skill root (no references/ scripts/ etc.
-    subfolders).  See :func:`_classify_resource`.
+    Classification falls back to extension-based heuristics for files
+    outside references/ scripts/ etc.  See :func:`_classify_resource`.
 
     Returns None when the platform is not recognised, the tree fetch
     fails, or no files classify as resources.
+
+    Raises:
+        SkillValidationError: The skill has more than MCP_MAX_SKILL_FILES
+            files. Every listed file is downloaded for hashing, and dropping
+            some of them would serve an incomplete skill without an error.
     """
     from ..schemas.skill_models import SkillResource, SkillResourceManifest
 
@@ -632,17 +637,19 @@ async def _discover_skill_resources(
         if skill_dir_prefix and not path.startswith(skill_dir_prefix):
             continue
 
+        # Look only at the path WITHIN the skill folder: skill_dir itself may
+        # hold hidden parts (".claude/skills/usage-report" is a valid location).
+        relative_path = path[len(skill_dir_prefix) :]
+
         # Skip the SKILL.md itself and standard repo metadata files.
-        name = path.rsplit("/", 1)[-1]
-        if name.upper() in _SKILL_DIR_EXCLUDED_FILENAMES:
+        if relative_path.upper() in _SKILL_DIR_EXCLUDED_FILENAMES:
             continue
 
-        # Drop hidden files / directories (e.g. __pycache__/, .DS_Store)
-        # WITHIN the skill folder. Don't reject parts of the path that
-        # appear in skill_dir itself (e.g. ".claude/skills/usage-report"
-        # is a perfectly valid skill location).
-        relative_path = path[len(skill_dir_prefix) :] if path.startswith(skill_dir_prefix) else path
-        if any(part.startswith(".") or part.startswith("__") for part in relative_path.split("/")):
+        # Drop hidden files / directories (e.g. .DS_Store) and generated trees.
+        *directories, name = relative_path.split("/")
+        if any(part.startswith(".") for part in (*directories, name)):
+            continue
+        if not _SKILL_DIR_EXCLUDED_DIRS.isdisjoint(directories):
             continue
 
         resource_type = _classify_resource(path, skill_dir)
@@ -670,6 +677,18 @@ async def _discover_skill_resources(
     )
     if total == 0:
         return None
+    # SKILL.md counts toward the limit, as in SEP-2640.
+    if total + 1 > MCP_MAX_SKILL_FILES:
+        logger.warning(
+            "Skill at %s has %d files, over MCP_MAX_SKILL_FILES (%d)",
+            redact_url(skill_md_url),
+            total + 1,
+            MCP_MAX_SKILL_FILES,
+        )
+        raise SkillValidationError(
+            f"The skill directory has {total + 1} files; "
+            f"the limit (MCP_MAX_SKILL_FILES) is {MCP_MAX_SKILL_FILES}"
+        )
 
     logger.info(
         "Discovered %d resources: %d references, %d scripts, %d agents, %d assets",
@@ -1498,6 +1517,8 @@ async def _refresh_skill_content(
     auth_scheme, credential, header_name = _decrypt_skill_auth(merged)
     try:
         manifest = await _discover_skill_resources(raw_url, auth_scheme, credential, header_name)
+    except SkillValidationError:
+        raise
     except Exception as e:
         logger.warning("Resource discovery error for %s: %s", redact_url(raw_url), type(e).__name__)
         manifest = None
@@ -1938,7 +1959,7 @@ class SkillService:
             content_version = validation["content_version"]
             content_updated_at = validation["content_updated_at"]
 
-        # Discover companion resource files (non-fatal)
+        # Discover companion resource files (non-fatal, except over the file limit)
         resource_manifest = None
         try:
             resource_manifest = await _discover_skill_resources(
@@ -1947,6 +1968,8 @@ class SkillService:
                 auth_credential=getattr(request, "auth_credential", None),
                 auth_header_name=getattr(request, "auth_header_name", None),
             )
+        except SkillValidationError:
+            raise
         except Exception as e:
             logger.warning("Resource discovery failed for %s: %s", request.name, e)
 

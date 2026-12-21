@@ -17,6 +17,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from registry.exceptions import SkillValidationError
 from registry.schemas.skill_models import (
     ContentIntegrity,
     FileHash,
@@ -205,6 +206,28 @@ class TestContentEncoding:
             params={"encoding": encoding, "resource": "scripts/extract.py"},
         )
         assert response.status_code == 404
+
+
+@pytest.mark.unit
+class TestRefreshResourcesRoute:
+    def test_over_the_file_limit_is_400_and_writes_nothing(self, client, service):
+        from registry.auth.csrf import verify_csrf_token_flexible
+        from registry.main import app
+
+        app.dependency_overrides[verify_csrf_token_flexible] = lambda: None
+        service.get_skill = AsyncMock(return_value=_card())
+        service.update_skill = AsyncMock()
+        with (
+            patch("registry.api.skill_routes._user_can_modify_skill", return_value=True),
+            patch(
+                "registry.api.skill_routes._discover_skill_resources",
+                AsyncMock(side_effect=SkillValidationError("limit (MCP_MAX_SKILL_FILES) is 512")),
+            ),
+        ):
+            response = client.post("/api/skills/pdf-tools/refresh-resources")
+        assert response.status_code == 400
+        assert "MCP_MAX_SKILL_FILES" in response.json()["detail"]
+        service.update_skill.assert_not_awaited()
 
 
 @pytest.mark.unit
