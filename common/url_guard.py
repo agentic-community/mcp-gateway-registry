@@ -168,6 +168,7 @@ import httpx
 from common.branding import BRANDING_PATH_SEGMENT
 from common.exceptions import UrlValidationError
 from common.log_redaction import redact_url
+from common.net import unwrap_embedded_ipv4
 from common.observability.outbound_trace_context import outbound_trace_context_blocked
 
 if TYPE_CHECKING:
@@ -226,9 +227,6 @@ _DEFAULT_TIMEOUT_SECONDS: float = 15.0
 # (except where it happens to fall in ::/8), so without explicit unwrapping a URL
 # like http://[64:ff9b::a9fe:a9fe]/ or http://[2002:a9fe:a9fe::]/ would reach the
 # IPv4 metadata endpoint. We extract and category-check the embedded v4.
-_NAT64_PREFIX = ipaddress.ip_network("64:ff9b::/96")  # RFC 6052
-_6TO4_PREFIX = ipaddress.ip_network("2002::/16")  # RFC 3056: 2002:V4:V4::/48
-_TEREDO_PREFIX = ipaddress.ip_network("2001::/32")  # RFC 4380: client v4 in low 32 bits, XOR'd
 
 # CGNAT shared address space (RFC 6598). CPython's is_private does NOT flag this
 # range, but it is internally routable (carrier NAT / on-cluster overlays), so we
@@ -354,37 +352,6 @@ def coerce_ip_literal(
     return ipaddress.IPv4Address(packed)
 
 
-def _unwrap_embedded_ipv4(
-    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
-) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
-    """Return the embedded IPv4 for mapped/NAT64/compat forms, else ``ip``.
-
-    is_link_local/is_private return False for these IPv6 wrappers, so the
-    embedded IPv4 must be category-checked instead of the wrapper.
-    """
-    if not isinstance(ip, ipaddress.IPv6Address):
-        return ip
-
-    # Scope identifiers (for example ``%eth0`` or the URL-encoded ``%25eth0``)
-    # are routing hints, not part of the address identity.  ``str(ip)`` retains
-    # them, which would make an exact credential-endpoint comparison miss
-    # ``fd00:ec2::254%eth0`` and let a private/CIDR relaxation reopen IMDS.
-    # Reconstructing from the integer strips the scope before every category,
-    # embedded-IPv4, and hard-denial check below.
-    if ip.scope_id is not None:
-        ip = ipaddress.IPv6Address(int(ip))
-
-    if ip.ipv4_mapped is not None:  # ::ffff:0:0/96
-        return ip.ipv4_mapped
-    if ip in _NAT64_PREFIX:  # 64:ff9b::/96 — embedded v4 in the low 32 bits
-        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
-    if ip in _6TO4_PREFIX:  # 2002:V4:V4::/48 — embedded v4 in bits [16, 48)
-        return ipaddress.IPv4Address((int(ip) >> 80) & 0xFFFFFFFF)
-    if ip in _TEREDO_PREFIX:  # 2001:0::/32 — client v4 in the low 32 bits, XOR'd
-        return ipaddress.IPv4Address((int(ip) & 0xFFFFFFFF) ^ 0xFFFFFFFF)
-    return ip
-
-
 def _ip_denial_reason(
     ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
     allow_private: bool,
@@ -406,7 +373,7 @@ def _ip_denial_reason(
     ``allow_private`` can reopen a reserved address. Only IPv4 reserved space is
     relaxable; see ``_operator_may_admit_reserved``.
     """
-    ip = _unwrap_embedded_ipv4(ip)
+    ip = unwrap_embedded_ipv4(ip)
 
     if str(ip) in _CREDENTIAL_ENDPOINT_IPS:
         return "cloud/workload credential endpoint"
