@@ -14,7 +14,9 @@ import pytest
 
 SERVER_FILE: Path = Path(__file__).resolve().parents[4] / "servers" / "mcpgw" / "server.py"
 ANNOTATIONS_CONSTANT: str = "READ_ONLY_TOOL_ANNOTATIONS"
-EXPECTED_TOOL_COUNT: int = 8
+EXPECTED_TOOL_COUNT: int = 10
+# Tools that change state, mapped to the annotations constant each must use.
+MUTATING_TOOLS: dict[str, str] = {"disconnect_connection": "DISCONNECT_TOOL_ANNOTATIONS"}
 
 
 def _tool_decorators() -> dict[str, ast.Call]:
@@ -43,15 +45,15 @@ def _keyword(
     return None
 
 
-def _annotations_constant() -> dict[str, bool]:
-    """Read the READ_ONLY_TOOL_ANNOTATIONS literal from the source."""
+def _annotations_constant(
+    name: str = ANNOTATIONS_CONSTANT,
+) -> dict[str, bool]:
+    """Read an annotations dict literal (READ_ONLY_TOOL_ANNOTATIONS by default) from the source."""
     tree = ast.parse(SERVER_FILE.read_text())
     for node in tree.body:
-        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == (
-            ANNOTATIONS_CONSTANT
-        ):
+        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == name:
             return ast.literal_eval(node.value)
-    raise AssertionError(f"{ANNOTATIONS_CONSTANT} not found in {SERVER_FILE}")
+    raise AssertionError(f"{name} not found in {SERVER_FILE}")
 
 
 @pytest.mark.unit
@@ -61,11 +63,13 @@ def test_every_tool_is_found():
 
 
 @pytest.mark.unit
-def test_every_tool_declares_read_only_annotations():
+def test_every_tool_declares_its_annotations():
+    """Read-only tools use the shared constant; each mutating tool uses its own."""
     for name, call in _tool_decorators().items():
         assert isinstance(call, ast.Call), f"{name}: @mcp.tool needs arguments"
         value = _keyword(call, "annotations")
-        assert isinstance(value, ast.Name) and value.id == ANNOTATIONS_CONSTANT, name
+        expected = MUTATING_TOOLS.get(name, ANNOTATIONS_CONSTANT)
+        assert isinstance(value, ast.Name) and value.id == expected, name
 
 
 @pytest.mark.unit
@@ -77,10 +81,21 @@ def test_every_tool_declares_a_title():
 
 @pytest.mark.unit
 def test_annotation_values_match_what_the_tools_do():
-    """All tools only read from the registry, so no tool is destructive."""
+    """The shared constant is for tools that only read from the registry."""
     assert _annotations_constant() == {
         "readOnlyHint": True,
         "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": False,
+    }
+
+
+@pytest.mark.unit
+def test_disconnect_is_marked_destructive():
+    """disconnect_connection removes a stored sign-in, so clients should confirm it."""
+    assert _annotations_constant("DISCONNECT_TOOL_ANNOTATIONS") == {
+        "readOnlyHint": False,
+        "destructiveHint": True,
         "idempotentHint": True,
         "openWorldHint": False,
     }

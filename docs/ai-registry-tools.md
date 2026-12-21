@@ -12,6 +12,7 @@ See the [What's New section](../README.md#whats-new) in the main README for the 
 - **Discover AI agents** that can help with specific tasks
 - **Find skills** (like Claude Code skills) available in the ecosystem
 - **Check registry health** and statistics
+- **Connect per-user OAuth servers** from inside the chat
 
 This server is **automatically registered** in the MCP Gateway Registry and ready to use.
 
@@ -155,6 +156,61 @@ The tool checks `path` against the same type and UUID rules the registry route e
   };
   error?: string;                // Set when status is "failed"
   status: "success" | "failed";
+}
+```
+
+---
+
+### manage_connections
+
+Show which per-user OAuth servers (egress mode `oauth_user`) the caller has connected, with a sign-in link for each one that is not connected or needs reconnect. PAT servers are not listed, because their tokens are submitted on the registry's Connected Accounts page.
+
+Requires per-user egress authentication (`EGRESS_AUTH_ENABLED=true`) on the registry. If it is disabled, the tool fails with HTTP 404. Clients that support [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) and allow `resources/read` on `airegistry-tools` render the Connections panel (`ui://airegistry/connections`). From the panel the user opens each server's sign-in page in the browser using the same gateway account, and the row updates once consent completes. The panel can also disconnect a server. Other clients receive the same JSON payload with a plain-text `summary` containing one sign-in link per server that is not connected.
+
+Row status matches the web UI's connect dialog: a missing vault entry is `not_connected`, a failed refresh or an `expires_at` timestamp in the past is `needs_reconnect`, and an active unexpired (or non-expiring) entry is `connected`. Note that the gateway may still refresh an expired access token automatically on the next tool call when a refresh token is stored.
+
+The tool calls the registry with the caller's own token, never `REGISTRY_API_TOKEN` or the M2M token, because these routes answer for whoever is signed in. It reads `GET /api/egress-auth/available-servers` and `GET /api/egress-auth/connections`, the same data as the web UI's connect dialog.
+
+**Parameters:** None
+
+**Returns:**
+```typescript
+{
+  connections: Array<{
+    server_path: string;
+    server_name: string;
+    provider: string;            // Egress OAuth provider of the server
+    status: "connected" | "needs_reconnect" | "not_connected";
+    scopes: string[];
+    expires_at: string | null;   // ISO timestamp
+    last_refreshed_at: string | null;
+    connect_url: string;         // Gateway /oauth2/egress/connect URL for the server
+  }>;
+  summary?: string;              // Plain-text status, set when status is "success"
+  error?: string;                // Set when status is "failed"
+  status: "success" | "failed";
+}
+```
+
+---
+
+### disconnect_connection
+
+Remove the caller's own stored sign-in for one per-user OAuth server. The Connections panel calls it after the user confirms. Its MCP Apps visibility is `["app"]` (a host-enforced audience declaration, not a server-side access boundary), and it is annotated `destructiveHint: true` so clients that expose it directly confirm with the user first.
+
+**Parameters:**
+- `provider` (string, required) - The server's provider, as `manage_connections` lists it
+- `server_path` (string, required) - The server path, as `manage_connections` lists it, for example `/atlassian`
+
+The tool rejects a malformed `provider` or `server_path` without calling the registry. It then checks the caller's current `oauth_user` servers before sending `DELETE /api/egress-auth/connections/{provider}/{server_path}` with the caller's token, refusing PAT servers and servers the caller cannot reach.
+
+**Returns:**
+```typescript
+{
+  provider?: string;
+  server_path?: string;
+  error?: string;                // Set when status is "failed"
+  status: "revoked" | "failed";
 }
 ```
 
