@@ -15,6 +15,11 @@ describe('ProviderBadge', () => {
     expect(screen.getByText('okta').className).toContain('bg-gray-100');
   });
 
+  it('renders the generic oidc provider with the neutral IdP style', () => {
+    render(<ProviderBadge provider="oidc" />);
+    expect(screen.getByText('oidc').className).toContain('bg-gray-100');
+  });
+
   it('falls back to the neutral style for unknown providers', () => {
     render(<ProviderBadge provider="mystery" />);
     expect(screen.getByText('mystery').className).toContain('bg-gray-100');

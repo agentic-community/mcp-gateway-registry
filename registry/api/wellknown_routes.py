@@ -13,6 +13,7 @@ from ..auth.oauth_metadata import (
     derive_supported_scopes,
     enforce_https,
     entra_forces_per_server_prm,
+    provider_uses_gateway_wide_audience,
 )
 from ..core.config import settings
 from ..repositories.factory import get_registry_card_repository
@@ -259,8 +260,10 @@ def server_needs_per_server_prm(egress_auth_mode: str | None) -> bool:
     (the ingress login must target a path-qualified App ID URI, not the bare
     origin). It applies to:
 
-    - ``obo_exchange`` on any provider (the same-IdP exchange always logs the user
-      in at the gateway against a per-server resource),
+    - ``obo_exchange`` on any provider except the generic ``oidc`` one (the
+      same-IdP exchange logs the user in at the gateway against a per-server
+      resource; ``oidc`` accepts only the gateway-wide audience, see
+      ``provider_uses_gateway_wide_audience``),
     - ``oauth_user`` ONLY on Entra. The 3LO vault's ingress leg is a gateway login
       too, but lenient IdPs (Keycloak/Cognito) accept the gateway-wide root PRM's
       bare origin + OIDC scopes, which is how Keycloak 3LO works today. We must NOT
@@ -303,7 +306,9 @@ def server_needs_per_server_prm(egress_auth_mode: str | None) -> bool:
     if settings.per_server_prm_all_providers:
         return True
     if egress_auth_mode == "obo_exchange":
-        return True
+        # The generic oidc provider accepts only the gateway-wide audience, so
+        # its obo_exchange servers keep the gateway-wide PRM.
+        return not provider_uses_gateway_wide_audience(settings.auth_provider)
     if egress_auth_mode == "oauth_user":
         return entra_forces_per_server_prm(settings.auth_provider)
     # issue #990: on Entra, EVERY server -- including plain
