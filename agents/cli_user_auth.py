@@ -90,13 +90,17 @@ except RuntimeError as exc:
     sys.exit(1)
 
 # Construct the Cognito domain
+# GovCloud serves the hosted UI only at auth-fips; custom domains do not exist there.
+AUTH_HOST = "auth-fips" if AWS_REGION.startswith("us-gov-") else "auth"
 if COGNITO_DOMAIN:
     # Use custom domain if provided
-    COGNITO_DOMAIN_URL = f"https://{COGNITO_DOMAIN}.auth.{AWS_REGION}.amazoncognito.com"
+    COGNITO_DOMAIN_URL = f"https://{COGNITO_DOMAIN}.{AUTH_HOST}.{AWS_REGION}.amazoncognito.com"
 else:
     # Otherwise use user pool ID without underscores (standard format)
     user_pool_id_wo_underscore = COGNITO_USER_POOL_ID.replace("_", "")
-    COGNITO_DOMAIN_URL = f"https://{user_pool_id_wo_underscore}.auth.{AWS_REGION}.amazoncognito.com"
+    COGNITO_DOMAIN_URL = (
+        f"https://{user_pool_id_wo_underscore}.{AUTH_HOST}.{AWS_REGION}.amazoncognito.com"
+    )
 
 logger.info(f"Using Cognito domain: {COGNITO_DOMAIN_URL}")
 logger.info(

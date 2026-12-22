@@ -6945,6 +6945,28 @@ def _resolve_okta_endpoints(
             okta[field] = Template(okta[field]).safe_substitute(OKTA_OAUTH2_BASE_URL=base)
 
 
+def _resolve_cognito_endpoints(
+    config: dict,
+) -> None:
+    """Point the Cognito login at the hosted UI the region actually serves.
+
+    GovCloud serves it only at ``auth-fips``; the commercial ``auth`` name has
+    no DNS there, so every login fails to resolve a host. Custom domains do not
+    exist in GovCloud either, so the suffix is the only lever.
+
+    Args:
+        config: The parsed ``oauth2_providers.yml``; its Cognito URLs are updated in place.
+    """
+    cognito = config.get("providers", {}).get("cognito")
+    if not cognito:
+        return
+    region = os.environ.get("AWS_REGION", "")
+    auth_host = "auth-fips" if region.startswith("us-gov-") else "auth"
+    for field in ("auth_url", "token_url", "user_info_url", "logout_url"):
+        if field in cognito:
+            cognito[field] = Template(cognito[field]).safe_substitute(COGNITO_AUTH_HOST=auth_host)
+
+
 # The one session key oauth2_providers.yml ships, as shipped. It expands to
 # SESSION_COOKIE_DOMAIN, so it cannot disagree with the domain the login uses.
 _SESSION_DOMAIN_PLACEHOLDER: str = "${SESSION_COOKIE_DOMAIN}"
@@ -7055,6 +7077,7 @@ def load_oauth2_config():
             )
 
     _resolve_okta_endpoints(config)
+    _resolve_cognito_endpoints(config)
     resolved = substitute_env_vars(config)
     # substitute_env_vars turns only "true"/"false" into booleans, so a value
     # such as "0" would stay a truthy string and enable Entra. Use the parsed
