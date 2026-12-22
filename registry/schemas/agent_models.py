@@ -1696,6 +1696,7 @@ class AgentCardPatch(BaseModel):
     # these without an explicit declaration.
     is_proxied: bool | None = Field(default=None, alias="isProxied")
     proxy_target_url: str | None = Field(default=None, alias="proxyTargetUrl")
+    proxy_streaming: bool | None = Field(default=None, alias="proxyStreaming")
     # Issue #2178. The handler applies metadata as an RFC 7396 merge patch onto
     # the stored metadata, and applies is_enabled through the toggle logic after
     # the other fields are saved; neither is merged like a plain field.

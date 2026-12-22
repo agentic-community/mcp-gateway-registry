@@ -267,6 +267,7 @@ def _build_card_from_request(request, path: str, existing: AgentCard | None) -> 
         # these, the mixin defaults silently drop the opt-in (feature loss).
         is_proxied=request.is_proxied,
         proxy_target_url=request.proxy_target_url,
+        proxy_streaming=request.proxy_streaming,
         **optional_kwargs,
     )
 

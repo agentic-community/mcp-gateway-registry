@@ -551,6 +551,41 @@ class TestRegisterAgent:
             assert data["agent"]["path"] == "/new-agent"
 
     @pytest.mark.asyncio
+    async def test_register_agent_keeps_proxy_streaming(self, test_app, mock_user_context):
+        """proxy_streaming sent at registration is saved on the card (#2020)."""
+        request_data = {
+            "name": "new-agent",
+            "url": "http://localhost:9000/new-agent",
+            "version": "1.0",
+            "supportedProtocol": "a2a",
+            "is_proxied": True,
+            "proxy_streaming": True,
+        }
+
+        with (
+            patch("registry.api.agent_routes.agent_service") as mock_agent_service,
+            patch("registry.utils.agent_validator.agent_validator") as mock_validator,
+            patch("registry.api.agent_routes._refresh_agent_health", new_callable=AsyncMock),
+            patch(
+                "registry.api.agent_routes._perform_agent_security_scan_on_registration",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+        ):
+            mock_agent_service.get_agent_info = AsyncMock(return_value=None)
+            mock_agent_service.register_agent = AsyncMock(return_value=True)
+            mock_agent_service.is_agent_enabled = AsyncMock(return_value=True)
+            mock_validator.validate_agent_card = AsyncMock(
+                return_value=MagicMock(is_valid=True, errors=[], warnings=[])
+            )
+
+            response = test_app.post("/agents/register", json=request_data)
+
+            assert response.status_code == status.HTTP_201_CREATED
+            saved = mock_agent_service.register_agent.call_args.args[0]
+            assert saved.proxy_streaming is True
+
+    @pytest.mark.asyncio
     async def test_register_agent_backwards_compatible_when_flag_disabled(
         self, test_app, mock_user_context
     ):
@@ -1785,6 +1820,43 @@ class TestUpdateAgent:
             service.update_agent.await_args.args[1]["proxy_pass_url"]
             == sample_agent_card.proxy_pass_url
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "stored,sent,expected",
+        [(False, True, True), (True, False, False), (True, None, True)],
+    )
+    async def test_update_agent_proxy_streaming(
+        self, test_app, mock_user_context, sample_agent_card, stored, sent, expected
+    ):
+        """PUT saves proxy_streaming, and keeps the stored value when omitted (#2020)."""
+        sample_agent_card.proxy_streaming = stored
+        update_data = {
+            "name": "updated-agent",
+            "url": "http://localhost:9000/updated-agent",
+            "version": "2.0",
+            "supportedProtocol": "a2a",
+        }
+        if sent is not None:
+            update_data["proxy_streaming"] = sent
+
+        with (
+            patch("registry.api.agent_routes.agent_service") as mock_agent_service,
+            patch(
+                "registry.auth.dependencies.user_has_ui_permission_for_service", return_value=True
+            ),
+            patch("registry.utils.agent_validator.agent_validator") as mock_validator,
+        ):
+            mock_agent_service.get_agent_info = AsyncMock(return_value=sample_agent_card)
+            mock_agent_service.update_agent = AsyncMock(return_value=True)
+            mock_agent_service.is_agent_enabled = AsyncMock(return_value=True)
+            mock_validator.validate_agent_card = AsyncMock(return_value=MagicMock(is_valid=True))
+
+            response = test_app.put("/agents/test-agent", json=update_data)
+
+            assert response.status_code == status.HTTP_200_OK
+            saved = mock_agent_service.update_agent.call_args.args[1]
+            assert saved["proxy_streaming"] is expected
 
     @pytest.mark.asyncio
     async def test_update_agent_not_owner(self, test_app, mock_user_context):
