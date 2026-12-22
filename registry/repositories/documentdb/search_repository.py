@@ -100,6 +100,9 @@ REINDEX_NO_EMBEDDING_ERROR: str = (
 # so the record existing is not enough. $nin with None also excludes a missing field.
 HAS_VECTOR_FILTER: dict[str, Any] = {"embedding": {"$nin": [None, []]}}
 
+# How long to wait before checking again whether every server has tool documents.
+TOOL_DOCUMENTS_RECHECK_SECONDS: float = 30.0
+
 
 def _reindex_detail(
     path: str,
@@ -704,6 +707,19 @@ def _searches_tool_documents(
     if not settings.search_tool_documents_enabled:
         return False
     return entity_types is None or TOOL_ENTITY_TYPE in entity_types
+
+
+def _is_same_embedding_model(
+    stored: dict[str, Any] | None,
+    current: dict[str, Any],
+) -> bool:
+    """Return True if a stored vector was made by the current embedding model.
+
+    Two models can share a vector size, and so a collection, but their vectors
+    cannot be compared with each other.
+    """
+    stored = stored or {}
+    return all(stored.get(key) == current.get(key) for key in ("provider", "model"))
 
 
 def _rank_tool_documents(
@@ -1381,6 +1397,8 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
         self._embedding_unavailable: bool = False
         self._doc_count_cache: int | None = None
         self._tool_collection: AsyncIOMotorCollection | None = None
+        self._tool_documents_complete: bool = False
+        self._tool_documents_next_check: float = 0.0
 
     async def _get_collection(self) -> AsyncIOMotorCollection:
         """Get DocumentDB collection."""
@@ -1397,6 +1415,56 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                 tool_collection_name(settings.embeddings_model_dimensions)
             ]
         return self._tool_collection
+
+    async def _servers_without_tool_documents(self) -> list[str]:
+        """Return the paths of indexed servers that have tools but no tool documents."""
+        main_collection = await self._get_collection()
+        tool_collection = await self._get_tool_collection()
+        documented = set(await tool_collection.distinct("server_path"))
+        servers = await main_collection.find(
+            {
+                "entity_type": "mcp_server",
+                "tools": {"$elemMatch": {"name": {"$nin": [None, ""]}}},
+            },
+            {"_id": 1},
+        ).to_list(length=None)
+        return sorted(server["_id"] for server in servers if server["_id"] not in documented)
+
+    async def _uses_tool_documents(
+        self,
+        entity_types: list[str] | None,
+    ) -> bool:
+        """Return True if this search should rank tools from their own documents.
+
+        Startup does not re-index the catalog, so after an upgrade only servers
+        indexed since then have tool documents. Ranking those alone would drop
+        every other server's tools from the results. Until all servers have them,
+        tools are lifted out of server hits as before.
+
+        Once complete, the check is not repeated for the life of the process,
+        because index_server writes the documents of every server it indexes.
+        """
+        if not _searches_tool_documents(entity_types):
+            return False
+        if self._tool_documents_complete:
+            return True
+        if time.monotonic() < self._tool_documents_next_check:
+            return False
+        self._tool_documents_next_check = time.monotonic() + TOOL_DOCUMENTS_RECHECK_SECONDS
+        try:
+            waiting = await self._servers_without_tool_documents()
+        except Exception as e:
+            logger.warning(f"Could not check tool documents; using tools from server hits: {e}")
+            return False
+        if waiting:
+            logger.warning(
+                "%d servers have no tool search documents yet, so tools are ranked from "
+                "server hits. Re-index the paths listed by GET /api/admin/embeddings/missing.",
+                len(waiting),
+            )
+            return False
+        self._tool_documents_complete = True
+        return True
 
     async def _embed_tool_documents(
         self,
@@ -1439,8 +1507,8 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
         """Write a server's tool documents, reusing vectors whose text is unchanged.
 
         Every document is rewritten, so the enabled flag, status, schema and
-        annotations always match the server; only tools whose embedded text
-        changed are embedded again. Tools the server no longer has are deleted.
+        annotations always match the server; only tools whose embedded text or
+        embedding model changed are embedded again. Tools the server no longer has are deleted.
 
         Failures are logged, not raised. Tool documents are derived from the
         server record, the next index_server call rebuilds them, and while they
@@ -1459,7 +1527,8 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
             collection = await self._get_tool_collection()
             documents = build_tool_documents(server_path, server_info, tools, is_enabled)
             stored = await collection.find(
-                {"server_path": server_path}, {"content_hash": 1, "embedding": 1}
+                {"server_path": server_path},
+                {"content_hash": 1, "embedding": 1, "embedding_metadata": 1},
             ).to_list(length=None)
             stored_by_id = {doc["_id"]: doc for doc in stored}
             metadata = embedding_config.get_embedding_metadata()
@@ -1470,6 +1539,7 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                     previous
                     and previous.get("content_hash") == doc["content_hash"]
                     and previous.get("embedding")
+                    and _is_same_embedding_model(previous.get("embedding_metadata"), metadata)
                 ):
                     doc["embedding"] = previous["embedding"]
                     doc["embedding_metadata"] = metadata
@@ -1942,8 +2012,7 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                 if existing.get("is_enabled") != is_enabled:
                     await collection.update_one({"_id": path}, {"$set": {"is_enabled": is_enabled}})
                 # Tool documents keep their own hashes, so this re-embeds only
-                # tools that changed, and builds them on the first start after
-                # tool documents are switched on.
+                # tools that changed, and builds any that are missing.
                 await self._sync_tool_documents(path, server_info, searchable_tools, is_enabled)
                 return True
 
@@ -2541,7 +2610,8 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
         Compares _id values across mcp_servers, mcp_agents, and agent_skills
         collections against the embeddings collection. A record stored with an
         empty vector (its embedding call failed) counts as missing, so a reindex
-        driven by this list retries it.
+        driven by this list retries it. So does a server whose tools have no
+        search documents, such as one indexed before tool documents existed.
 
         Returns:
             Dictionary with missing list, counts, and summary.
@@ -2558,6 +2628,9 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
         indexed_cursor = embeddings_collection.find(HAS_VECTOR_FILTER, {"_id": 1})
         indexed_docs = await indexed_cursor.to_list(length=None)
         indexed_ids = {doc["_id"] for doc in indexed_docs}
+        without_tool_documents: set[str] = set()
+        if settings.search_tool_documents_enabled:
+            without_tool_documents = set(await self._servers_without_tool_documents())
 
         missing = []
         total_source = 0
@@ -2573,7 +2646,7 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
 
             for doc in source_docs:
                 doc_id = doc["_id"]
-                if doc_id not in indexed_ids:
+                if doc_id not in indexed_ids or doc_id in without_tool_documents:
                     name = doc.get("server_name") or doc.get("name") or doc_id
                     missing.append(
                         {
@@ -3017,7 +3090,7 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                 await self._client_side_search_tools(
                     query_embedding, query_tokens, tool_limit, status_filter
                 )
-                if _searches_tool_documents(entity_types)
+                if await self._uses_tool_documents(entity_types)
                 else None
             )
 
@@ -3558,7 +3631,7 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
 
             default_scope = await self._default_search_scope()
             search_types = [t for t in (entity_types or default_scope) if t != "tool"]
-            wants_tools = _searches_tool_documents(entity_types)
+            wants_tools = await self._uses_tool_documents(entity_types)
 
             # Nothing searchable (for example entity_types=["tool"] with tool
             # documents switched off). Skip the vector search rather than paying

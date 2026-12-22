@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from registry.core.config import settings
+from registry.core.config import embedding_config, settings
 from registry.repositories.documentdb.search_repository import (
     DocumentDBSearchRepository,
     _rank_tool_documents,
@@ -58,6 +58,9 @@ def _tool_collection(stored: list[dict] | None = None) -> MagicMock:
     collection.find = MagicMock(return_value=_cursor(stored or []))
     collection.bulk_write = AsyncMock()
     collection.delete_many = AsyncMock(return_value=MagicMock(deleted_count=0))
+    collection.distinct = AsyncMock(
+        return_value=sorted({doc["server_path"] for doc in stored or [] if "server_path" in doc})
+    )
     return collection
 
 
@@ -65,6 +68,8 @@ def _repo(tool_collection: MagicMock) -> DocumentDBSearchRepository:
     repo = DocumentDBSearchRepository.__new__(DocumentDBSearchRepository)
     repo._tool_collection = tool_collection
     repo._embedding_unavailable = False
+    repo._tool_documents_complete = True
+    repo._tool_documents_next_check = 0.0
     return repo
 
 
@@ -183,6 +188,7 @@ class TestSyncToolDocuments:
                 "_id": current[0]["_id"],
                 "content_hash": current[0]["content_hash"],
                 "embedding": [7],
+                "embedding_metadata": embedding_config.get_embedding_metadata(),
             },
             {"_id": current[1]["_id"], "content_hash": "stale", "embedding": [8]},
         ]
@@ -201,6 +207,20 @@ class TestSyncToolDocuments:
         collection.delete_many.assert_awaited_once_with(
             {"server_path": "/ledgerline", "_id": {"$nin": [doc["_id"] for doc in current]}}
         )
+
+    @pytest.mark.asyncio
+    async def test_a_vector_from_another_model_of_the_same_size_is_replaced(self):
+        current = build_tool_documents("/peoplehub", _PEOPLE, _PEOPLE["tool_list"], True)
+        metadata = {**embedding_config.get_embedding_metadata(), "model": "another-model"}
+        collection = _tool_collection(
+            [{**current[0], "embedding": [7], "embedding_metadata": metadata}]
+        )
+        repo = _repo(collection)
+        repo._embed_texts = AsyncMock(return_value=[[9.0]])
+
+        await repo._sync_tool_documents("/peoplehub", _PEOPLE, _PEOPLE["tool_list"], True)
+
+        assert [doc["embedding"] for doc in _written(collection)] == [[9.0]]
 
     @pytest.mark.asyncio
     async def test_a_failed_batch_is_retried_one_tool_at_a_time(self):
@@ -304,6 +324,62 @@ class TestClientSideSearch:
         assert [(t["server_path"], t["tool_name"]) for t in results["tools"]] == [
             ("/ledgerline", "lock_period")
         ]
+
+
+class TestUpgradeFromAnIndexWithoutToolDocuments:
+    """Only servers indexed since the upgrade have tool documents."""
+
+    @staticmethod
+    def _repo_with_servers(paths: list[str]) -> DocumentDBSearchRepository:
+        documents = build_tool_documents("/peoplehub", _PEOPLE, _PEOPLE["tool_list"], True)
+        repo = _repo(_tool_collection(documents))
+        repo._tool_documents_complete = False
+        repo._collection = MagicMock()
+        repo._collection.find = MagicMock(return_value=_cursor([{"_id": path} for path in paths]))
+        return repo
+
+    @pytest.mark.asyncio
+    async def test_waits_until_every_server_has_tool_documents(self):
+        repo = self._repo_with_servers(["/ledgerline", "/peoplehub"])
+
+        assert await repo._uses_tool_documents(None) is False
+
+    @pytest.mark.asyncio
+    async def test_starts_once_the_last_server_is_indexed_and_stops_checking(self):
+        repo = self._repo_with_servers(["/peoplehub"])
+
+        assert await repo._uses_tool_documents(None) is True
+        assert await repo._uses_tool_documents(None) is True
+        repo._collection.find.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_does_not_check_again_on_every_search(self):
+        repo = self._repo_with_servers(["/ledgerline", "/peoplehub"])
+
+        await repo._uses_tool_documents(None)
+        await repo._uses_tool_documents(None)
+
+        repo._collection.find.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_check_keeps_tools_from_server_hits(self):
+        repo = self._repo_with_servers(["/peoplehub"])
+        repo._tool_collection.distinct.side_effect = RuntimeError("db down")
+
+        assert await repo._uses_tool_documents(None) is False
+
+    @pytest.mark.asyncio
+    async def test_a_search_keeps_the_tools_of_servers_that_are_waiting(self):
+        documents = build_tool_documents("/peoplehub", _PEOPLE, _PEOPLE["tool_list"], True)
+        documents[0]["embedding"] = [1.0, 0.0]
+        repo = TestClientSideSearch._repo_with_server(documents)
+        repo._tool_documents_complete = False
+
+        results = await repo._client_side_search(
+            "lock period", [1.0, 0.0], ["mcp_server", "tool"], 10
+        )
+
+        assert [t["server_path"] for t in results["tools"]] == ["/ledgerline"]
 
 
 class TestVectorSearchTools:

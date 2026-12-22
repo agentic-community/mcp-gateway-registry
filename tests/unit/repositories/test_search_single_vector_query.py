@@ -44,6 +44,7 @@ def _make_cursor(items: list[dict]) -> MagicMock:
 def repo_and_pipelines():
     """A repo whose aggregate() calls are captured rather than executed."""
     instance = DocumentDBSearchRepository.__new__(DocumentDBSearchRepository)
+    instance._tool_documents_complete = True
     pipelines: list[list[dict]] = []
 
     def capture(pipeline, *args, **kwargs):
@@ -254,6 +255,7 @@ class TestVectorAndKeywordRunConcurrently:
     async def test_the_two_queries_overlap_in_time(self) -> None:
         """Both must be in flight at once, not one after the other."""
         instance = DocumentDBSearchRepository.__new__(DocumentDBSearchRepository)
+        instance._tool_documents_complete = True
         in_flight = 0
         peak = 0
 
