@@ -1641,6 +1641,8 @@ class GroupSyncStatusResponse(BaseModel):
     )
     keycloak_only: list[str] = Field(default_factory=list, description="Groups only in Keycloak")
     scopes_only: list[str] = Field(default_factory=list, description="Groups only in scopes")
+    keycloak_error: str | None = Field(None, description="Error listing identity provider groups")
+    scopes_error: str | None = Field(None, description="Error listing scopes groups")
 
 
 class GroupDeleteResponse(BaseModel):
@@ -3018,7 +3020,7 @@ class RegistryClient:
             include_scopes: Include scope information
 
         Returns:
-            Group list response with sync status
+            Group list response with sync status and errors from any failed source
 
         Raises:
             requests.HTTPError: If list operation fails

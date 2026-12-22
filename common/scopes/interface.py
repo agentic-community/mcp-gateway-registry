@@ -75,6 +75,9 @@ class ScopeRepositoryBase(ABC):
         Returns:
             De-duplicated list of scope names, order-preserving across the
             input groups. Empty list if none map.
+
+        Raises:
+            Exception: If the repository cannot resolve the mappings.
         """
         seen: set[str] = set()
         result: list[str] = []
@@ -173,10 +176,11 @@ class ScopeRepositoryBase(ABC):
         return result
 
     @abstractmethod
-    async def load_all(self) -> None:
-        """
-        Load/reload all scopes from storage.
-        Called once at application startup.
+    async def list_scope_definitions(self) -> dict[str, dict[str, Any]]:
+        """Read all scope definitions without backfilling management metadata.
+
+        Returns definitions keyed by scope name, with group mappings, server
+        access rules and UI permissions. Raises if the read fails.
         """
         pass
 
@@ -483,6 +487,9 @@ class ScopeRepositoryBase(ABC):
             that grant each scope.  Both the DocumentDB and file backends
             return this canonical shape so ``map_cognito_groups_to_scopes``
             can invert it uniformly.
+
+        Raises:
+            Exception: If the repository cannot resolve the mappings.
 
         Example:
             {

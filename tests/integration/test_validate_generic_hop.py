@@ -21,16 +21,18 @@ left as the URL-derived name, with every unit test still green.
 """
 
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, create_autospec, patch
 
 import pytest
 from fastapi.testclient import TestClient
 
 import auth_server.server as server_module
+from common.providers.base import AuthProvider
 
 pytestmark = [pytest.mark.integration, pytest.mark.auth]
 
 MARKER = "test-marker-secret-for-testing-only-do-not-use"
+GATEWAY_ORIGIN = "https://gw.example.com"
 
 BEARER_CLAIMS: dict[str, Any] = {
     "valid": True,
@@ -54,6 +56,21 @@ def _nginx_marker(monkeypatch):
     monkeypatch.setattr(
         server_module.settings, "auth_server_nginx_marker_secret", MARKER, raising=False
     )
+    monkeypatch.setenv("REGISTRY_URL", GATEWAY_ORIGIN)
+
+
+@pytest.fixture(autouse=True)
+def _disable_audit_sink():
+    with patch.object(server_module, "get_mcp_logger", return_value=None):
+        yield
+
+
+def _provider(claims: dict[str, Any]) -> AuthProvider:
+    provider = create_autospec(AuthProvider, instance=True)
+    provider.validate_token.return_value = dict(claims)
+    provider.recover_bearer_groups.return_value = None
+    provider.is_delegated_user.return_value = False
+    return provider
 
 
 @pytest.fixture
@@ -82,20 +99,25 @@ def _generic_request(
     claims: dict[str, Any] | None = None,
     marker: str = MARKER,
 ):
-    provider = MagicMock()
-    provider.validate_token = MagicMock(return_value=dict(claims or BEARER_CLAIMS))
-    provider.get_provider_info = MagicMock(return_value={"provider_type": "keycloak"})
-
+    credential = claims or BEARER_CLAIMS
     headers = {
         "Authorization": "Bearer token",
-        "X-Original-URL": f"https://gw.example.com/proxy/{kind}/{entity_path}",
+        "X-Original-URL": f"{GATEWAY_ORIGIN}/proxy/{kind}/{entity_path}",
         "X-Generic-Proxy-Kind": kind,
         "X-Entity-Path": entity_path,
         "X-Original-Method": verb,
         "X-Resolved-Generic-Upstream": "https://backend.internal/hook",
         "X-Validate-Source-Secret": marker,
     }
-    with patch.object(server_module, "get_auth_provider", return_value=provider):
+    if credential["method"] == "session_cookie":
+        headers.pop("Authorization")
+        headers["Cookie"] = f"{server_module.settings.session_cookie_effective_name}=test-session"
+        headers["Origin"] = GATEWAY_ORIGIN
+        with patch.object(
+            server_module, "validate_session_cookie", new=AsyncMock(return_value=credential)
+        ):
+            return client.get("/validate", headers=headers)
+    with patch.object(server_module, "get_auth_provider", return_value=_provider(credential)):
         return client.get("/validate", headers=headers)
 
 
@@ -213,11 +235,9 @@ class TestOnlyGenericRequestsTakeTheGenericPath:
     """The phase keys on nginx's entity-kind marker."""
 
     def test_an_mcp_request_keeps_its_own_authz_key_and_method(self, client, authz):
-        provider = MagicMock()
-        provider.validate_token = MagicMock(return_value=dict(BEARER_CLAIMS))
-        provider.get_provider_info = MagicMock(return_value={"provider_type": "keycloak"})
-
-        with patch.object(server_module, "get_auth_provider", return_value=provider):
+        with patch.object(
+            server_module, "get_auth_provider", return_value=_provider(BEARER_CLAIMS)
+        ):
             response = client.get(
                 "/validate",
                 headers={
@@ -235,16 +255,15 @@ class TestOnlyGenericRequestsTakeTheGenericPath:
 
     def test_a_cookie_authenticated_mcp_write_is_not_refused_as_csrf(self, client, authz):
         """The CSRF gate is scoped to the generic hop; MCP has its own model."""
-        provider = MagicMock()
-        provider.validate_token = MagicMock(return_value=dict(COOKIE_CLAIMS))
-        provider.get_provider_info = MagicMock(return_value={"provider_type": "keycloak"})
-
-        with patch.object(server_module, "get_auth_provider", return_value=provider):
+        with patch.object(
+            server_module, "validate_session_cookie", new=AsyncMock(return_value=COOKIE_CLAIMS)
+        ):
             response = client.get(
                 "/validate",
                 headers={
-                    "Authorization": "Bearer token",
-                    "X-Original-URL": "https://gw.example.com/currenttime/mcp",
+                    "Cookie": f"{server_module.settings.session_cookie_effective_name}=test-session",
+                    "Origin": GATEWAY_ORIGIN,
+                    "X-Original-URL": f"{GATEWAY_ORIGIN}/currenttime/mcp",
                     "X-Original-Method": "POST",
                     "X-Body": '{"jsonrpc":"2.0","method":"tools/call",'
                     '"params":{"name":"current_time_by_timezone"}}',

@@ -433,20 +433,11 @@ class TestBaseDefaultFailsClosed:
             async def map_session_user(self, claims, *, access_token=None):
                 return {}
 
-            def exchange_code_for_token(self, code, redirect_uri):
-                return {}
-
-            def get_user_info(self, access_token):
-                return {}
-
             def get_auth_url(self, redirect_uri, state, scope=None):
                 return ""
 
             def get_logout_url(self, redirect_uri):
                 return ""
-
-            def refresh_token(self, refresh_token):
-                return {}
 
             def get_m2m_token(self, client_id=None, client_secret=None, scope=None):
                 return {}

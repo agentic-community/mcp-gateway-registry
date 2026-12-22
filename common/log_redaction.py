@@ -152,7 +152,7 @@ def redact_headers(headers: Any) -> dict[str, str]:
     return redacted
 
 
-def redact_url(url: str | None) -> str:
+def redact_url(url: str | None, *, preserve_authority: bool = False) -> str:
     """Return a URL safe to log, stripped of any credential-bearing parts.
 
     A backend URL (e.g. a server ``proxy_pass_url``) can carry credentials in
@@ -170,6 +170,7 @@ def redact_url(url: str | None) -> str:
     Args:
         url: The URL to redact. ``None`` and empty strings pass through as an
             empty string.
+        preserve_authority: Keep the case of an opaque non-HTTP resource ID.
 
     Returns:
         The URL reduced to ``scheme://host[:port]/path``, an empty string for
@@ -183,6 +184,9 @@ def redact_url(url: str | None) -> str:
         # ``.port`` also forces validation of a malformed/out-of-range port.
         hostname = parts.hostname or ""
         port = parts.port
+        if preserve_authority and parts.scheme not in {"http", "https"}:
+            authority = parts.netloc.rsplit("@", 1)[-1]
+            return urlunsplit((parts.scheme, authority, parts.path, "", ""))
     except ValueError:
         return REDACTED
     # IDNA-normalize the host and fail closed: an un-encodable host (empty label,

@@ -172,7 +172,9 @@ Rules:
 
 ### How scopes are resolved
 
-At startup, the auth server calls `map_groups_to_scopes(entry.groups)` for each entry to resolve groups into scopes using the same pipeline as IdP/JWT auth. The resolved scopes are cached in memory. When an operator imports or modifies group_mappings (e.g., via `registry_management.py import-group`), the registry triggers an auth server scope reload that also rebuilds the static token map, so changes propagate without a restart.
+The auth server loads key names and group assignments from the environment on startup. When a named key matches, the auth server looks up its groups in the primary scope store. A matched key receives `403` if it has no current scopes or the store cannot be read. A key that does not match still falls through to JWT validation. The legacy `REGISTRY_API_TOKEN` keeps its fixed scopes in the auth server.
+
+Each replica reads the same scope store, so group mapping changes take effect without a restart or reload on each replica. The internal reload endpoint still checks the store and reports the number of mapped groups for existing callers.
 
 ### Identity for multi-key matches
 
@@ -193,7 +195,7 @@ The key **name** becomes the `username` and `client_id`, which appear in audit l
 
 ### Registry-side authorization
 
-The registry no longer hard-codes admin access for `network-trusted` callers. Instead, it resolves permissions from the scopes returned by the auth server, just like any other auth method. A key with `groups=["mcp-readonly"]` will NOT be able to delete servers, register agents, or perform other admin actions.
+The registry reads the signed groups from the auth server and looks up their current scopes and permissions. A key with `groups=["mcp-readonly"]` can only perform the operations its grants allow.
 
 ### Example: read-only monitoring key
 

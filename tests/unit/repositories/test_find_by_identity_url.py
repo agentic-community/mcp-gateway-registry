@@ -35,7 +35,7 @@ class _FakeServerRepo(ServerRepositoryBase):
 
     # Abstract methods that are not exercised by these tests — stub out
     # with no-ops so the class can be instantiated.
-    async def get(self, path):  # pragma: no cover - unused
+    async def get(self, path, *, raise_on_error=False):  # pragma: no cover - unused
         return self._servers.get(path)
 
     async def list_paginated(self, skip=0, limit=100, exclude_tool_list=False):  # pragma: no cover
@@ -103,7 +103,7 @@ class _FakeAgentRepo(AgentRepositoryBase):
     async def list_all(self):
         return list(self._agents)
 
-    async def get(self, path):  # pragma: no cover
+    async def get(self, path, *, raise_on_error=False):  # pragma: no cover
         for a in self._agents:
             if getattr(a, "path", None) == path:
                 return a

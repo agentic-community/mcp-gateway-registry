@@ -89,7 +89,6 @@ from auth_server.observability.mcp_tracing import (
     parse_trace_claim,
 )
 from auth_server.observability.meters import (
-    audit_integrity_degraded_total,
     record_generic_proxy_request,
     record_generic_proxy_slot_rejected,
     record_generic_proxy_stream_outcome,
@@ -102,7 +101,12 @@ from common.audit import models as audit_models
 from common.audit.mcp_logger import MCPLogger
 from common.audit.models import Identity, MCPServer, TokenMintAuditRecord
 from common.audit.request_id import new_audit_request_id, sanitize_correlation_id
-from common.audit.service import AuditLogger, NonDurableAuditError, enforce_durable_audit_sink
+from common.audit.service import (
+    AuditLogger,
+    NonDurableAuditError,
+    _record_integrity_degradation,
+    enforce_durable_audit_sink,
+)
 from common.audit.sink import emit_audit_event
 from common.auth.egress_principal import canonical_auth_method
 from common.auth.internal import _INTERNAL_JWT_ISSUER as JWT_ISSUER
@@ -111,6 +115,7 @@ from common.config import settings
 from common.egress_auth.fallback_key import is_fallback_shaped, username_fallback_key
 from common.egress_auth.session_vault_user import session_vault_user_id
 from common.exceptions import UrlValidationError
+from common.instance import resolve_instance_id
 from common.log_redaction import SENSITIVE_HEADER_SUBSTRINGS, redact_url
 from common.logging_setup import setup_logging as _setup_logging
 
@@ -125,11 +130,13 @@ from common.mcp_protocol import (
     request_meta,
     shape_result,
 )
+from common.observability.meters import audit_integrity_degraded_total
 from common.observability.outbound_trace_context import outbound_trace_context_allowed
 from common.providers.base import normalize_groups_claim
 from common.providers.cognito import resolve_cognito_domain_prefix
 from common.providers.entra import GraphGroupLookupError, configure_obo_exchange
 from common.providers.factory import get_auth_provider
+from common.providers.keycloak import _extract_keycloak_groups
 from common.request_origin import origin_of_url, origin_refusal
 from common.request_utils import get_client_ip
 from common.response_redaction import (
@@ -767,6 +774,28 @@ def _audit_provider(validation_result: dict) -> str | None:
     return _claim_str(settings.auth_provider)
 
 
+def _mcp_audit_identity(
+    validation_result: dict[str, Any] | None,
+    scopes: list[str] | None = None,
+) -> Identity:
+    """Attribute MCP access records only to authenticated callers."""
+    if not validation_result or validation_result.get("valid") is not True:
+        return Identity(
+            username=AUDIT_IDENTITY_ANONYMOUS, auth_method="unknown", credential_type="none"
+        )
+    auth_method = validation_result.get("method") or "unknown"
+    return Identity(
+        username=_audit_identity_display(validation_result),
+        auth_method=auth_method,
+        provider=_audit_provider(validation_result),
+        groups=validation_result.get("groups") or [],
+        scopes=scopes or [],
+        is_admin=validation_result.get("is_admin", False),
+        credential_type="session_cookie" if _is_cookie_auth_method(auth_method) else "bearer_token",
+        **_audit_identity_claims(validation_result),
+    )
+
+
 def _audit_identity_token_claim(validation_result: dict, request_id: str) -> dict:
     """Compact audit identity to sign into an internal hop token.
 
@@ -1173,6 +1202,8 @@ def _attach_registry_ui_token(
     auth_method: str,
     client_id: str,
     egress_user: str = "",
+    *,
+    named_api_key: bool = False,
 ) -> None:
     """Mint and attach the X-Internal-Token-Registry for the registry /api/ hop.
 
@@ -1210,6 +1241,7 @@ def _attach_registry_ui_token(
             auth_method=auth_method,
             client_id=client_id,
             egress_user=egress_user,
+            named_api_key=named_api_key,
         )
     except ValueError as exc:
         logger.error(f"/validate: could not mint registry-ui token: {exc}")
@@ -1402,30 +1434,24 @@ def _expire_other_session_cookie_variant(
         response.delete_cookie(**expiry)
 
 
+_DENIAL_AUDIT_TIMEOUT_SECONDS = 0.5
+
+
 async def _audit_access_failure(
-    request: "Request",
+    request: Request,
     *,
-    server_name: str,
+    server_name: str | None,
     request_id: str,
-    body: str,
+    body: str | None,
     mcp_session_id: str | None,
     client_ip: str,
-    original_url: str,
+    original_url: str | None,
     correlation_id: str | None,
     duration_ms: float,
     status_code: int,
-    message: str,
+    validation_result: dict[str, Any] | None,
 ) -> None:
-    """Record a REFUSED proxied request in the MCP access audit log.
-
-    A denial is the most audit-relevant event the gateway produces: a rejected
-    token or an access-denied scope check is what an incident responder looks for.
-    Both arrive as an HTTPException (the provider path raises 401 with
-    WWW-Authenticate; the scope check raises 403), so this is called from
-    validate_request's 4xx handler as well as its ValueError handler.
-
-    The caller is already failing the request: this NEVER raises. An audit-sink
-    outage must not turn a clean 403 into a 500.
+    """Record an edge denial in the appropriate audit stream.
 
     Args:
         request: The subrequest, for the forwarded-for and user-agent headers.
@@ -1438,39 +1464,78 @@ async def _audit_access_failure(
         correlation_id: Cross-service trace id, when present.
         duration_ms: Time spent before the refusal.
         status_code: The HTTP status the caller will receive.
-        message: Server-side reason, already sanitized by the caller.
+        validation_result: Verified identity, if authentication succeeded.
     """
-    if not server_name:
-        return
-    mcp_logger = get_mcp_logger()
-    if not mcp_logger:
-        return
     try:
-        await mcp_logger.log_mcp_access(
-            request_id=request_id,
-            identity=Identity(
-                username="anonymous",
-                auth_method="unknown",
-                credential_type="none",
-            ),
-            mcp_server=MCPServer(
-                name=server_name,
-                path=f"/{server_name}",
-                proxy_target=original_url or "",
-            ),
-            request_body=body.encode("utf-8") if body else b"",
-            response_status="error",
-            duration_ms=duration_ms,
-            mcp_session_id=mcp_session_id,
-            error_code=status_code,
-            error_message=message,
-            client_ip=client_ip,
-            forwarded_for=request.headers.get("X-Forwarded-For"),
-            user_agent=request.headers.get("User-Agent"),
-            correlation_id=correlation_id,
+        marker = settings.auth_server_nginx_marker_secret
+        from_nginx = bool(marker) and secrets.compare_digest(
+            request.headers.get("X-Validate-Source-Secret", ""), marker
         )
-    except Exception as log_err:
-        logger.warning(f"Failed to log MCP access error: {log_err}")
+        registry_path = _is_registry_api_request(original_url or "")
+        is_registry = from_nginx and (
+            request.headers.get("X-Registry-Api-Auth") == "1" or registry_path
+        )
+        async with asyncio.timeout(_DENIAL_AUDIT_TIMEOUT_SECONDS):
+            if is_registry:
+                audit_logger = get_audit_logger()
+                if audit_logger is not None:
+                    await audit_logger.log_event(
+                        audit_models.RegistryApiAccessRecord(
+                            timestamp=datetime.now(UTC),
+                            request_id=request_id,
+                            correlation_id=correlation_id,
+                            instance_id=resolve_instance_id(),
+                            identity=_mcp_audit_identity(validation_result),
+                            request=audit_models.Request(
+                                method=request.headers.get("X-Original-Method") or request.method,
+                                path=urlparse(original_url or "").path or "/",
+                                client_ip=client_ip,
+                                forwarded_for=request.headers.get("X-Forwarded-For"),
+                                user_agent=request.headers.get("User-Agent"),
+                            ),
+                            response=audit_models.Response(
+                                status_code=status_code, duration_ms=duration_ms
+                            ),
+                            authorization=audit_models.Authorization(decision="DENY"),
+                        )
+                    )
+                return
+            if not server_name or registry_path:
+                return
+            mcp_logger = get_mcp_logger()
+            if not mcp_logger:
+                return
+            await mcp_logger.log_mcp_access(
+                request_id=request_id,
+                identity=_mcp_audit_identity(validation_result),
+                mcp_server=MCPServer(
+                    name=server_name,
+                    path=f"/{server_name}",
+                    proxy_target=redact_url(original_url),
+                ),
+                request_body=body.encode("utf-8") if body else b"",
+                response_status="error",
+                duration_ms=duration_ms,
+                mcp_session_id=mcp_session_id,
+                error_code=status_code,
+                error_message="Request denied",
+                client_ip=client_ip,
+                forwarded_for=request.headers.get("X-Forwarded-For"),
+                user_agent=request.headers.get("User-Agent"),
+                correlation_id=correlation_id,
+            )
+    except TimeoutError:
+        logger.critical(
+            "AUDIT WRITE UNCONFIRMED: denial write timed out (request_id=%s)", request_id
+        )
+        _record_integrity_degradation("write_unconfirmed")
+    except Exception as exc:
+        logger.critical(
+            "AUDIT RECORD DROPPED: denial write failed (request_id=%s): %s",
+            request_id,
+            type(exc).__name__,
+        )
+        _record_integrity_degradation("record_dropped")
 
 
 def _static_identity_response(
@@ -1481,6 +1546,7 @@ def _static_identity_response(
     scopes: list[str],
     groups: list[str],
     auth_method: str,
+    named_api_key: bool = False,
 ) -> JSONResponse:
     """Build the /validate 200 for a static-credential caller.
 
@@ -1500,6 +1566,7 @@ def _static_identity_response(
         scopes: Scopes this credential grants.
         groups: Groups to assert (empty for federation peers).
         auth_method: The static method name, stamped into body, header and tokens.
+        named_api_key: Whether /validate verified a raw named key.
 
     Returns:
         The 200 response, with headers and hop tokens attached.
@@ -1544,6 +1611,7 @@ def _static_identity_response(
         groups=groups,
         auth_method=auth_method,
         client_id=client_id,
+        named_api_key=named_api_key,
     )
     return _enforce_validate_header_budget(response, username)
 
@@ -1673,33 +1741,6 @@ def _read_mcp_proxy_timeout() -> float:
         logger.warning(f"Invalid MCP_PROXY_TIMEOUT={raw!r}; using default {default_timeout}")
         return default_timeout
     return max(candidate, minimum_timeout)
-
-
-# Global scopes configuration (will be loaded during FastAPI startup)
-SCOPES_CONFIG: dict[str, Any] = {}
-
-
-def _log_scopes_loaded(scopes_config: dict) -> None:
-    """Log the loaded scopes config, loudly when the collection is empty.
-
-    An empty scopes collection means every authenticated user falls back to
-    read-only access regardless of group membership. Scopes are not auto-seeded,
-    so an empty config is almost always a skipped post-deployment step. Emit a
-    WARNING with actionable remediation in that case (issue #1248); otherwise
-    keep the existing INFO line unchanged.
-    """
-    group_mappings = scopes_config.get("group_mappings", {})
-    if not group_mappings:
-        logger.warning(
-            "Loaded scopes configuration on startup with 0 group mappings. "
-            "The scopes collection is EMPTY — all users will be read-only. "
-            "Seed scopes via the post-deployment init (run-documentdb-init.sh) "
-            "or load-scopes.py."
-        )
-    else:
-        logger.info(
-            f"Loaded scopes configuration on startup with {len(group_mappings)} group mappings"
-        )
 
 
 # Static token auth: use static API key instead of IdP JWT for Registry API
@@ -1934,18 +1975,9 @@ async def _build_static_token_map() -> None:
         return
 
     for entry in parsed:
-        scopes = await map_groups_to_scopes(entry.groups)
-        if not scopes:
-            logging.warning(
-                "Static key '%s' has no scope mappings for groups %s. "
-                "Requests using this key will get 403 on all protected endpoints.",
-                entry.name,
-                entry.groups,
-            )
         token_map[entry.name] = {
             "key_bytes": entry.key.encode("utf-8"),
-            "groups": list(entry.groups),
-            "scopes": scopes,
+            "groups": entry.groups,
         }
 
     if REGISTRY_API_TOKEN:
@@ -2505,7 +2537,10 @@ async def map_groups_to_scopes(groups: list[str]) -> list[str]:
         groups: List of group names from identity provider (Cognito, Keycloak, etc.)
 
     Returns:
-        List of MCP scopes
+        List of MCP scopes.
+
+    Raises:
+        HTTPException: The live mappings could not be read (403).
     """
     if not isinstance(groups, list) or not all(isinstance(group, str) for group in groups):
         logger.warning(
@@ -2515,36 +2550,19 @@ async def map_groups_to_scopes(groups: list[str]) -> list[str]:
         )
         return []
 
-    scopes = []
+    if not groups:
+        return []
 
-    # Resolve all groups to scopes in a single query. Issuing one query per
-    # group serialized a DB round-trip per group on every authenticated
-    # request, which dominated latency for users with many groups on a remote
-    # cluster. get_group_mappings_bulk collapses that into one $in query.
+    # Resolve all groups in a single indexed query.
     try:
         scope_repo = get_scope_repository()
         scopes = await scope_repo.get_group_mappings_bulk(groups)
-        logger.debug(f"Mapped {len(groups)} groups to scopes: {scopes}")
     except Exception as e:
         logger.error(f"Error querying group mappings from DocumentDB: {e}", exc_info=True)
-        # Fall back to in-memory config if DocumentDB query fails
-        group_mappings = SCOPES_CONFIG.get("group_mappings", {})
-        for group in groups:
-            if group in group_mappings:
-                group_scopes = group_mappings[group]
-                scopes.extend(group_scopes)
-                logger.debug(f"Mapped group '{group}' to scopes (fallback): {group_scopes}")
+        raise HTTPException(status_code=403, detail="Scope authorization unavailable") from e
 
-    # Remove duplicates while preserving order
-    seen = set()
-    unique_scopes = []
-    for scope in scopes:
-        if scope not in seen:
-            seen.add(scope)
-            unique_scopes.append(scope)
-
-    logger.info(f"Final mapped scopes: {unique_scopes}")
-    return unique_scopes
+    logger.debug("Mapped %d groups to %d scopes", len(groups), len(scopes))
+    return scopes
 
 
 async def validate_session_cookie(cookie_value: str) -> dict[str, Any]:
@@ -2615,7 +2633,7 @@ async def validate_session_cookie(cookie_value: str) -> dict[str, Any]:
     except BadSignature:
         logger.warning("Invalid session cookie signature")
         raise ValueError("Invalid session cookie")
-    except ValueError:
+    except (HTTPException, ValueError):
         raise
     except Exception as e:
         logger.error(f"Session cookie validation error: {e}")
@@ -3522,15 +3540,11 @@ async def lifespan(app: FastAPI):
     global _auth_path_flush_task
     _auth_path_flush_task = asyncio.create_task(auth_path_flush_loop())
 
-    # Startup: Load scopes configuration
-    global SCOPES_CONFIG
+    # Check for missing scope data at startup without retaining a snapshot.
     try:
-        SCOPES_CONFIG = await reload_scopes_config()
-        _log_scopes_loaded(SCOPES_CONFIG)
+        await reload_scopes_config()
     except Exception as e:
         logger.error(f"Failed to load scopes configuration on startup: {e}", exc_info=True)
-        # Fall back to empty config
-        SCOPES_CONFIG = {"group_mappings": {}}
 
     # Surface the redirect-validation posture once at startup so operators can
     # tell whether the hardened exact-match allowlist is active (PR #1475).
@@ -3552,7 +3566,6 @@ async def lifespan(app: FastAPI):
     validate_forward_proxy_config()
 
     # Build multi-key static token map (Issue #779).
-    # Runs after scopes are loaded so map_groups_to_scopes can resolve groups.
     await _build_static_token_map()
 
     # Run the legacy-scope audit. This used to be registered via the
@@ -4306,11 +4319,11 @@ async def validate_a2a_agent_access(
     return False
 
 
-def _check_registry_static_token(
+async def _check_registry_static_token(
     bearer_token: str,
 ) -> dict | None:
     """Return the identity payload if the bearer matches a configured static
-    key, else None.
+    key, else None. Named keys resolve their grants from the scope store.
 
     Each pair-wise comparison uses hmac.compare_digest so individual
     comparisons are constant-time. We iterate all configured entries without
@@ -4340,12 +4353,19 @@ def _check_registry_static_token(
 
     username = matched_entry.get("username_override", matched_name)
     client_id = matched_entry.get("client_id_override", matched_name)
+    groups = list(matched_entry["groups"])
+    scopes = (
+        list(matched_entry["scopes"])
+        if matched_name == "legacy"
+        else await map_groups_to_scopes(groups)
+    )
 
     return {
         "username": username,
         "client_id": client_id,
-        "groups": list(matched_entry["groups"]),
-        "scopes": list(matched_entry["scopes"]),
+        "groups": groups,
+        "scopes": scopes,
+        "named_api_key": matched_name != "legacy",
     }
 
 
@@ -4584,7 +4604,7 @@ def _enforce_resource_binding(
         if not check_resource_token_allowed(request_path, root_path=REGISTRY_ROOT_PATH):
             logger.warning(
                 f"Resource token for {hash_username(validation_result.get('username') or '')} "
-                f"rejected at blocked endpoint: {original_url}"
+                f"rejected at blocked endpoint: {redact_url(original_url)}"
             )
             raise HTTPException(
                 status_code=403,
@@ -4633,7 +4653,7 @@ def _enforce_resource_binding(
                 logger.warning(
                     f"Resource token for "
                     f"{hash_username(validation_result.get('username') or '')} "
-                    f"could not classify request URL: {original_url}"
+                    f"could not classify request URL: {redact_url(original_url)}"
                 )
                 raise HTTPException(
                     status_code=403,
@@ -4762,10 +4782,13 @@ async def _validate_request(request: Request):
     # The audit request id is signed into the hop token as ``rid``, so putting it on
     # this span too is what lets a trace backend join the /validate and /mcp-proxy traces.
     _mcp_trace_of(request).describe(request_id=request_id)
+    original_url = request.headers.get("X-Original-URL")
+    body = request.headers.get("X-Body")
+    server_name_from_url = None
+    server_name = None
+    validation_result = None
 
     try:
-        # Extract headers
-        original_url = request.headers.get("X-Original-URL")
         # Registration headers count only when a current nginx template set them.
         registration = _nginx_registration(request)
         virtual_original_url = registration["virtual_original_url"]
@@ -4810,15 +4833,15 @@ async def _validate_request(request: Request):
                 "the agent backend.",
                 a2a_agent_path,
             )
-            return JSONResponse(
-                content={"detail": "Authorization must not duplicate the gateway credential"},
+            server_name_from_url = a2a_agent_path.lstrip("/")
+            raise HTTPException(
+                detail="Authorization must not duplicate the gateway credential",
                 status_code=401,
                 headers={"WWW-Authenticate": "Bearer", "Connection": "close"},
             )
 
         # Every Cookie field, so a cookie an HTTP/2 client sent in a later field counts.
         cookie_header = join_cookie_fields(request.headers.getlist("cookie"))
-        body = request.headers.get("X-Body")
         # capture_body.lua sets this when the request body was too large to buffer
         # in memory and spilled to a temp file, so no X-Body could be captured.
         # Without the body we cannot determine the scope-relevant method/tool, so
@@ -4853,7 +4876,6 @@ async def _validate_request(request: Request):
         is_generic_request = bool(generic_proxy_kind)
 
         # Extract server_name and endpoint from original_url early for logging
-        server_name_from_url = None
         endpoint_from_url = None
         if original_url:
             try:
@@ -4891,12 +4913,10 @@ async def _validate_request(request: Request):
                     "Extracted server_name '%s' and endpoint '%s' from original_url: %s",
                     server_name_from_url,
                     endpoint_from_url,
-                    original_url,
+                    redact_url(original_url),
                 )
-            except Exception as e:
-                logger.warning(
-                    f"Failed to extract server_name from original_url {original_url}: {e}"
-                )
+            except ValueError:
+                logger.warning("Failed to extract server name from an invalid original URL")
         registered_path = registration["registered_path"]
         route_mode = registration["route_mode"]
         if registered_path or route_mode:
@@ -4959,19 +4979,12 @@ async def _validate_request(request: Request):
         logger.debug("Validation request from %s", anonymize_ip(client_ip))
         logger.debug("Request Method: %s", request.method)
 
-        # Log masked HTTP headers for GDPR/SOX compliance
-        all_headers = dict(request.headers)
-        masked_headers = mask_headers(all_headers)
-        if logger.isEnabledFor(logging.DEBUG):
-            logger.debug("HTTP Headers (masked): %s", json.dumps(masked_headers))
-
-        # Log specific headers for debugging with masked sensitive data
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(
                 "Key Headers: Authorization=%s, Cookie=%s, Original-URL=%s",
                 bool(authorization),
                 bool(cookie_header),
-                original_url,
+                redact_url(original_url),
             )
 
         logger.debug("Server Name from URL: %s", server_name_from_url)
@@ -4996,8 +5009,8 @@ async def _validate_request(request: Request):
                     "Federation static token: Authorization header missing. "
                     "Hint: Use 'Authorization: Bearer <FEDERATION_STATIC_TOKEN>'."
                 )
-                return JSONResponse(
-                    content={"detail": "Authorization header required"},
+                raise HTTPException(
+                    detail="Authorization header required",
                     status_code=401,
                     headers={"WWW-Authenticate": "Bearer", "Connection": "close"},
                 )
@@ -5006,8 +5019,8 @@ async def _validate_request(request: Request):
                 logger.warning(
                     "Federation static token: Authorization header must use Bearer scheme"
                 )
-                return JSONResponse(
-                    content={"detail": "Authorization header must use Bearer scheme"},
+                raise HTTPException(
+                    detail="Authorization header must use Bearer scheme",
                     status_code=401,
                     headers={"WWW-Authenticate": "Bearer", "Connection": "close"},
                 )
@@ -5016,7 +5029,9 @@ async def _validate_request(request: Request):
 
             # Check federation token first, then fall through to admin token check
             if hmac.compare_digest(bearer_token, FEDERATION_STATIC_TOKEN):
-                logger.info(f"Federation static token: Authenticated for {original_url}")
+                logger.info(
+                    "Federation static token: Authenticated for %s", redact_url(original_url)
+                )
 
                 # The federation static token is a long-lived, non-expiring
                 # credential intended for federation DATA SYNC. It is therefore
@@ -5043,9 +5058,6 @@ async def _validate_request(request: Request):
         # credential on Registry API paths. A missing or mismatched bearer falls
         # through to JWT/session validation so Okta tokens and UI-issued self-
         # signed JWTs remain accepted. See issue #871.
-        #
-        # Extension point for #779 (multi-key static tokens) is the helper
-        # _check_registry_static_token; the control flow here does not change.
         if (
             REGISTRY_STATIC_TOKEN_AUTH_ENABLED
             and _is_registry_api_request(original_url)
@@ -5053,12 +5065,14 @@ async def _validate_request(request: Request):
         ):
             if authorization and authorization.startswith("Bearer "):
                 bearer_token = _bearer_value(authorization)
-                identity = _check_registry_static_token(bearer_token)
+                identity = await _check_registry_static_token(bearer_token)
                 if identity is not None:
+                    if not identity["scopes"]:
+                        raise HTTPException(status_code=403, detail="API key has no scopes")
                     logger.info(
                         "Network-trusted mode: key='%s' for %s",
                         identity["username"],
-                        original_url,
+                        redact_url(original_url),
                     )
 
                     return _static_identity_response(
@@ -5068,6 +5082,7 @@ async def _validate_request(request: Request):
                         scopes=identity["scopes"],
                         groups=identity["groups"],
                         auth_method="network-trusted",
+                        named_api_key=identity["named_api_key"],
                     )
 
                 # Bearer present but does not match any static token. Fall
@@ -5082,8 +5097,6 @@ async def _validate_request(request: Request):
                     "falling through to session/JWT validation"
                 )
 
-        # Initialize validation result
-        validation_result = None
         auth_provider = None
         delegated_provider_user = False
         # A successful Graph lookup (including zero memberships) is authoritative;
@@ -5752,37 +5765,13 @@ async def _validate_request(request: Request):
             mcp_logger = get_mcp_logger()
             if mcp_logger:
                 try:
-                    # Build identity from validation result
-                    mcp_identity = Identity(
-                        # Human-readable identity for the audit record
-                        # (email -> preferred_username -> upn -> sub). The
-                        # resolved claims are surfaced under
-                        # validation_result["data"]; the auth/vault/OBO plumbing
-                        # continues to key on `sub` via `username`, which this
-                        # does not change.
-                        username=_audit_identity_display(validation_result),
-                        auth_method=validation_result.get("method") or "unknown",
-                        # Most validators return `method`, not `provider`, so this
-                        # falls back to the session's provider and then the
-                        # configured IdP; see _audit_provider.
-                        provider=_audit_provider(validation_result),
-                        groups=validation_result.get("groups", []),
-                        scopes=user_scopes,
-                        is_admin=validation_result.get("is_admin", False),
-                        credential_type="bearer_token" if authorization else "session_cookie",
-                        # Durable + IdP claims (sub, oid+tid canonical id, upn,
-                        # appid/azp) for correlation without an IdP reverse
-                        # lookup. The `name` claim is deliberately excluded --
-                        # see _audit_identity_claims. Optional; None for IdPs
-                        # that omit them.
-                        **_audit_identity_claims(validation_result),
-                    )
+                    mcp_identity = _mcp_audit_identity(validation_result, user_scopes)
 
                     # Build MCP server info
                     mcp_server = MCPServer(
                         name=server_name,
                         path=f"/{server_name}" if server_name else "/",
-                        proxy_target=original_url or "",
+                        proxy_target=redact_url(original_url),
                     )
 
                     # Log the MCP access event
@@ -5901,50 +5890,27 @@ async def _validate_request(request: Request):
         )
 
     except ValueError as e:
-        logger.warning(f"Token validation failed: {e}")
-        # Log failed MCP access attempt
-        if server_name_from_url:
-            duration_ms = (time.perf_counter() - start_time) * 1000
-            mcp_logger = get_mcp_logger()
-            if mcp_logger:
-                try:
-                    mcp_identity = Identity(
-                        username="anonymous",
-                        auth_method="unknown",
-                        credential_type="none",
-                    )
-                    mcp_server = MCPServer(
-                        name=server_name_from_url,
-                        path=f"/{server_name_from_url}",
-                        proxy_target=original_url or "",
-                    )
-                    await mcp_logger.log_mcp_access(
-                        request_id=request_id,
-                        identity=mcp_identity,
-                        mcp_server=mcp_server,
-                        request_body=body.encode("utf-8") if body else b"",
-                        response_status="error",
-                        duration_ms=duration_ms,
-                        mcp_session_id=mcp_session_id,
-                        error_code=401,
-                        error_message=str(e),
-                        client_ip=client_ip,
-                        forwarded_for=request.headers.get("X-Forwarded-For"),
-                        user_agent=request.headers.get("User-Agent"),
-                        correlation_id=audit_correlation_id,
-                    )
-                except Exception as log_err:
-                    logger.warning(f"Failed to log MCP access error: {log_err}")
+        logger.warning("Token validation failed: %s", type(e).__name__)
+        await _audit_access_failure(
+            request,
+            server_name=server_name or server_name_from_url,
+            request_id=request_id,
+            body=body,
+            mcp_session_id=mcp_session_id,
+            client_ip=client_ip,
+            original_url=original_url,
+            correlation_id=audit_correlation_id,
+            duration_ms=(time.perf_counter() - start_time) * 1000,
+            status_code=401,
+            validation_result=validation_result,
+        )
         raise HTTPException(
             status_code=401,
-            # Generic detail: the ValueError can reveal token/IdP internals; it is
-            # logged above.
             detail="Authentication failed",
             headers={"WWW-Authenticate": "Bearer", "Connection": "close"},
-        )
+        ) from e
     except HTTPException as e:
-        # Keep the Graph-unavailable result distinct from invalid credentials
-        # and an empty, successful membership lookup.
+        # Keep the Graph-unavailable result distinct from invalid credentials.
         if e.status_code == 503 and e.detail in {
             "Entra group lookup unavailable",
             "Entra group mappings unavailable",
@@ -5953,7 +5919,7 @@ async def _validate_request(request: Request):
         if 400 <= e.status_code < 500:
             await _audit_access_failure(
                 request,
-                server_name=server_name_from_url or "",
+                server_name=server_name or server_name_from_url,
                 request_id=request_id,
                 body=body,
                 mcp_session_id=mcp_session_id,
@@ -5962,7 +5928,7 @@ async def _validate_request(request: Request):
                 correlation_id=audit_correlation_id,
                 duration_ms=(time.perf_counter() - start_time) * 1000,
                 status_code=e.status_code,
-                message=str(e.detail),
+                validation_result=validation_result,
             )
             raise
         # Already logged by _token_too_large; keep its detail and log it once.
@@ -6790,7 +6756,7 @@ async def generate_user_token(
 @internal_router.post("/reload-scopes")
 async def reload_scopes(caller_identity: str = Depends(validate_internal_auth)):
     """
-    Reload the scopes configuration.
+    Read the current scopes configuration without changing authorization state.
 
     Authentication is enforced at the router level (see
     ``internal_router``): the caller must present a Bearer JWT signed
@@ -6800,22 +6766,18 @@ async def reload_scopes(caller_identity: str = Depends(validate_internal_auth)):
     """
     logger.info(f"Reload-scopes authorized via JWT for: {caller_identity}")
 
-    # Reload the scopes configuration
-    global SCOPES_CONFIG
     try:
-        SCOPES_CONFIG = await reload_scopes_config()
+        # Stay within the registry caller's request budget.
+        async with asyncio.timeout(8):
+            config = await reload_scopes_config()
         logger.info(f"Successfully reloaded scopes configuration by '{caller_identity}'")
-
-        # Rebuild static token map so per-key scopes pick up any
-        # group-to-scope mapping changes that triggered this reload.
-        await _build_static_token_map()
 
         return JSONResponse(
             status_code=200,
             content={
                 "message": "Scopes configuration reloaded successfully",
                 "timestamp": datetime.utcnow().isoformat(),
-                "group_mappings_count": len(SCOPES_CONFIG.get("group_mappings", {})),
+                "group_mappings_count": len(config.get("group_mappings", {})),
             },
         )
     except Exception as e:
@@ -7044,6 +7006,12 @@ def load_oauth2_config():
 
     _resolve_okta_endpoints(config)
     resolved = substitute_env_vars(config)
+    from common.providers.factory import _resolve_groups_claim
+
+    for provider in ("auth0", "pingfederate"):
+        template = f"${{{provider.upper()}_GROUPS_CLAIM}}"
+        if config.get("providers", {}).get(provider, {}).get("groups_claim") == template:
+            resolved["providers"][provider]["groups_claim"] = _resolve_groups_claim(provider)
     # substitute_env_vars turns only "true"/"false" into booleans, so a value
     # such as "0" would stay a truthy string and enable Entra. Use the parsed
     # value so the provider flag always matches the resolution above.
@@ -7720,21 +7688,12 @@ async def oauth2_callback(
                 provider,
             )
             user_info = await get_user_info(token_data["access_token"], provider_config)
-            if provider in _OIDC_ID_TOKEN_PROVIDERS:
-                if adapter is None:
-                    raise HTTPException(status_code=401, detail="OIDC mapper unavailable")
-                try:
-                    mapped_user = await adapter.map_session_user(
-                        user_info,
-                        access_token=token_data.get("access_token"),
-                    )
-                except ValueError as mapping_error:
-                    raise HTTPException(
-                        status_code=401,
-                        detail="Invalid userInfo claims",
-                    ) from mapping_error
-            else:
-                mapped_user = map_user_info(user_info, provider_config)
+            try:
+                mapped_user = map_user_info(user_info, provider_config, provider=provider)
+            except ValueError as mapping_error:
+                raise HTTPException(
+                    status_code=401, detail="Invalid userInfo claims"
+                ) from mapping_error
             logger.info(
                 "User mapped from %s userInfo: %s",
                 provider,
@@ -7967,57 +7926,61 @@ async def get_user_info(access_token: str, provider_config: dict) -> dict:
     return response.json()
 
 
-def map_user_info(user_info: dict, provider_config: dict) -> dict:
-    """Map provider-specific user info to our standard format"""
-    # Stable subject: stored on the session as its egress vault key (see
-    # _login_vault_user_id). OIDC userinfo names it "sub";
-    # userinfo endpoints that are not OIDC (GitHub /user, Google oauth2/v2) expose
-    # the stable account id under another name, configured via subject_claim. A
-    # provider that yields none leaves the session without a subject, and every
-    # bearer token minted from it is refused at the per-user egress vend.
-    subject = user_info.get(provider_config.get("subject_claim") or "sub")
+def map_user_info(
+    user_info: dict[str, Any],
+    provider_config: dict[str, Any],
+    *,
+    provider: str = "",
+) -> dict[str, Any]:
+    """Map authenticated UserInfo without applying ID-token claim fallbacks.
+
+    Args:
+        user_info: Claims returned by the configured UserInfo endpoint.
+        provider_config: Configured names for the identity and group fields.
+        provider: Provider name, used for Keycloak's group-path claim.
+
+    Returns:
+        Identity fields for the login session.
+
+    Raises:
+        ValueError: The response or its subject or group claim has an invalid type.
+    """
+    if not isinstance(user_info, dict):
+        raise ValueError("Invalid userInfo response")
+    subject_claim = provider_config.get("subject_claim") or "sub"
+    subject = user_info.get(subject_claim)
+    if type(subject) is int and subject_claim != "sub":
+        subject = str(subject)
+    if subject is not None and not isinstance(subject, str):
+        raise ValueError("Invalid userInfo subject")
+    username = user_info.get(provider_config["username_claim"])
+    if username is None or username == "":
+        username = subject
+    if not isinstance(username, str) or not username.strip():
+        raise ValueError("Invalid userInfo username")
     mapped = {
-        "username": user_info.get(provider_config["username_claim"]),
+        "username": username,
         "email": user_info.get(provider_config["email_claim"]),
         "name": user_info.get(provider_config["name_claim"]),
-        # GitHub's id is an integer; the vault key is a string.
-        "subject": str(subject) if subject not in (None, "") else None,
-        "groups": [],
+        "subject": subject or None,
     }
 
-    # Handle groups if provider supports them
-    groups_claim = provider_config.get("groups_claim")
-    logger.info(f"Looking for groups claim (configured={'yes' if groups_claim else 'no'})")
-    # Log claim NAMES only, never their values (userInfo carries email/name/PII).
-    logger.debug(f"Available claim names in user_info: {sorted(user_info.keys())}")
-
-    if groups_claim and groups_claim in user_info:
-        groups = user_info[groups_claim]
-        if isinstance(groups, list):
-            mapped["groups"] = groups
-        elif isinstance(groups, str):
-            mapped["groups"] = [groups]
-        logger.info(f"Found {len(mapped['groups'])} group(s) via claim '{groups_claim}'")
+    if provider == "keycloak":
+        mapped["groups"] = _extract_keycloak_groups(user_info, source="keycloak userinfo groups")
     else:
-        # Try alternative group claims for Cognito
-        for possible_group_claim in ["cognito:groups", "groups", "custom:groups"]:
-            if possible_group_claim in user_info:
-                groups = user_info[possible_group_claim]
-                if isinstance(groups, list):
-                    mapped["groups"] = groups
-                elif isinstance(groups, str):
-                    mapped["groups"] = [groups]
-                logger.info(
-                    f"Found {len(mapped['groups'])} group(s) via "
-                    f"alternative claim '{possible_group_claim}'"
-                )
-                break
-
-        if not mapped["groups"]:
-            logger.warning(
-                f"No groups found in user_info. Available claim names: {sorted(user_info.keys())}"
+        groups_claim = provider_config.get("groups_claim")
+        if provider == "cognito" and groups_claim not in user_info:
+            groups_claim = next(
+                (
+                    name
+                    for name in ("cognito:groups", "groups", "custom:groups")
+                    if name in user_info
+                ),
+                None,
             )
-
+        mapped["groups"] = normalize_groups_claim(
+            user_info.get(groups_claim) if groups_claim else None, source="userinfo groups"
+        )
     return mapped
 
 

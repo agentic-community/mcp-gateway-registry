@@ -397,8 +397,6 @@ class EntraIdProvider(AuthProvider):
 
         logger.debug(f"Initialized Entra ID provider for tenant '{tenant_id}'")
 
-    _userinfo_log_claim: str = "preferred_username"
-
     def accepted_audiences(
         self,
         extra_audiences: list[str] | None = None,
@@ -1123,51 +1121,6 @@ class EntraIdProvider(AuthProvider):
             while len(cls._group_cache) > GRAPH_GROUP_CACHE_MAX_ENTRIES:
                 cls._group_cache.popitem(last=False)
         return ids
-
-    def get_user_info(self, access_token: str) -> dict[str, Any]:
-        """Get user information from Entra ID.
-
-        Args:
-            access_token: Valid access token
-
-        Returns:
-            Dictionary containing user information:
-                - username: User's preferred_username
-                - email: User's email
-                - groups: User's group memberships (Object IDs)
-
-        Raises:
-            ValueError: If user info cannot be retrieved
-        """
-        try:
-            login_resource = _infer_graph_base_url(_entra_login_base())
-            graph_resource = _validated_graph_resource_url(login_resource)
-            graph_origin = _validated_graph_override(graph_resource) or graph_resource
-            if self.userinfo_url != f"{graph_origin}/oidc/userinfo":
-                raise ValueError("Invalid Microsoft Graph userinfo endpoint")
-            validate_url(self.userinfo_url, profile=ENTRA_GRAPH_PROFILE, resolve=False)
-
-            with guarded_client(
-                profile=ENTRA_GRAPH_PROFILE, timeout=10.0, follow_redirects=False
-            ) as client:
-                response = client.get(
-                    self.userinfo_url, headers={"Authorization": f"Bearer {access_token}"}
-                )
-                response.raise_for_status()
-                user_info = response.json()
-            if not isinstance(user_info, dict):
-                raise ValueError("Invalid Microsoft Graph userinfo response")
-            logger.debug("User info retrieved from Entra ID")
-            return user_info
-        except (
-            GraphGroupLookupError,
-            httpx.HTTPError,
-            UrlValidationError,
-            ValueError,
-            TypeError,
-        ):
-            logger.warning("Failed to get user info from Entra ID")
-            raise ValueError("User info retrieval failed") from None
 
     def get_m2m_token(
         self,

@@ -425,14 +425,14 @@ def mock_scope_repository():
         AsyncMock instance with common scope repository methods
     """
     mock = AsyncMock()
-    mock.load_all = AsyncMock()
     mock.get_group_mappings.return_value = []
     mock.get_group_mappings_bulk.return_value = []
+    mock.get_all_group_mappings.return_value = {}
     mock.get_all_mapped_group_names.return_value = set()
     mock.list_groups.return_value = {}  # Return empty dict, not list
     mock.get_group.return_value = None
     mock.get_scope_definition.return_value = None
-    mock.list_scope_definitions.return_value = []
+    mock.list_scope_definitions.return_value = {}
     return mock
 
 

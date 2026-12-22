@@ -251,6 +251,8 @@ def mint_registry_ui_token(
     auth_method: str,
     client_id: str,
     egress_user: str = "",
+    *,
+    named_api_key: bool = False,
 ) -> str:
     """Mint the per-request registry /api/ token in /validate's 200 path.
 
@@ -269,6 +271,9 @@ def mint_registry_ui_token(
     registry's consent-write path keys the vault on this; it must match the value
     the vend path reads from the mcp-proxy token so one human maps to one bucket.
 
+    ``named_api_key`` identifies a raw named key verified by /validate, not a
+    bearer token issued to that key's caller. The registry rechecks its grants.
+
     ``common.auth.hop_tokens.mint`` refuses an empty subject (fail-closed): if
     minting raises, /validate attaches no token and the registry rejects the
     request rather than trusting unsigned headers.
@@ -283,6 +288,7 @@ def mint_registry_ui_token(
             "auth_method": auth_method or "",
             "client_id": client_id or "",
             "egress_user": egress_user or "",
+            **({"named_api_key": True} if named_api_key else {}),
         },
     )
 

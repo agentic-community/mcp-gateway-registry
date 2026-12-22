@@ -1,24 +1,8 @@
-"""Cross-provider contract tests for the shared OIDC flows.
+"""Cross-provider contract tests for login and logout URL builders.
 
-The authorization-code exchange, refresh grant, userinfo fetch and the two URL
-builders live once on ``AuthProvider`` (``common/providers/base.py``) and are
-inherited by all six IdP adapters. Each test here states an invariant that holds
-for EVERY provider, or a deviation that a specific IdP genuinely requires, and
-each one maps to a user-visible failure if it breaks:
-
-- a leaked client secret is a credential disclosure;
-- a grant or userinfo call that fails open lets a failed login look successful;
-- a login that forgets ``openid`` gets no id_token, so there is no identity;
-- Okta/PingFederate logins that forget ``groups`` authorize the caller as if
-  they were in no groups;
-- a logout URL with the wrong return parameter strands the user on the IdP;
-- an Auth0 login without ``audience`` gets an opaque token the gateway cannot
-  validate, so every subsequent request 401s;
-- a discovery-driven endpoint that is resolved once at construction breaks the
-  moment PingFederate's metadata changes.
-
-These are deliberately about the CONTRACT, not the call shape: per-provider
-success/error paths are already covered in the sibling test_<provider>.py files.
+`AuthProvider` builds browser URLs without exposing client secrets. Login
+requests the scopes and audience needed for identity and authorization.
+Logout uses the return parameter each IdP honors.
 """
 
 from __future__ import annotations
@@ -28,7 +12,6 @@ from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-import requests
 
 from common.providers.auth0 import Auth0Provider
 from common.providers.cognito import CognitoProvider
@@ -116,21 +99,8 @@ def provider(request):
     yield _build(name)
 
 
-def _ok(payload: dict[str, Any]) -> MagicMock:
-    response = MagicMock(status_code=200)
-    response.json.return_value = payload
-    response.raise_for_status = MagicMock()
-    return response
-
-
-def _http_error() -> MagicMock:
-    response = MagicMock(status_code=401)
-    response.raise_for_status.side_effect = requests.HTTPError("401 Unauthorized")
-    return response
-
-
-class TestCredentialsNeverLeaveTheBody:
-    """The client secret is a confidential-client credential."""
+class TestBrowserUrlsKeepCredentialsPrivate:
+    """Login and logout URLs go to the browser, so they cannot carry secrets."""
 
     @pytest.mark.parametrize("provider", ALL_PROVIDERS, indirect=True)
     def test_browser_facing_urls_carry_no_client_secret(self, provider):
@@ -147,62 +117,6 @@ class TestCredentialsNeverLeaveTheBody:
         for url in urls:
             assert SECRET not in url
             assert "client_secret" not in url
-
-    @pytest.mark.parametrize("provider", ALL_PROVIDERS, indirect=True)
-    def test_grants_send_credentials_in_the_form_body_not_the_query(self, provider):
-        """Query strings are logged by proxies; request bodies are not."""
-        module = type(provider).__module__
-        with patch(f"{module}.requests.post", return_value=_ok({"access_token": "at"})) as post:
-            provider.exchange_code_for_token(code="auth-code", redirect_uri="https://gw/cb")
-
-        called_url = post.call_args.args[0] if post.call_args.args else post.call_args.kwargs["url"]
-        assert urlparse(called_url).query == ""
-        assert SECRET not in called_url
-
-        body = post.call_args.kwargs["data"]
-        assert body["client_id"] == "mcp-gateway"
-        assert body["client_secret"] == SECRET
-
-    @pytest.mark.parametrize("provider", ALL_PROVIDERS, indirect=True)
-    def test_failure_message_does_not_echo_the_secret(self, provider):
-        """The ValueError propagates into logs and, historically, into responses."""
-        module = type(provider).__module__
-        with patch(f"{module}.requests.post", return_value=_http_error()):
-            with pytest.raises(ValueError) as exc:
-                provider.exchange_code_for_token(code="c", redirect_uri="https://gw/cb")
-
-        assert SECRET not in str(exc.value)
-
-
-class TestFailClosed:
-    """A failed IdP call must never look like a successful one."""
-
-    @pytest.mark.parametrize("provider", ALL_PROVIDERS, indirect=True)
-    def test_userinfo_failure_raises_instead_of_returning_a_partial_identity(self, provider):
-        """Returning {} here would authenticate a request with no principal."""
-        module = type(provider).__module__
-        with patch(f"{module}.requests.get", return_value=_http_error()):
-            with pytest.raises(ValueError):
-                provider.get_user_info("access-token")
-
-    @pytest.mark.parametrize("provider", ALL_PROVIDERS, indirect=True)
-    def test_refresh_failure_raises_so_the_caller_reauthenticates(self, provider):
-        """A silent empty refresh would strand the session with no usable token."""
-        module = type(provider).__module__
-        with patch(f"{module}.requests.post", return_value=_http_error()):
-            with pytest.raises(ValueError):
-                provider.refresh_token("refresh-token")
-
-    @pytest.mark.parametrize("provider", ALL_PROVIDERS, indirect=True)
-    def test_transport_failure_is_also_terminal(self, provider):
-        """A connection error must not be swallowed into an empty token response."""
-        module = type(provider).__module__
-        with patch(
-            f"{module}.requests.post",
-            side_effect=requests.ConnectionError("no route to host"),
-        ):
-            with pytest.raises(ValueError):
-                provider.exchange_code_for_token(code="c", redirect_uri="https://gw/cb")
 
 
 class TestLoginRequestsWhatAuthorizationNeeds:
@@ -294,32 +208,3 @@ class TestAuth0Audience:
         url = provider.get_auth_url(redirect_uri="https://gw/cb", state="xyz")
 
         assert "audience" not in parse_qs(urlparse(url).query)
-
-
-class TestDiscoveryDrivenEndpoints:
-    """PingFederate resolves its endpoints from metadata, not from config."""
-
-    def test_token_requests_follow_a_rotated_discovery_endpoint(self):
-        """The shared flow must read the endpoint per call, not snapshot it.
-
-        PingFederate deployments move endpoints (upgrades, path changes). If the
-        base class captured token_url at construction, the gateway would keep
-        POSTing to a stale URL until the process restarted.
-        """
-        rotated = dict(_PF_DISCOVERY, token_endpoint="https://pf.example.com/as/token-v2.oauth2")
-        discovery = _ok(rotated)
-
-        with patch("common.providers.pingfederate.requests.get", return_value=discovery):
-            provider = PingFederateProvider(
-                base_url="https://pf.example.com",
-                client_id="mcp-gateway",
-                client_secret=SECRET,
-            )
-            with patch(
-                "common.providers.pingfederate.requests.post",
-                return_value=_ok({"access_token": "at"}),
-            ) as post:
-                provider.exchange_code_for_token(code="c", redirect_uri="https://gw/cb")
-
-        called_url = post.call_args.args[0] if post.call_args.args else post.call_args.kwargs["url"]
-        assert called_url == "https://pf.example.com/as/token-v2.oauth2"

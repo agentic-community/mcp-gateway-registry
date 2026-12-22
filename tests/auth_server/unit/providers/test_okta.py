@@ -231,24 +231,7 @@ class TestOktaTokenValidation:
 
 
 class TestOktaOAuth2:
-    """Tests for OAuth2 flows."""
-
-    @patch("common.providers.okta.requests.post")
-    def test_exchange_code_for_token(self, mock_post):
-        """Test OAuth2 code exchange sends correct parameters."""
-        mock_response = MagicMock()
-        mock_response.json.return_value = {"access_token": "at", "id_token": "it"}
-        mock_response.raise_for_status.return_value = None
-        mock_post.return_value = mock_response
-
-        provider = OktaProvider("dev-123.okta.com", "cid", "cs")
-        result = provider.exchange_code_for_token("auth-code", "http://localhost/callback")
-
-        assert result["access_token"] == "at"
-        call_data = mock_post.call_args[1]["data"]
-        assert call_data["grant_type"] == "authorization_code"
-        assert call_data["code"] == "auth-code"
-        assert call_data["client_id"] == "cid"
+    """Tests for Okta login and logout URLs."""
 
     def test_get_auth_url(self):
         """Test auth URL generation with correct parameters and default scope."""
@@ -272,23 +255,6 @@ class TestOktaOAuth2:
         assert "https://dev-123.okta.com/oauth2/v1/logout" in url
         assert "client_id=cid" in url
         assert "post_logout_redirect_uri" in url
-
-    @patch("common.providers.okta.requests.post")
-    def test_refresh_token(self, mock_post):
-        """Test token refresh sends correct parameters."""
-        mock_response = MagicMock()
-        mock_response.json.return_value = {"access_token": "new-at"}
-        mock_response.raise_for_status.return_value = None
-        mock_post.return_value = mock_response
-
-        provider = OktaProvider("dev-123.okta.com", "cid", "cs")
-        result = provider.refresh_token("refresh-tok")
-
-        assert result["access_token"] == "new-at"
-        call_data = mock_post.call_args[1]["data"]
-        assert call_data["grant_type"] == "refresh_token"
-        assert call_data["refresh_token"] == "refresh-tok"
-        assert call_data["client_id"] == "cid"
 
 
 # =============================================================================

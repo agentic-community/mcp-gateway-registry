@@ -1,12 +1,10 @@
 # openapi-mcp: serves REST APIs from OpenAPI specs as MCP servers (issue #2022).
 #
-# Build from the repo root, because the image copies a few registry modules:
+# Build from the repo root to include the shared guard and registry sync contract:
 #   docker build -f docker/Dockerfile.openapi-mcp -t openapi-mcp .
 #
-# The registry modules are the SSRF guard and the sync-token verifier, copied
-# unchanged so the container enforces exactly the registry's policy. They are
-# copied file by file; the rest of the registry (and its SECRET_KEY-validating
-# settings) never enters the image.
+# The image copies only the shared modules the guard needs and the registry's
+# sync-token verifier. It leaves out the registry's settings and other modules.
 FROM python:3.14.9-slim
 
 ENV PYTHONUNBUFFERED=1 \
@@ -52,6 +50,7 @@ COPY --chown=appuser:appuser common/logging_setup.py                /app/common/
 COPY --chown=appuser:appuser common/response_redaction.py           /app/common/response_redaction.py
 COPY --chown=appuser:appuser common/secret_key.py                   /app/common/secret_key.py
 COPY --chown=appuser:appuser common/url_guard.py                    /app/common/url_guard.py
+COPY --chown=appuser:appuser common/net/                           /app/common/net/
 COPY --chown=appuser:appuser common/observability/__init__.py       /app/common/observability/__init__.py
 COPY --chown=appuser:appuser common/observability/outbound_trace_context.py /app/common/observability/outbound_trace_context.py
 COPY --chown=appuser:appuser registry/auth/__init__.py              /app/registry/auth/__init__.py

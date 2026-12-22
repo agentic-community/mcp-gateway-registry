@@ -504,17 +504,20 @@ class AgentService:
     async def get_agent_info(
         self,
         path: str,
+        *,
+        raise_on_error: bool = False,
     ) -> AgentCard | None:
         """
         Get agent by path - queries repository directly (returns None if not found).
 
         Args:
             path: Agent path
+            raise_on_error: Propagate lookup errors instead of treating them as missing.
 
         Returns:
             Agent card or None if not found
         """
-        return await self._repo.get(path)
+        return await self._repo.get(path, raise_on_error=raise_on_error)
 
     async def get_all_agents(self) -> list[AgentCard]:
         """

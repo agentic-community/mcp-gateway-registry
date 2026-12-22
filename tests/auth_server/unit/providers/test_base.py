@@ -39,11 +39,8 @@ class TestAuthProviderInterface:
         claims-to-session mapping are provider-specific: each IdP validates
         differently, publishes keys differently, shapes its metadata differently,
         and answers "who is this user and what groups do they have" from
-        different claims. The interactive OIDC flows are NOT -- they are the same
-        authorization-code/refresh/userinfo dance everywhere, so they are
-        inherited. If one of them shows up here again it means a provider is
-        re-implementing shared protocol mechanics, which is how the six copies of
-        this code drifted apart before.
+        different claims. The auth server owns browser token exchange and
+        UserInfo; providers share the login and logout URL builders.
         """
         import inspect
 
@@ -92,20 +89,11 @@ class TestConcreteImplementation:
                     "groups": [],
                 }
 
-            def exchange_code_for_token(self, code: str, redirect_uri: str) -> dict[str, Any]:
-                return {"access_token": "test"}
-
-            def get_user_info(self, access_token: str) -> dict[str, Any]:
-                return {"username": "test"}
-
             def get_auth_url(self, redirect_uri: str, state: str, scope: str = None) -> str:
                 return "https://auth.example.com/authorize"
 
             def get_logout_url(self, redirect_uri: str) -> str:
                 return "https://auth.example.com/logout"
-
-            def refresh_token(self, refresh_token: str) -> dict[str, Any]:
-                return {"access_token": "new_token"}
 
             def get_m2m_token(
                 self, client_id: str = None, client_secret: str = None, scope: str = None
@@ -126,11 +114,8 @@ class TestConcreteImplementation:
         # Assert - can call all methods
         assert provider.validate_token("token")["valid"] is True
         assert "keys" in provider.get_jwks()
-        assert "access_token" in provider.exchange_code_for_token("code", "uri")
-        assert "username" in provider.get_user_info("token")
         assert provider.get_auth_url("uri", "state").startswith("https://")
         assert provider.get_logout_url("uri").startswith("https://")
-        assert "access_token" in provider.refresh_token("token")
         assert "access_token" in provider.get_m2m_token()
         assert provider.authorization_server_metadata()["issuer"].startswith("https://")
         assert provider.is_delegated_user({"valid": True, "method": "test"}) is False
@@ -158,20 +143,11 @@ class TestProtectedResourceMetadataDefault:
             async def map_session_user(self, claims, *, access_token=None):
                 return {}
 
-            def exchange_code_for_token(self, code, redirect_uri):
-                return {}
-
-            def get_user_info(self, access_token):
-                return {}
-
             def get_auth_url(self, redirect_uri, state, scope=None):
                 return ""
 
             def get_logout_url(self, redirect_uri):
                 return ""
-
-            def refresh_token(self, refresh_token):
-                return {}
 
             def get_m2m_token(self, client_id=None, client_secret=None, scope=None):
                 return {}
@@ -243,20 +219,11 @@ class TestProtectedResourceMetadataDefault:
             async def map_session_user(self, claims, *, access_token=None):
                 return {}
 
-            def exchange_code_for_token(self, code, redirect_uri):
-                return {}
-
-            def get_user_info(self, access_token):
-                return {}
-
             def get_auth_url(self, redirect_uri, state, scope=None):
                 return ""
 
             def get_logout_url(self, redirect_uri):
                 return ""
-
-            def refresh_token(self, refresh_token):
-                return {}
 
             def get_m2m_token(self, client_id=None, client_secret=None, scope=None):
                 return {}
@@ -294,30 +261,6 @@ class TestAuthProviderDocstrings:
         assert docstring is not None
         assert "jwks" in docstring.lower() or "key set" in docstring.lower()
 
-    def test_exchange_code_for_token_docstring(self):
-        """Test exchange_code_for_token method has proper documentation."""
-        from common.providers.base import AuthProvider
-
-        # Act
-        docstring = AuthProvider.exchange_code_for_token.__doc__
-
-        # Assert
-        assert docstring is not None
-        assert "exchange" in docstring.lower() or "authorization" in docstring.lower()
-        assert "code" in docstring.lower()
-
-    def test_get_user_info_docstring(self):
-        """Test get_user_info method has proper documentation."""
-        from common.providers.base import AuthProvider
-
-        # Act
-        docstring = AuthProvider.get_user_info.__doc__
-
-        # Assert
-        assert docstring is not None
-        assert "user" in docstring.lower()
-        assert "info" in docstring.lower()
-
 
 class TestAuthProviderTypeHints:
     """Tests for type hints on abstract methods."""
@@ -351,18 +294,3 @@ class TestAuthProviderTypeHints:
         # Should return Dict[str, Any] (or dict[str, Any] in Python 3.14+)
         return_str = str(sig.return_annotation).lower()
         assert "dict" in return_str
-
-    def test_exchange_code_for_token_signature(self):
-        """Test exchange_code_for_token has correct type hints."""
-        import inspect
-
-        from common.providers.base import AuthProvider
-
-        # Act
-        sig = inspect.signature(AuthProvider.exchange_code_for_token)
-
-        # Assert
-        assert "code" in sig.parameters
-        assert "redirect_uri" in sig.parameters
-        assert sig.parameters["code"].annotation is str
-        assert sig.parameters["redirect_uri"].annotation is str

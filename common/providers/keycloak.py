@@ -154,8 +154,6 @@ class KeycloakProvider(AuthProvider):
             f"Initialized Keycloak provider for realm '{realm}' at {keycloak_url} (external: {self.keycloak_external_url})"
         )
 
-    _userinfo_log_claim: str = "preferred_username"
-
     def validate_token(self, token: str, **kwargs: Any) -> dict[str, Any]:
         """Validate Keycloak JWT token."""
         try:

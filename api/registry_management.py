@@ -1667,7 +1667,7 @@ def cmd_list_groups(args: argparse.Namespace) -> int:
         args: Command arguments
 
     Returns:
-        Exit code (0 for success, 1 for failure)
+        Exit code (0 for success, 1 for failure or incomplete results)
     """
     import json
 
@@ -1677,10 +1677,30 @@ def cmd_list_groups(args: argparse.Namespace) -> int:
             include_keycloak=not args.no_keycloak, include_scopes=not args.no_scopes
         )
 
-        # If JSON output requested, print raw response and exit
-        if hasattr(args, "json") and args.json:
-            print(json.dumps(response.model_dump(), indent=2, default=str))
-            return 0
+        json_output = getattr(args, "json", False)
+        if json_output:
+            print(json.dumps(response.model_dump(exclude_none=True), indent=2, default=str))
+
+        errors = []
+        if response.keycloak_error is not None:
+            errors.append("Failed to list identity provider groups")
+        if response.scopes_error is not None:
+            errors.append("Failed to list scopes groups")
+        if errors:
+            print(f"Group listing incomplete: {'; '.join(errors)}", file=sys.stderr)
+        if json_output:
+            return 1 if errors else 0
+
+        if errors or args.no_keycloak or args.no_scopes:
+            if not args.no_keycloak and response.keycloak_error is None:
+                print("\n=== Keycloak Groups ===")
+                for group in response.keycloak_groups:
+                    print(f"  - {group['name']}")
+            if not args.no_scopes and response.scopes_error is None:
+                print("\n=== Scopes Groups ===")
+                for group_name in response.scopes_groups:
+                    print(f"  - {group_name}")
+            return 1 if errors else 0
 
         # Display synchronized groups
         if response.synchronized:

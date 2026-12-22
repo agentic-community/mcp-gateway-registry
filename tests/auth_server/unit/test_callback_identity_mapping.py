@@ -77,13 +77,17 @@ def _real_provider(name: str):
             client_secret=SECRET,
         )
     if name == "pingfederate":
-        from common.providers.pingfederate import PingFederateProvider
+        from common.providers.factory import get_auth_provider
 
-        return PingFederateProvider(
-            base_url="https://pf.example.com",
-            client_id="gateway-web",
-            client_secret=SECRET,
-        )
+        with patch.dict(
+            "os.environ",
+            {
+                "PINGFEDERATE_BASE_URL": "https://pf.example.com",
+                "PINGFEDERATE_CLIENT_ID": "gateway-web",
+                "PINGFEDERATE_CLIENT_SECRET": SECRET,
+            },
+        ):
+            return get_auth_provider("pingfederate")
     if name == "cognito":
         from common.providers.cognito import CognitoProvider
 
@@ -106,6 +110,7 @@ def _drive(
     userinfo: dict | None = None,
     env: dict | None = None,
     requested_scopes: str | None = None,
+    userinfo_claim_config: dict | None = None,
 ):
     """Run /oauth2/callback for one provider; return the persisted session kwargs.
 
@@ -146,6 +151,7 @@ def _drive(
         "username_claim": "sub",
         "email_claim": "email",
         "name_claim": "name",
+        **(userinfo_claim_config or {}),
     }
 
     contexts = [
@@ -331,9 +337,8 @@ class TestOktaClaims:
 
 
 class TestPingFederateClaims:
-    def test_groups_claim_name_is_configurable(self):
-        """Deployments put group memberships in a custom claim; reading the
-        literal "groups" would hand those users an empty session."""
+    def test_groups_claim_name_is_configurable(self, monkeypatch):
+        monkeypatch.setenv("PINGFEDERATE_GROUPS_CLAIM", "memberOf")
         _, session = _drive(
             "pingfederate",
             claims={
@@ -341,16 +346,20 @@ class TestPingFederateClaims:
                 "preferred_username": "alice",
                 "memberOf": ["cn=registry-admins"],
             },
-            env={"PINGFEDERATE_GROUPS_CLAIM": "memberOf"},
+            env={"PINGFEDERATE_GROUPS_CLAIM": "groups"},
         )
 
         assert session["groups"] == ["cn=registry-admins"]
 
-    def test_default_groups_claim_is_groups(self):
+    @pytest.mark.parametrize("configured_claim", [None, "", "  "])
+    def test_default_groups_claim_is_groups(self, monkeypatch, configured_claim):
+        if configured_claim is None:
+            monkeypatch.delenv("PINGFEDERATE_GROUPS_CLAIM", raising=False)
+        else:
+            monkeypatch.setenv("PINGFEDERATE_GROUPS_CLAIM", configured_claim)
         _, session = _drive(
             "pingfederate",
             claims={"sub": "ping-sub", "preferred_username": "alice", "groups": ["g1"]},
-            env={},
         )
 
         assert session["groups"] == ["g1"]
@@ -394,6 +403,89 @@ class TestUserInfoFallback:
             "keycloak",
             token_data={"access_token": "at"},
             userinfo={"sub": "kc-sub-9", "email": "alice@example.com", "name": "Alice"},
+            userinfo_claim_config={"username_claim": "preferred_username"},
         )
 
         assert session["username"] == "kc-sub-9"
+
+    def test_userinfo_keeps_configured_account_id(self):
+        response, session = _drive(
+            "keycloak",
+            token_data={"access_token": "at"},
+            userinfo={"account_id": "stable-account", "login": "alice"},
+            userinfo_claim_config={"subject_claim": "account_id", "username_claim": "login"},
+        )
+
+        assert response.status_code == 302
+        assert session["egress_user"] == "stable-account"
+
+    @pytest.mark.parametrize("unconfigured_claim", ["permissions", "groups"])
+    def test_auth0_userinfo_ignores_other_group_claims(self, monkeypatch, unconfigured_claim):
+        monkeypatch.delenv("AUTH0_GROUPS_CLAIM", raising=False)
+        config = server_module.load_oauth2_config()["providers"]["auth0"]
+        _, session = _drive(
+            "auth0",
+            token_data={"access_token": "at"},
+            userinfo={"sub": "auth0-account", unconfigured_claim: ["registry-admins"]},
+            userinfo_claim_config=config,
+        )
+
+        assert session["groups"] == []
+
+    def test_userinfo_rejects_a_string_membership(self):
+        response, session = _drive(
+            "pingfederate",
+            token_data={"access_token": "at"},
+            userinfo={"sub": "ping-account", "memberOf": "registry-admins"},
+            userinfo_claim_config={"groups_claim": "memberOf"},
+        )
+
+        assert response.status_code == 401
+        assert session == {}
+
+    @pytest.mark.parametrize(
+        ("provider", "env_var", "default_claim"),
+        [
+            ("pingfederate", "PINGFEDERATE_GROUPS_CLAIM", "groups"),
+            ("auth0", "AUTH0_GROUPS_CLAIM", "https://mcp-gateway/groups"),
+        ],
+    )
+    @pytest.mark.parametrize("configured_claim", [None, "", "  ", "memberOf"])
+    def test_userinfo_uses_effective_group_claim(
+        self, monkeypatch, provider, env_var, default_claim, configured_claim
+    ):
+        if configured_claim is None:
+            monkeypatch.delenv(env_var, raising=False)
+        else:
+            monkeypatch.setenv(env_var, configured_claim)
+        config = server_module.load_oauth2_config()["providers"][provider]
+        _, session = _drive(
+            provider,
+            token_data={"access_token": "at"},
+            userinfo={"sub": "idp-account", default_claim: ["default"], "memberOf": ["custom"]},
+            userinfo_claim_config=config,
+        )
+
+        expected = ["custom"] if configured_claim == "memberOf" else ["default"]
+        assert session["groups"] == expected
+
+    @pytest.mark.parametrize("provider", ["auth0", "pingfederate"])
+    def test_userinfo_preserves_explicit_yaml_group_claim(self, monkeypatch, provider):
+        monkeypatch.setenv(f"{provider.upper()}_GROUPS_CLAIM", "envGroups")
+        safe_load = server_module.yaml.safe_load
+
+        def load_with_override(stream):
+            config = safe_load(stream)
+            config["providers"][provider]["groups_claim"] = "yamlGroups"
+            return config
+
+        monkeypatch.setattr(server_module.yaml, "safe_load", load_with_override)
+        config = server_module.load_oauth2_config()["providers"][provider]
+        _, session = _drive(
+            provider,
+            token_data={"access_token": "at"},
+            userinfo={"sub": "idp-account", "yamlGroups": ["yaml"], "envGroups": ["env"]},
+            userinfo_claim_config=config,
+        )
+
+        assert session["groups"] == ["yaml"]

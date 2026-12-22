@@ -140,7 +140,7 @@ def _import_touches_privileged_scope(
 
 async def _trigger_auth_server_reload() -> bool:
     """
-    Trigger the auth server to reload its scopes configuration.
+    Ask the auth server to check the current scopes configuration.
 
     Uses a self-signed JWT (signed with the shared SECRET_KEY) for
     internal service-to-service authentication.
@@ -170,7 +170,7 @@ async def _trigger_auth_server_reload() -> bool:
 
     except Exception as e:
         logger.error(f"Failed to trigger auth server reload: {e}")
-        # Non-fatal - scopes will be picked up on next restart
+        # Non-fatal: authorization reads the shared scope store on every request.
         return False
 
 
@@ -577,29 +577,16 @@ async def get_group(group_name: str) -> dict[str, Any]:
 
 
 async def list_groups() -> dict[str, Any]:
-    """
-    List all groups defined in scopes.
+    """List scope groups, or propagate a storage failure to the caller.
 
     Returns:
-        Dict with group information including server counts and mappings
+        Group metadata keyed by name.
+
+    Raises:
+        PyMongoError: The scope store could not be read.
     """
-    try:
-        scope_repo = get_scope_repository()
-
-        # Get all groups
-        groups_data = await scope_repo.list_groups()
-
-        logger.info(f"Found {groups_data.get('total_count', 0)} groups in scopes")
-
-        return groups_data
-
-    except Exception as e:
-        logger.error(f"Failed to list groups from scopes: {e}")
-        return {
-            "total_count": 0,
-            "groups": {},
-            "error": str(e),
-        }
+    scope_repo = get_scope_repository()
+    return await scope_repo.list_groups()
 
 
 async def group_exists(

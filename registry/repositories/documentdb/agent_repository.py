@@ -91,6 +91,8 @@ class DocumentDBAgentRepository(AgentRepositoryBase):
     async def get(
         self,
         path: str,
+        *,
+        raise_on_error: bool = False,
     ) -> AgentCard | None:
         """Get agent by path."""
         collection = await self._get_collection()
@@ -104,6 +106,8 @@ class DocumentDBAgentRepository(AgentRepositoryBase):
             return AgentCard(**agent_doc)
         except Exception as e:
             logger.error(f"Error getting agent '{path}' from DocumentDB: {e}", exc_info=True)
+            if raise_on_error:
+                raise
             return None
 
     async def list_proxied(self) -> list[dict[str, Any]]:

@@ -678,6 +678,8 @@ class ServerService:
         self,
         path: str,
         include_credentials: bool = False,
+        *,
+        raise_on_error: bool = False,
     ) -> dict[str, Any] | None:
         """Get server information by path - queries repository directly.
 
@@ -685,11 +687,15 @@ class ServerService:
             path: Server path (e.g., "/my-server").
             include_credentials: If True, include encrypted credentials in result.
                 Set to True only for internal callers like health checks.
+            raise_on_error: Propagate lookup errors instead of treating them as missing.
 
         Returns:
             Server info dict, or None if not found.
         """
-        result = await self._repo.get(path)
+        if raise_on_error:
+            result = await self._repo.get(path, raise_on_error=True)
+        else:
+            result = await self._repo.get(path)
         if result:
             return self._prepare_server_dict(result, include_credentials)
         return None

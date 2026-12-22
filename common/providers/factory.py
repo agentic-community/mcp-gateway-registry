@@ -365,6 +365,14 @@ def _create_okta_provider() -> OktaProvider:
     )
 
 
+def _resolve_groups_claim(provider: str) -> str:
+    """Resolve the group claim shared by browser UserInfo and provider tokens."""
+    configured = os.environ.get(f"{provider.upper()}_GROUPS_CLAIM", "")
+    if configured.strip():
+        return configured
+    return {"auth0": "https://mcp-gateway/groups", "pingfederate": "groups"}[provider]
+
+
 def _create_auth0_provider() -> Auth0Provider:
     """Create and configure Auth0 provider."""
     # Required configuration
@@ -376,7 +384,6 @@ def _create_auth0_provider() -> Auth0Provider:
     audience = os.environ.get("AUTH0_AUDIENCE")
     m2m_client_id = os.environ.get("AUTH0_M2M_CLIENT_ID")
     m2m_client_secret = os.environ.get("AUTH0_M2M_CLIENT_SECRET")
-    groups_claim = os.environ.get("AUTH0_GROUPS_CLAIM", "https://mcp-gateway/groups")
 
     # Validate required configuration
     missing_vars = []
@@ -402,7 +409,7 @@ def _create_auth0_provider() -> Auth0Provider:
         audience=audience,
         m2m_client_id=m2m_client_id,
         m2m_client_secret=m2m_client_secret,
-        groups_claim=groups_claim,
+        groups_claim=_resolve_groups_claim("auth0"),
     )
 
 
@@ -414,7 +421,6 @@ def _create_pingfederate_provider() -> PingFederateProvider:
     m2m_client_id = os.environ.get("PINGFEDERATE_M2M_CLIENT_ID")
     m2m_client_secret = os.environ.get("PINGFEDERATE_M2M_CLIENT_SECRET")
     application_id_uri = os.environ.get("PINGFEDERATE_APPLICATION_ID_URI")
-    groups_claim = os.environ.get("PINGFEDERATE_GROUPS_CLAIM", "groups")
     m2m_allowed_audiences = _parse_allowed_audiences("PINGFEDERATE_M2M_ALLOWED_AUDIENCES")
 
     missing_vars = []
@@ -440,7 +446,7 @@ def _create_pingfederate_provider() -> PingFederateProvider:
         m2m_client_id=m2m_client_id,
         m2m_client_secret=m2m_client_secret,
         application_id_uri=application_id_uri,
-        groups_claim=groups_claim,
+        groups_claim=_resolve_groups_claim("pingfederate"),
         m2m_allowed_audiences=m2m_allowed_audiences,
     )
 

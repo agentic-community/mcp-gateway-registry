@@ -192,12 +192,12 @@ async def _frontmatter_from_fetch(
     skill: Any,
 ) -> Any:
     """Parse frontmatter from a fresh SKILL.md fetch, or None if it no longer matches."""
+    from common.url_guard import guarded_async_client
     from registry.services.skill_frontmatter import parse_frontmatter_for_mcp
     from registry.services.skill_service import (
         _decrypt_skill_auth,
         _fetch_bytes_for_hash,
     )
-    from common.url_guard import guarded_async_client
 
     if skill.skill_md_content:
         content = skill.skill_md_content.encode("utf-8")

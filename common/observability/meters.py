@@ -41,7 +41,7 @@ audit_integrity_degraded_total = _meter.create_counter(
     name="mcpgw_registry_audit_integrity_degraded_total",
     description=(
         "Audit-integrity degradations, labeled by reason (record_dropped | "
-        "identity_hop_claim_missing | claim_dropped)."
+        "write_unconfirmed | identity_hop_claim_missing | claim_dropped)."
     ),
     unit="1",
 )

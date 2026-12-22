@@ -140,6 +140,7 @@ sanitizer that isn't called) is equivalent to no check.
   error writes it to the logs. Log the exception class and the mark's line and column (
   `registry/services/skill_frontmatter.py` `_error_location`), and give your own rejection exceptions fixed reasons that
   name no input.
+- **Redact URLs before writing durable audit records too.** Store the verified actor when known, a fixed denial reason, and the target or resource URL without userinfo, query strings, or fragments. Application log redaction does not sanitize a document written directly to the audit store.
 - **Never reflect an exception/stack trace into a response the caller sees**
   (CWE-209, CodeQL `py/stack-trace-exposure`). `HTTPException(detail=str(e))`,
   `return {"error": str(e)}` from a route, and `HTMLResponse(f"...{exc}...")` all
@@ -802,6 +803,7 @@ sanitizer that isn't called) is equivalent to no check.
   handler exchanges the code inline, a `state` comparison that runs later in the
   calling flow is dead code; gate the exchange itself and fail closed when
   `state` is missing/absent/mismatched or no authorization request is in flight.
+- **Map UserInfo and ID-token claims by source.** In a supported flow that receives no ID token, map the authenticated UserInfo response using its configured identity and group fields. Do not run an ID-token-only permission fallback against UserInfo. A present but invalid ID token must still stop the login.
 - **Bind an OAuth consent to the browser that started it, and burn its state on
   every exit.** A check that the finishing browser is signed in as the state's
   principal does not stop account injection: whoever holds a state bound to user

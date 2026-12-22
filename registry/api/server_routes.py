@@ -4316,7 +4316,12 @@ async def _list_groups_impl(
                 result["scopes_error"] = "Failed to list scopes groups"
 
         # Find synchronized and out-of-sync groups
-        if include_idp and include_scopes:
+        if (
+            include_idp
+            and include_scopes
+            and "keycloak_error" not in result
+            and "scopes_error" not in result
+        ):
             result["synchronized"] = list(idp_group_names & scopes_group_names)
             result["keycloak_only"] = list(idp_group_names - scopes_group_names)
             result["scopes_only"] = list(scopes_group_names - idp_group_names)

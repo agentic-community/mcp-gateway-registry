@@ -5,8 +5,8 @@ name: Build OpenAPI MCP Image
 # the full commit SHA, plus latest on main. Release tags (1.38.0, 1.38, 1) come
 # from release-images.yml, which builds all four images for each release.
 # Pull requests build the image without pushing it, so a broken Dockerfile or a
-# registry module the image copies but cannot import fails before it reaches main.
-# The path list must name every registry file the Dockerfile copies.
+# copied module the image cannot import fails before it reaches main.
+# Keep the path lists in sync with the Dockerfile's inputs.
 
 on:
   push:
@@ -14,14 +14,18 @@ on:
     paths:
       - 'servers/openapi-mcp/**'
       - 'docker/Dockerfile.openapi-mcp'
+      - '.dockerignore'
+      - 'common/__init__.py'
+      - 'common/branding.py'
       - 'common/exceptions.py'
-      - 'registry/utils/__init__.py'
-      - 'common/url_guard.py'
-      - 'registry/utils/branding_files.py'
-      - 'common/logging_setup.py'
-      - 'registry/common/__init__.py'
       - 'common/log_redaction.py'
+      - 'common/logging_setup.py'
+      - 'common/net/**'
+      - 'common/observability/__init__.py'
+      - 'common/observability/outbound_trace_context.py'
+      - 'common/response_redaction.py'
       - 'common/secret_key.py'
+      - 'common/url_guard.py'
       - 'registry/auth/__init__.py'
       - 'registry/auth/openapi_mcp_sync.py'
       - '.github/workflows/build-openapi-mcp.yml'
@@ -30,14 +34,18 @@ on:
     paths:
       - 'servers/openapi-mcp/**'
       - 'docker/Dockerfile.openapi-mcp'
+      - '.dockerignore'
+      - 'common/__init__.py'
+      - 'common/branding.py'
       - 'common/exceptions.py'
-      - 'registry/utils/__init__.py'
-      - 'common/url_guard.py'
-      - 'registry/utils/branding_files.py'
-      - 'common/logging_setup.py'
-      - 'registry/common/__init__.py'
       - 'common/log_redaction.py'
+      - 'common/logging_setup.py'
+      - 'common/net/**'
+      - 'common/observability/__init__.py'
+      - 'common/observability/outbound_trace_context.py'
+      - 'common/response_redaction.py'
       - 'common/secret_key.py'
+      - 'common/url_guard.py'
       - 'registry/auth/__init__.py'
       - 'registry/auth/openapi_mcp_sync.py'
       - '.github/workflows/build-openapi-mcp.yml'

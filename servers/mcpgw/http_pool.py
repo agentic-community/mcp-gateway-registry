@@ -99,13 +99,21 @@ import ipaddress
 import logging
 import os
 import socket
+import sys
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 
-from common.net import unwrap_embedded_ipv4
+# In a checkout, common is a sibling of servers/. The image puts it beside this file.
+_SERVER_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _SERVER_DIR.parent.parent
+if _SERVER_DIR == _REPO_ROOT / "servers" / "mcpgw" and str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from common.net import unwrap_embedded_ipv4  # noqa: E402
 
 logger = logging.getLogger(__name__)
 

@@ -18,6 +18,7 @@ a later step trusts:
    for it.
 """
 
+import asyncio
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -25,6 +26,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 import auth_server.server as server_module
+from common.audit.mcp_logger import MCPLogger
+from common.audit.service import AuditLogger
 
 pytestmark = [pytest.mark.integration, pytest.mark.auth]
 
@@ -283,12 +286,10 @@ class TestTheAccessIsRecorded:
 
         mcp_logger.log_mcp_access.assert_not_awaited()
 
-    def test_a_denied_registry_api_call_is_not_recorded_as_mcp_access_either(self, authz):
-        """The denial path has no MCP server to name, so it must record nothing.
-
-        Emitting a record with an empty server name would put un-attributable rows
-        in the MCP access log for every rejected API call.
-        """
+    @pytest.mark.parametrize("path", ["/api/servers", "/v0.1/agents/", "/api/federation/servers"])
+    def test_a_denied_registry_api_call_is_audited_once_as_registry_access(self, path):
+        repo = AsyncMock()
+        audit_logger = AuditLogger(mongodb_enabled=True, audit_repository=repo)
         mcp_logger = self._mcp_logger()
         provider = MagicMock()
         provider.validate_token = MagicMock(side_effect=ValueError("signature mismatch"))
@@ -296,37 +297,56 @@ class TestTheAccessIsRecorded:
 
         with (
             patch.object(server_module, "get_mcp_logger", return_value=mcp_logger),
+            patch.object(server_module, "get_audit_logger", return_value=audit_logger),
             patch.object(server_module, "get_auth_provider", return_value=provider),
         ):
             response = TestClient(server_module.app).get(
                 "/validate",
                 headers={
                     "Authorization": "Bearer forged",
-                    "X-Original-URL": "https://gw.example.com/api/servers",
+                    "X-Original-URL": f"https://gw.example.com{path}?key=redacted-fixture",
+                    "X-Original-Method": "GET",
+                    "X-Registry-Api-Auth": "1",
+                    "X-Validate-Source-Secret": server_module.settings.auth_server_nginx_marker_secret,
                 },
             )
 
         assert response.status_code == 401
         mcp_logger.log_mcp_access.assert_not_awaited()
+        assert repo.insert.await_count == 1
+        record = repo.insert.await_args.args[0]
+        assert record.log_type == "registry_api_access"
+        assert record.request.path == path
+        assert record.request.query_params == {}
+        assert record.response.status_code == 401
+        assert record.authorization.decision == "DENY"
+        assert record.identity.username == "anonymous"
 
     def test_an_access_denied_scope_check_is_audited_as_a_denial(self):
-        """A 403 is the event an access review actually asks about."""
-        mcp_logger = self._mcp_logger()
+        repo = AsyncMock()
+        audit_logger = AuditLogger(mongodb_enabled=True, audit_repository=repo)
 
         with (
-            patch.object(server_module, "get_mcp_logger", return_value=mcp_logger),
+            patch.object(server_module, "get_mcp_logger", return_value=MCPLogger(audit_logger)),
             patch.object(
                 server_module, "validate_server_tool_access", new=AsyncMock(return_value=False)
             ),
         ):
-            response = _validate("https://gw.example.com/currenttime/mcp")
+            response = _validate(
+                "https://gw.example.com/currenttime/mcp?key=fixture-secret",
+                **{
+                    "X-Body": '{"method":"resources/read","params":'
+                    '{"uri":"ui://Widget/Panel?key=fixture-secret"}}'
+                },
+            )
 
         assert response.status_code == 403
-        mcp_logger.log_mcp_access.assert_awaited_once()
-        recorded = mcp_logger.log_mcp_access.await_args.kwargs
-        assert recorded["response_status"] == "error"
-        assert recorded["error_code"] == 403
-        assert recorded["mcp_server"].name == "currenttime"
+        record = repo.insert.await_args.args[0]
+        assert record.identity.subject == "alice-sub"
+        assert record.mcp_server.proxy_target == "https://gw.example.com/currenttime/mcp"
+        assert record.mcp_request.resource_uri == "ui://Widget/Panel"
+        assert record.mcp_response.error_code == 403
+        assert record.mcp_response.error_message == "Request denied"
 
     def test_an_audit_failure_on_the_denial_path_does_not_escalate(self):
         """The caller is already being refused: an audit outage must not turn a
@@ -343,3 +363,25 @@ class TestTheAccessIsRecorded:
             response = _validate("https://gw.example.com/currenttime/mcp")
 
         assert response.status_code == 403
+
+    def test_slow_audit_sink_is_cancelled_without_changing_the_denial(self, monkeypatch):
+        async def stalled_write(**kwargs):
+            await asyncio.sleep(0.1)
+            pytest.fail("the denial audit outlived its deadline")
+
+        mcp_logger = self._mcp_logger()
+        mcp_logger.log_mcp_access.side_effect = stalled_write
+        counter = MagicMock()
+        monkeypatch.setattr(server_module, "_DENIAL_AUDIT_TIMEOUT_SECONDS", 0.01, raising=False)
+        monkeypatch.setattr("common.observability.meters.audit_integrity_degraded_total", counter)
+
+        with (
+            patch.object(server_module, "get_mcp_logger", return_value=mcp_logger),
+            patch.object(
+                server_module, "validate_server_tool_access", new=AsyncMock(return_value=False)
+            ),
+        ):
+            response = _validate("https://gw.example.com/currenttime/mcp")
+
+        assert response.status_code == 403
+        counter.add.assert_called_once_with(1, {"reason": "write_unconfirmed"})

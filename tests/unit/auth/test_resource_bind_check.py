@@ -40,6 +40,18 @@ class TestValidateUserCanBindResource:
         assert result is True
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("grant", ["/journey-mcp", "journey-mcp/"])
+    async def test_server_path_grant_allows_exact_binding_only(self, grant: str) -> None:
+        context = {"is_admin": False, "accessible_servers": [None, grant]}
+        own = await resource_bind_check.validate_user_can_bind_resource(
+            resource_type="server", resource_id="/journey-mcp/", user_context=context
+        )
+        other = await resource_bind_check.validate_user_can_bind_resource(
+            resource_type="server", resource_id="/other-mcp", user_context=context
+        )
+        assert own is True and other is False
+
+    @pytest.mark.asyncio
     async def test_server_deny_when_not_in_accessible(self) -> None:
         result = await resource_bind_check.validate_user_can_bind_resource(
             resource_type="server",

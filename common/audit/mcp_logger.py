@@ -19,6 +19,7 @@ from common.audit.models import (
     Request,
 )
 from common.audit.service import AuditLogger
+from common.log_redaction import redact_url
 
 logger = logging.getLogger(__name__)
 
@@ -160,7 +161,7 @@ class MCPLogger:
         mcp_request = MCPRequest(
             method=parsed.get("method", "unknown"),
             tool_name=parsed.get("tool_name"),
-            resource_uri=parsed.get("resource_uri"),
+            resource_uri=redact_url(parsed.get("resource_uri"), preserve_authority=True) or None,
             mcp_session_id=mcp_session_id,
             transport=transport,
             jsonrpc_id=parsed.get("jsonrpc_id"),

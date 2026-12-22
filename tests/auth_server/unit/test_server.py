@@ -782,6 +782,7 @@ class TestSessionCookieValidation:
         with (
             patch("auth_server.server.signer", test_signer),
             patch("common.session.store.resolve_session", _fake_resolve),
+            patch("auth_server.server.map_groups_to_scopes", AsyncMock(return_value=[])),
         ):
             result = await validate_session_cookie(valid_session_cookie)
 
@@ -1972,7 +1973,7 @@ class TestGenerateTokenEndpointInternalAuth:
 class TestReloadScopesEndpoint:
     """Tests for /internal/reload-scopes endpoint."""
 
-    @patch("common.scopes.loader.reload_scopes_config")
+    @patch("auth_server.server.reload_scopes_config")
     @patch("auth_server.server.get_auth_provider")
     def test_reload_scopes_success_with_jwt(
         self, mock_get_provider, mock_reload_scopes, auth_env_vars
@@ -1987,7 +1988,7 @@ class TestReloadScopesEndpoint:
         A user-shape token (aud=mcp-registry, raw-key signed) is now rejected.
         """
         # Arrange
-        mock_reload_scopes.return_value = {"group_mappings": {}}
+        mock_reload_scopes.return_value = {"group_mappings": {"team": ["read"]}}
 
         import auth_server.server as server_module
         from common.auth.internal import generate_internal_token
@@ -2017,8 +2018,77 @@ class TestReloadScopesEndpoint:
             assert response.status_code == 200
             data = response.json()
             assert "successfully" in data["message"]
+            assert data["group_mappings_count"] == 1
+            assert data["timestamp"]
         finally:
             server_module.SECRET_KEY = original_secret_key
+
+    def test_failed_reload_denies_named_key_and_preserves_legacy(self, auth_env_vars, monkeypatch):
+        from auth_server import server
+        from common.auth.internal import generate_internal_token
+
+        token_map = _make_legacy_token_map("test-legacy-credential")
+        token_map["deploy"] = {"key_bytes": b"d" * 32, "groups": ["mcp-registry-admin"]}
+        monkeypatch.setattr(server, "REGISTRY_STATIC_TOKEN_AUTH_ENABLED", True)
+        monkeypatch.setattr(server, "_STATIC_TOKEN_MAP", token_map)
+        repo = AsyncMock()
+        repo.get_group_mappings_bulk.side_effect = OSError("store unavailable")
+        monkeypatch.setattr(server, "get_scope_repository", lambda: repo)
+        monkeypatch.setattr(server, "reload_scopes_config", AsyncMock(side_effect=OSError))
+
+        client = TestClient(server.app)
+        token = generate_internal_token(subject="registry-service", purpose="reload-scopes")
+        reload = client.post(
+            "/internal/reload-scopes", headers={"Authorization": f"Bearer {token}"}
+        )
+        assert reload.status_code == 500
+
+        headers = {"X-Original-URL": "https://example.com/api/servers"}
+        named = client.get("/validate", headers={**headers, "Authorization": f"Bearer {'d' * 32}"})
+        assert named.status_code == 403
+        assert "X-Internal-Token-Registry" not in named.headers
+
+        legacy = client.get(
+            "/validate", headers={**headers, "Authorization": "Bearer test-legacy-credential"}
+        )
+        assert legacy.status_code == 200
+        assert legacy.json()["username"] == "network-user"
+        assert legacy.json()["scopes"] == token_map["legacy"]["scopes"]
+
+    async def test_overlapping_failed_reload_does_not_change_another_reload_result(
+        self, monkeypatch
+    ):
+        import asyncio
+
+        from fastapi import HTTPException
+
+        from auth_server import server
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+        attempts = 0
+
+        async def load():
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                started.set()
+                await release.wait()
+                raise OSError("store unavailable")
+            return {"group_mappings": {"new": ["read"]}}
+
+        monkeypatch.setattr(server, "reload_scopes_config", load)
+
+        first = asyncio.create_task(server.reload_scopes("registry-service"))
+        await started.wait()
+        second = asyncio.create_task(server.reload_scopes("registry-service"))
+        await asyncio.sleep(0)
+        release.set()
+        first_result, second_result = await asyncio.gather(first, second, return_exceptions=True)
+
+        assert isinstance(first_result, HTTPException) and first_result.status_code == 500
+        assert second_result.status_code == 200
+        assert json.loads(second_result.body)["group_mappings_count"] == 1
 
     @patch("auth_server.server.get_auth_provider")
     def test_reload_scopes_no_auth(self, mock_get_provider):
@@ -2050,7 +2120,7 @@ class TestReloadScopesEndpoint:
         # Assert
         assert response.status_code == 401
 
-    @patch("common.scopes.loader.reload_scopes_config")
+    @patch("auth_server.server.reload_scopes_config")
     @patch("auth_server.server.get_auth_provider")
     def test_reload_scopes_basic_auth_rejected(self, mock_get_provider, auth_env_vars):
         """Test that Basic Auth is rejected (no longer supported)."""
@@ -2451,13 +2521,13 @@ class TestCheckRegistryStaticToken:
     Updated for issue #779 (multi-key map iteration).
     """
 
-    def test_legacy_match_returns_network_trusted_identity(self):
+    async def test_legacy_match_returns_network_trusted_identity(self):
         """Matching bearer for legacy key returns the back-compat identity dict."""
         import auth_server.server as server_module
 
         token_map = _make_legacy_token_map("expected-token")
         with patch.object(server_module, "_STATIC_TOKEN_MAP", token_map):
-            identity = server_module._check_registry_static_token("expected-token")
+            identity = await server_module._check_registry_static_token("expected-token")
 
         assert identity is not None
         assert identity["username"] == "network-user"
@@ -2466,28 +2536,28 @@ class TestCheckRegistryStaticToken:
         assert "mcp-servers-unrestricted/read" in identity["scopes"]
         assert "mcp-servers-unrestricted/execute" in identity["scopes"]
 
-    def test_mismatch_returns_none(self):
+    async def test_mismatch_returns_none(self):
         """Non-matching bearer returns None (not an exception, not a falsy dict)."""
         import auth_server.server as server_module
 
         token_map = _make_legacy_token_map("expected-token")
         with patch.object(server_module, "_STATIC_TOKEN_MAP", token_map):
-            assert server_module._check_registry_static_token("something-else") is None
+            assert await server_module._check_registry_static_token("something-else") is None
 
-    def test_empty_bearer_returns_none(self):
+    async def test_empty_bearer_returns_none(self):
         """Empty-string bearer must not match any configured token."""
         import auth_server.server as server_module
 
         token_map = _make_legacy_token_map("expected-token")
         with patch.object(server_module, "_STATIC_TOKEN_MAP", token_map):
-            assert server_module._check_registry_static_token("") is None
+            assert await server_module._check_registry_static_token("") is None
 
-    def test_empty_map_returns_none(self):
+    async def test_empty_map_returns_none(self):
         """When no keys are configured, any bearer returns None."""
         import auth_server.server as server_module
 
         with patch.object(server_module, "_STATIC_TOKEN_MAP", {}):
-            assert server_module._check_registry_static_token("any-token") is None
+            assert await server_module._check_registry_static_token("any-token") is None
 
     def test_uses_timing_safe_comparison(self):
         """Guard against regression: must use hmac.compare_digest, not ==."""
@@ -2498,7 +2568,7 @@ class TestCheckRegistryStaticToken:
         source = inspect.getsource(server_module._check_registry_static_token)
         assert "hmac.compare_digest" in source
 
-    def test_multi_key_match_returns_correct_identity(self):
+    async def test_multi_key_match_returns_correct_identity(self):
         """With multiple keys, the matched entry's identity is returned."""
         import auth_server.server as server_module
 
@@ -2506,23 +2576,28 @@ class TestCheckRegistryStaticToken:
             "monitoring": {
                 "key_bytes": b"aaaa" * 8,
                 "groups": ["mcp-readonly"],
-                "scopes": ["mcp-readonly/read"],
             },
             "deploy": {
                 "key_bytes": b"bbbb" * 8,
                 "groups": ["mcp-registry-admin"],
-                "scopes": ["mcp-servers-unrestricted/read"],
             },
         }
-        with patch.object(server_module, "_STATIC_TOKEN_MAP", token_map):
-            identity = server_module._check_registry_static_token("bbbb" * 8)
+        repo = AsyncMock()
+        repo.get_group_mappings_bulk.return_value = ["mcp-servers-unrestricted/read"]
+        with (
+            patch.object(server_module, "_STATIC_TOKEN_MAP", token_map),
+            patch.object(server_module, "get_scope_repository", return_value=repo),
+        ):
+            identity = await server_module._check_registry_static_token("bbbb" * 8)
 
         assert identity is not None
         assert identity["username"] == "deploy"
         assert identity["client_id"] == "deploy"
         assert identity["groups"] == ["mcp-registry-admin"]
+        assert identity["scopes"] == ["mcp-servers-unrestricted/read"]
+        repo.get_group_mappings_bulk.assert_awaited_once_with(["mcp-registry-admin"])
 
-    def test_multi_key_no_match_returns_none(self):
+    async def test_multi_key_no_match_returns_none(self):
         """With multiple keys, a non-matching bearer returns None."""
         import auth_server.server as server_module
 
@@ -2530,24 +2605,27 @@ class TestCheckRegistryStaticToken:
             "monitoring": {
                 "key_bytes": b"aaaa" * 8,
                 "groups": ["mcp-readonly"],
-                "scopes": ["mcp-readonly/read"],
             },
         }
-        with patch.object(server_module, "_STATIC_TOKEN_MAP", token_map):
-            assert server_module._check_registry_static_token("wrong-token") is None
+        with (
+            patch.object(server_module, "_STATIC_TOKEN_MAP", token_map),
+            patch.object(server_module, "get_scope_repository") as get_repo,
+        ):
+            assert await server_module._check_registry_static_token("wrong-token") is None
+        get_repo.assert_not_called()
 
-    def test_legacy_username_override_preserved(self):
+    async def test_legacy_username_override_preserved(self):
         """Legacy entry uses username_override / client_id_override for back-compat."""
         import auth_server.server as server_module
 
         token_map = _make_legacy_token_map("legacy-token")
         with patch.object(server_module, "_STATIC_TOKEN_MAP", token_map):
-            identity = server_module._check_registry_static_token("legacy-token")
+            identity = await server_module._check_registry_static_token("legacy-token")
 
         assert identity["username"] == "network-user"
         assert identity["client_id"] == "network-trusted"
 
-    def test_non_legacy_key_uses_name_as_username(self):
+    async def test_non_legacy_key_uses_name_as_username(self):
         """Non-legacy entries use the key name as username and client_id."""
         import auth_server.server as server_module
 
@@ -2555,11 +2633,15 @@ class TestCheckRegistryStaticToken:
             "ci-pipeline": {
                 "key_bytes": b"x" * 32,
                 "groups": ["mcp-registry-admin"],
-                "scopes": ["admin/all"],
             },
         }
-        with patch.object(server_module, "_STATIC_TOKEN_MAP", token_map):
-            identity = server_module._check_registry_static_token("x" * 32)
+        repo = AsyncMock()
+        repo.get_group_mappings_bulk.return_value = ["admin/all"]
+        with (
+            patch.object(server_module, "_STATIC_TOKEN_MAP", token_map),
+            patch.object(server_module, "get_scope_repository", return_value=repo),
+        ):
+            identity = await server_module._check_registry_static_token("x" * 32)
 
         assert identity["username"] == "ci-pipeline"
         assert identity["client_id"] == "ci-pipeline"
@@ -4306,8 +4388,9 @@ class TestBuildStaticTokenMap:
         )
 
         mock_repo = AsyncMock()
-        mock_repo.get_group_mappings.return_value = ["mcp-readonly/read"]
-        mock_repo.get_group_mappings_bulk.return_value = ["mcp-readonly/read"]
+        mock_repo.get_group_mappings_bulk.side_effect = AssertionError(
+            "startup must not read scopes"
+        )
 
         with (
             patch.object(server_module, "REGISTRY_STATIC_TOKEN_AUTH_ENABLED", True),
@@ -4323,6 +4406,7 @@ class TestBuildStaticTokenMap:
             assert "monitoring" in server_module._STATIC_TOKEN_MAP
             assert "legacy" in server_module._STATIC_TOKEN_MAP
             assert len(server_module._STATIC_TOKEN_MAP) == 2
+            mock_repo.get_group_mappings_bulk.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_zero_keys_warns_but_stays_enabled(self):
@@ -4357,12 +4441,14 @@ class TestMultiKeyStaticTokenValidate:
             "ci-runner": {
                 "key_bytes": ("c" * 32).encode("utf-8"),
                 "groups": ["mcp-registry-admin"],
-                "scopes": ["mcp-servers-unrestricted/read"],
             },
         }
+        repo = AsyncMock()
+        repo.get_group_mappings_bulk.return_value = ["mcp-servers-unrestricted/read"]
         with (
             patch.object(server_module, "REGISTRY_STATIC_TOKEN_AUTH_ENABLED", True),
             patch.object(server_module, "_STATIC_TOKEN_MAP", token_map),
+            patch.object(server_module, "get_scope_repository", return_value=repo),
         ):
             client = TestClient(server_module.app)
             response = client.get(
@@ -4380,49 +4466,57 @@ class TestMultiKeyStaticTokenValidate:
             assert data["method"] == "network-trusted"
             assert response.headers["X-Username"] == "ci-runner"
 
-    def test_readonly_key_gets_limited_scopes(self):
-        """A read-only key gets only the scopes configured for its groups."""
+    def test_named_key_uses_current_scopes_without_reload(self, monkeypatch):
+        """The same configured key sees changed grants on the next request."""
         import auth_server.server as server_module
 
         token_map = {
             "readonly-monitor": {
                 "key_bytes": ("r" * 32).encode("utf-8"),
                 "groups": ["mcp-readonly"],
-                "scopes": ["mcp-readonly/read"],
             },
         }
+        repo = AsyncMock()
+        repo.get_group_mappings_bulk.side_effect = [["mcp-readonly/read"], ["reports/read"]]
+        reload = AsyncMock(side_effect=AssertionError("must not reload"))
+        monkeypatch.setattr(server_module, "reload_scopes_config", reload)
         with (
             patch.object(server_module, "REGISTRY_STATIC_TOKEN_AUTH_ENABLED", True),
             patch.object(server_module, "_STATIC_TOKEN_MAP", token_map),
+            patch.object(server_module, "get_scope_repository", return_value=repo),
         ):
             client = TestClient(server_module.app)
-            response = client.get(
-                "/validate",
-                headers={
-                    "Authorization": f"Bearer {'r' * 32}",
-                    "X-Original-URL": "https://example.com/api/servers",
-                },
-            )
+            headers = {
+                "Authorization": f"Bearer {'r' * 32}",
+                "X-Original-URL": "https://example.com/api/servers",
+            }
+            before = client.get("/validate", headers=headers)
+            after = client.get("/validate", headers=headers)
 
-            assert response.status_code == 200
-            data = response.json()
-            assert data["scopes"] == ["mcp-readonly/read"]
-            assert data["groups"] == ["mcp-readonly"]
+        assert before.status_code == after.status_code == 200
+        assert before.json()["groups"] == after.json()["groups"] == ["mcp-readonly"]
+        assert before.json()["scopes"] == ["mcp-readonly/read"]
+        assert after.json()["scopes"] == ["reports/read"]
+        assert after.headers["X-Scopes"] == "reports/read"
 
-    def test_key_with_empty_scopes_still_matches(self):
-        """A key whose groups map to no scopes still matches (but will 403 at registry)."""
+    def test_key_with_no_current_scopes_gets_403_before_minting(self, monkeypatch):
+        """A recognized key with no grants must not get a downstream hop."""
         import auth_server.server as server_module
 
         token_map = {
             "empty-scope-key": {
                 "key_bytes": ("e" * 32).encode("utf-8"),
-                "groups": ["ghost-group"],
-                "scopes": [],
+                "groups": ["mcp-registry-admin"],
             },
         }
+        repo = AsyncMock()
+        repo.get_group_mappings_bulk.return_value = []
+        mint = MagicMock(side_effect=AssertionError("must not mint"))
+        monkeypatch.setattr(server_module, "_static_identity_response", mint)
         with (
             patch.object(server_module, "REGISTRY_STATIC_TOKEN_AUTH_ENABLED", True),
             patch.object(server_module, "_STATIC_TOKEN_MAP", token_map),
+            patch.object(server_module, "get_scope_repository", return_value=repo),
         ):
             client = TestClient(server_module.app)
             response = client.get(
@@ -4433,10 +4527,9 @@ class TestMultiKeyStaticTokenValidate:
                 },
             )
 
-            assert response.status_code == 200
-            data = response.json()
-            assert data["scopes"] == []
-            assert data["username"] == "empty-scope-key"
+        assert response.status_code == 403
+        assert "X-Internal-Token-Registry" not in response.headers
+        mint.assert_not_called()
 
 
 # =============================================================================
@@ -6761,54 +6854,6 @@ class TestMcpProxyPatMode:
 
 
 # =============================================================================
-# SCOPES STARTUP LOGGING TESTS (issue #1248)
-# =============================================================================
-
-
-class TestLogScopesLoaded:
-    """Tests for _log_scopes_loaded empty-vs-populated startup logging.
-
-    The auth-server reconfigures the root logger with custom handlers
-    (common.logging_setup), which makes pytest's caplog fixture
-    unreliable here. Patch the module logger directly and assert on the calls.
-    """
-
-    def test_empty_scopes_emits_warning_with_remediation(self):
-        """0 group mappings -> WARNING with actionable seeding hint."""
-        from auth_server import server as server_module
-
-        with patch.object(server_module, "logger") as mock_logger:
-            server_module._log_scopes_loaded({"group_mappings": {}})
-
-        mock_logger.warning.assert_called_once()
-        mock_logger.info.assert_not_called()
-        msg = mock_logger.warning.call_args[0][0]
-        assert "EMPTY" in msg
-        assert "read-only" in msg
-        assert "load-scopes.py" in msg
-
-    def test_missing_group_mappings_key_treated_as_empty(self):
-        """A config dict with no group_mappings key still warns."""
-        from auth_server import server as server_module
-
-        with patch.object(server_module, "logger") as mock_logger:
-            server_module._log_scopes_loaded({})
-
-        mock_logger.warning.assert_called_once()
-
-    def test_populated_scopes_logs_info_no_warning(self):
-        """Non-empty group mappings -> INFO only, no warning (unchanged behaviour)."""
-        from auth_server import server as server_module
-
-        with patch.object(server_module, "logger") as mock_logger:
-            server_module._log_scopes_loaded({"group_mappings": {"mcp-registry-admin": ["admin"]}})
-
-        mock_logger.warning.assert_not_called()
-        mock_logger.info.assert_called_once()
-        assert "1 group mappings" in mock_logger.info.call_args[0][0]
-
-
-# =============================================================================
 # TOKEN LIFETIME ENFORCEMENT (#889)
 # =============================================================================
 
@@ -8731,40 +8776,54 @@ async def test_entra_code_exchange_uses_credentialed_guard():
     client.post.assert_awaited_once()
 
 
-async def test_callback_uses_pooled_plain_client_not_closed(monkeypatch):
-    """The login callback token/userinfo calls use the pooled PLAIN client:
-    guarding them would reject an in-cluster http:// Keycloak token endpoint.
-    The shared client MUST NOT be closed per request (a per-call ``aclose``
-    would break every subsequent login)."""
+async def test_keycloak_login_uses_internal_endpoints_and_preserves_pkce(monkeypatch):
+    """The browser flow accepts operator-configured HTTP Keycloak on Compose."""
     import auth_server.server as server_module
 
-    mock_resp = MagicMock()
-    mock_resp.raise_for_status = MagicMock()
-    mock_resp.json = MagicMock(return_value={"access_token": "tok"})
+    token_response = MagicMock(json=lambda: {"access_token": "tok", "id_token": "id"})
+    user_response = MagicMock(json=lambda: {"sub": "alice"})
     mock_client = MagicMock()
-    mock_client.post = AsyncMock(return_value=mock_resp)
-    mock_client.get = AsyncMock(return_value=mock_resp)
+    mock_client.post = AsyncMock(return_value=token_response)
+    mock_client.get = AsyncMock(return_value=user_response)
     mock_client.aclose = AsyncMock()
     monkeypatch.setattr("common.url_guard.shared_plain_async_client", lambda: mock_client)
 
-    provider_config = {
+    monkeypatch.setenv("ENTRA_ENABLED", "false")
+    monkeypatch.setenv("KEYCLOAK_URL", "http://keycloak:8080")
+    monkeypatch.setenv("KEYCLOAK_EXTERNAL_URL", "https://idp.example.com")
+    monkeypatch.setenv("KEYCLOAK_REALM", "mcp-gateway")
+    monkeypatch.setenv("KEYCLOAK_CLIENT_ID", "cid")
+    monkeypatch.setenv("KEYCLOAK_CLIENT_SECRET", "secret")
+    provider_config = server_module.load_oauth2_config()["providers"]["keycloak"]
+
+    token = await server_module.exchange_code_for_token(
+        "keycloak",
+        "code123",
+        provider_config,
+        auth_server_url="https://gateway.example.com/auth",
+        code_verifier="stored-verifier",
+    )
+    assert token == {"access_token": "tok", "id_token": "id"}
+    mock_client.post.assert_awaited_once()
+    assert mock_client.post.await_args.args == (
+        "http://keycloak:8080/realms/mcp-gateway/protocol/openid-connect/token",
+    )
+    assert mock_client.post.await_args.kwargs["data"] == {
         "grant_type": "authorization_code",
         "client_id": "cid",
         "client_secret": "secret",
-        "token_url": "http://keycloak:8080/realms/x/protocol/openid-connect/token",
-        "user_info_url": "http://keycloak:8080/realms/x/protocol/openid-connect/userinfo",
+        "code": "code123",
+        "code_verifier": "stored-verifier",
+        "redirect_uri": "https://gateway.example.com/auth/oauth2/callback/keycloak",
     }
 
-    token = await server_module.exchange_code_for_token(
-        "keycloak", "code123", provider_config, auth_server_url="http://localhost:8888"
-    )
-    assert token == {"access_token": "tok"}
-    mock_client.post.assert_awaited_once()
-    assert mock_client.post.await_args.args[0] == provider_config["token_url"]
-
     info = await server_module.get_user_info("tok", provider_config)
-    assert info == {"access_token": "tok"}
+    assert info == {"sub": "alice"}
     mock_client.get.assert_awaited_once()
+    assert mock_client.get.await_args.args == (
+        "http://keycloak:8080/realms/mcp-gateway/protocol/openid-connect/userinfo",
+    )
+    assert mock_client.get.await_args.kwargs["headers"] == {"Authorization": "Bearer tok"}
 
     # Pooled client is process-lifetime; never closed by the callback handlers.
     mock_client.aclose.assert_not_called()

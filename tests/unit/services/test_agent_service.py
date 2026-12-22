@@ -48,7 +48,7 @@ class InMemoryAgentRepository(AgentRepositoryBase):
         self._agents: dict[str, AgentCard] = {}
         self._enabled: dict[str, bool] = {}
 
-    async def get(self, path: str) -> AgentCard | None:
+    async def get(self, path: str, *, raise_on_error: bool = False) -> AgentCard | None:
         return self._agents.get(path)
 
     async def list_all(self) -> list[AgentCard]:

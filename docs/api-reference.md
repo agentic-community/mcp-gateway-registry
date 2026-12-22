@@ -773,7 +773,10 @@ signed with the shared `SECRET_KEY` (`common.auth.internal`), re-verified by the
 - `include_keycloak` (default: true)
 - `include_scopes` (default: true)
 
-**Response:** `200 OK` with synchronized groups info
+**Response:** `200 OK` with group data from each requested source that succeeded.
+If a requested source fails, the response includes `keycloak_error` or
+`scopes_error`. The registry compares groups only when you request both sources
+and both succeed.
 
 ---
 

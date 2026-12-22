@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorCollection
+from pymongo import ReadPreference
 
 from common.auth.privileged_constants import (
     ADMIN_ACTION_PREFIXES,
@@ -285,7 +286,10 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
         """Get DocumentDB collection, creating indexes on first access."""
         if self._collection is None:
             db = await get_documentdb_client()
-            self._collection = db[self._collection_name]
+            # Authorization must not read revoked grants from a lagging replica.
+            self._collection = db.get_collection(
+                self._collection_name, read_preference=ReadPreference.PRIMARY
+            )
             await self._ensure_indexes()
         return self._collection
 
@@ -309,27 +313,11 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
                 f"Could not create group_mappings index for {self._collection_name}: {e}"
             )
 
-    async def load_all(self) -> None:
-        """Startup hook: touch the collection so misconfiguration fails loudly.
-
-        Every read on this repository queries DocumentDB directly (see
-        ``get_ui_scopes``, ``get_group_mappings``, ``get_server_scopes``), so
-        there is nothing to preload. Acquiring the collection here still earns
-        its keep: it creates the ``group_mappings`` multikey index on first
-        access and surfaces a bad connection string at startup rather than on
-        the first authorization check.
-
-        Matches the other DocumentDB repositories, which are on-demand for the
-        same reason (``peer_federation_repository.load_all``,
-        ``server_repository.load_all``).
-        """
-        logger.info(f"Loading scopes from DocumentDB collection: {self._collection_name}")
-        try:
-            collection = await self._get_collection()
-            count = await collection.count_documents({})
-            logger.info("Loaded scopes from DocumentDB: %d scope document(s)", count)
-        except Exception as e:
-            logger.error(f"Error loading scopes from DocumentDB: {e}", exc_info=True)
+    async def list_scope_definitions(self) -> dict[str, dict[str, Any]]:
+        """Read the authorization fields in one scan, without mutating scope rows."""
+        collection = await self._get_collection()
+        cursor = collection.find({}, {"group_mappings": 1, "server_access": 1, "ui_permissions": 1})
+        return {doc.pop("_id"): doc async for doc in cursor}
 
     async def get_ui_scopes(
         self,
@@ -396,23 +384,8 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
             return []
 
         collection = await self._get_collection()
-        try:
-            cursor = collection.find({"group_mappings": {"$in": unique}})
-            seen: set[str] = set()
-            scope_names: list[str] = []
-            async for doc in cursor:
-                scope_id = doc["_id"]
-                if scope_id not in seen:
-                    seen.add(scope_id)
-                    scope_names.append(scope_id)
-            logger.debug(
-                f"DocumentDB READ: bulk group mappings for {len(unique)} groups "
-                f"-> {len(scope_names)} scopes"
-            )
-            return scope_names
-        except Exception as e:
-            logger.error(f"Error getting bulk group mappings: {e}", exc_info=True)
-            return []
+        cursor = collection.find({"group_mappings": {"$in": unique}}, {"_id": 1})
+        return [doc["_id"] async for doc in cursor]
 
     async def get_all_mapped_group_names(self) -> set[str]:
         """Union of every scope document's group_mappings array.
@@ -688,6 +661,9 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
 
         Lazily backfills `is_idp_managed` for legacy documents that predate
         issue #946 so every call site sees a populated value.
+
+        Raises:
+            Exception: If the group lookup or backfill fails.
         """
         collection = await self._get_collection()
 
@@ -718,7 +694,7 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
             return group_doc
         except Exception as e:
             logger.error(f"Error getting group '{group_name}' from DocumentDB: {e}", exc_info=True)
-            return None
+            raise
 
     async def list_groups(self) -> dict[str, Any]:
         """List all groups with server counts.
@@ -726,6 +702,9 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
         Eagerly backfills `is_idp_managed` on any document that predates
         issue #946. The `$exists: False` filter returns nothing once the
         collection has been backfilled, so this is cheap on steady state.
+
+        Raises:
+            Exception: If the group listing or backfill fails.
         """
         collection = await self._get_collection()
 
@@ -767,7 +746,7 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
             return groups
         except Exception as e:
             logger.error(f"Error listing groups from DocumentDB: {e}", exc_info=True)
-            return {}
+            raise
 
     async def group_exists(
         self,
@@ -1026,19 +1005,10 @@ class DocumentDBScopeRepository(ScopeRepositoryBase):
             return False
 
     async def get_all_group_mappings(self) -> dict[str, list[str]]:
-        """Get all group mappings."""
+        """Get all group mappings, propagating read errors to the caller."""
         collection = await self._get_collection()
-
-        try:
-            cursor = collection.find({})
-            mappings = {}
-            async for doc in cursor:
-                group_name = doc.get("_id")
-                mappings[group_name] = doc.get("group_mappings", [])
-            return mappings
-        except Exception as e:
-            logger.error(f"Error getting all group mappings from DocumentDB: {e}", exc_info=True)
-            return {}
+        cursor = collection.find({}, {"group_mappings": 1})
+        return {doc["_id"]: doc.get("group_mappings", []) async for doc in cursor}
 
     async def list_scope_names(self) -> list[str]:
         """List all scope names (_id values) in the mcp-scopes collection.

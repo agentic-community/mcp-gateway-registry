@@ -261,6 +261,17 @@ class TestGroupsReadAdminGate:
         assert response.status_code != 403
         mock_impl.assert_called_once()
 
+    def test_list_groups_does_not_publish_scope_store_errors_as_groups(self, client_admin):
+        scope_repo = AsyncMock()
+        scope_repo.list_groups.side_effect = OSError("private datastore details")
+        with patch("registry.services.scope_service.get_scope_repository", return_value=scope_repo):
+            response = client_admin.get("/api/servers/groups?include_keycloak=false")
+
+        assert response.status_code == 200
+        assert response.json()["scopes_groups"] == {}
+        assert response.json()["scopes_error"] == "Failed to list scopes groups"
+        assert "private datastore details" not in response.text
+
     def test_get_group_allows_admin(self, client_admin):
         """Admins still see the full group definition."""
         group_data = {

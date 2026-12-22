@@ -237,12 +237,9 @@ replicas (a request can be authorized on any replica, not just the one that crea
 | Store | Collection | Backing | Caching | Read by |
 |-------|------------|---------|---------|---------|
 | Session store | `oauth_sessions` (also `backend_sessions`) | DocumentDB / MongoDB | None - every resolve is a live DB lookup, which is why session-backed callers get **live** groups and a session miss is a hard 401 | `common/session/store.py` (written by the auth server, read by the registry) |
-| Group -> scope map | `mcp_scopes` | DocumentDB / MongoDB | In-memory `_scopes_cache` loaded from the DB, refreshable via `reload_scopes_from_repository()` | `common/scopes/documentdb.py` via `map_cognito_groups_to_scopes()` |
+| Group -> scope map | `mcp_scopes` | DocumentDB / MongoDB | None. Group grants and permission rules come from the primary. | `common/scopes/documentdb.py`, called by the auth server and registry |
 
-The scope map is the source of truth for `groups -> scopes -> permissions`; it lives in the
-`mcp_scopes` collection (not a `scopes.yml` file), with the in-memory cache only as a per-process
-read accelerator over that DB collection. The session store has no such cache: it is read live on
-every session-backed request so revoked or changed group membership takes effect immediately.
+Each replica reads the same scope store. `/internal/reload-scopes` checks the store for existing callers; it does not refresh authorization state. Missing or failed scope reads do not restore old grants.
 
 ### The nginx variable plumbing
 

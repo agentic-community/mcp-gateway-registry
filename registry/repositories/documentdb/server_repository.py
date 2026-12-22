@@ -112,6 +112,8 @@ class DocumentDBServerRepository(ServerRepositoryBase):
     async def get(
         self,
         path: str,
+        *,
+        raise_on_error: bool = False,
     ) -> dict[str, Any] | None:
         """Get server by path.
 
@@ -142,6 +144,8 @@ class DocumentDBServerRepository(ServerRepositoryBase):
             return server_info
         except Exception as e:
             logger.error(f"Error getting server '{path}' from DocumentDB: {e}", exc_info=True)
+            if raise_on_error:
+                raise
             return None
 
     async def list_all(

@@ -164,6 +164,16 @@ class TestLogEvent:
 
         counter.add.assert_called_once_with(1, {"reason": "record_dropped"})
 
+    async def test_repository_failure_result_increments_the_integrity_counter(self):
+        repo = AsyncMock()
+        repo.insert.return_value = False
+        logger = AuditLogger(mongodb_enabled=True, audit_repository=repo)
+
+        with patch("common.observability.meters.audit_integrity_degraded_total") as counter:
+            await logger.log_event(make_test_record("req-write-failed"))
+
+        counter.add.assert_called_once_with(1, {"reason": "record_dropped"})
+
     async def test_successful_write_does_not_increment_the_integrity_counter(self):
         """The healthy path must stay silent, or the alert is meaningless."""
         mock_repo = AsyncMock()

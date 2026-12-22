@@ -87,7 +87,6 @@ def authorization(auth_env_vars, mock_scope_repository_with_data, mock_scopes_co
     monkeypatch.setattr("common.scopes.factory.get_scope_repository", lambda: repo)
     monkeypatch.setattr(server, "_get_blocked_tools", AsyncMock(return_value=set()))
     monkeypatch.setattr(server, "get_mcp_logger", lambda: None)
-    monkeypatch.setattr(server, "SCOPES_CONFIG", {})
     monkeypatch.setattr(server, "_STATIC_TOKEN_MAP", {})
     monkeypatch.setattr(server, "REGISTRY_ROOT_PATH", "")
     monkeypatch.setattr(server, "IDP_USER_GROUP_FALLBACK_ENABLED_PROVIDERS", ["pingfederate"])

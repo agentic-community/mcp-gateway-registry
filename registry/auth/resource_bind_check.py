@@ -84,7 +84,10 @@ async def validate_user_can_bind_resource(
         accessible = user_context.get("accessible_servers") or []
         if _WILDCARD_ACCESS & set(accessible):
             return True
-        return normalized_id in accessible
+        return any(
+            isinstance(grant, str) and normalize_resource_id(grant) == normalized_id
+            for grant in accessible
+        )
 
     if rtype is ResourceType.VIRTUAL_SERVER:
         ui_permissions = user_context.get("ui_permissions") or {}

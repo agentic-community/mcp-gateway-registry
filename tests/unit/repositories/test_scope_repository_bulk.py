@@ -191,7 +191,9 @@ class TestGetGroupMappingsBulk:
     async def test_uses_in_query_with_deduped_sorted_groups(self, repo, mock_collection):
         mock_collection.find.return_value = _make_cursor([])
         await repo.get_group_mappings_bulk(["g-b", "g-a", "g-b", ""])
-        mock_collection.find.assert_called_once_with({"group_mappings": {"$in": ["g-a", "g-b"]}})
+        mock_collection.find.assert_called_once_with(
+            {"group_mappings": {"$in": ["g-a", "g-b"]}}, {"_id": 1}
+        )
 
     async def test_returns_deduped_union_of_scope_ids(self, repo, mock_collection):
         # Two groups map to overlapping scopes; the scope _id appears once each.
@@ -201,6 +203,7 @@ class TestGetGroupMappingsBulk:
         result = await repo.get_group_mappings_bulk(["g-a", "g-b"])
         assert result == ["registry-admins", "public-mcp-users"]
 
-    async def test_error_returns_empty(self, repo, mock_collection):
-        mock_collection.find.side_effect = Exception("db error")
-        assert await repo.get_group_mappings_bulk(["g-a"]) == []
+    async def test_error_propagates_instead_of_looking_unmapped(self, repo, mock_collection):
+        mock_collection.find.side_effect = OSError("db error")
+        with pytest.raises(OSError, match="db error"):
+            await repo.get_group_mappings_bulk(["g-a"])

@@ -8,6 +8,7 @@ on:
     branches: [main, develop]
     paths:
       - 'registry/**'
+      - 'common/**'
       - 'tests/**'
       - 'pyproject.toml'
       - 'scripts/test.py'

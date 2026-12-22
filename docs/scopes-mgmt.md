@@ -423,13 +423,9 @@ direct database access or JSON file editing is required:
    pickers to grant **Server Access** (per-server methods and tools),
    **Agent Access**, and **UI Permissions**. Alternatively, drag and drop an
    existing scope JSON file onto the form to pre-fill it.
-3. Submit. The scope is validated, persisted, and the auth server is reloaded
-   automatically — **the scope takes effect immediately**, without restarting
-   any service.
+3. Submit. The registry validates and stores the scope. Each replica reads current mappings from the primary datastore, so no reload or restart is needed for a named API key to pick up a change.
 
-The field-by-field form produces the same scope document as the CLI
-`import-group` command, and updates and deletions also take effect
-immediately.
+The form saves the same scope document as `import-group`. Updates and deletions work the same way.
 
 Validation errors (for example, an unknown `ui_permissions` key or a
 `server_access` entry missing its `server` name) are rejected with a
@@ -454,13 +450,19 @@ uv run python api/registry_management.py \
   import-group cli/examples/public-mcp-users.json
 ```
 
-List all scopes:
+List groups and compare them with the identity provider:
 ```bash
 uv run python api/registry_management.py \
   --token-file .token \
   --registry-url https://registry.example.com \
   list-groups
 ```
+
+Use `--no-keycloak` to query only scopes, or `--no-scopes` to query only the
+identity provider. Text output compares groups only when both sources succeed.
+If a requested source fails, the command lists groups from any successful source
+on stdout, reports the failure on stderr, and exits with status 1. With `--json`,
+stdout also includes the error fields for failed sources.
 
 ### Bootstrap Admin Scope
 

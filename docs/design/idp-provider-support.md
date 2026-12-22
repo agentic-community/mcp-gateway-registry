@@ -194,6 +194,12 @@ class IAMManager(Protocol):
 - Tokens issued by Keycloak realm
 - JWKS endpoint: `{keycloak_url}/realms/{realm}/protocol/openid-connect/certs`
 
+The auth server handles browser token exchange with PKCE and any UserInfo
+request. It takes those endpoints from `KEYCLOAK_URL`, which defaults to
+`http://keycloak:8080` on the Compose network. `KEYCLOAK_EXTERNAL_URL` supplies
+browser-facing URLs. The provider adapter validates tokens and maps verified
+claims without duplicating the browser's token and UserInfo requests.
+
 **Group Identifier in Tokens:**
 - Group names (e.g., `registry-admins`, `public-mcp-users`)
 - Stored in `groups` claim of JWT
@@ -369,7 +375,7 @@ To add support for a new identity provider:
 
 1. **Create Provider Class** (`common/providers/new_provider.py`):
    - Implement `AuthProvider` base class
-   - Handle OIDC/OAuth2 flows
+   - Supply the provider's OIDC endpoints and map verified claims to a session
    - Implement token validation via JWKS
 
 2. **Create IAM Manager** (`registry/utils/new_provider_manager.py`):

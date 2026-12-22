@@ -153,7 +153,6 @@ class CognitoProvider(AuthProvider):
     #: OIDC-standard ``post_logout_redirect_uri`` and strands the user on a
     #: Cognito-hosted page.
     _logout_redirect_param: str = "logout_uri"
-    _userinfo_log_claim: str = "username"
 
     def validate_token(self, token: str, **kwargs: Any) -> dict[str, Any]:
         """Validate Cognito JWT token."""

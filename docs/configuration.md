@@ -690,6 +690,10 @@ When using Keycloak as the authentication provider, the following configuration 
 | `name_claim` | JWT claim for name | ✅ | `"name"` |
 | `enabled` | Whether provider is enabled | ✅ | `true` |
 
+If a provider supports UserInfo-only login, the callback uses the configured identity claim names for that response. UserInfo group claims must be arrays of strings; Auth0's ID-token `permissions` fallback does not apply to UserInfo. Keycloak uses its dedicated group-path claim when present and its legacy `groups` claim otherwise.
+
+The auth server and registry read current scope mappings from the primary datastore when they authorize a named API key. A missing mapping or failed read denies the key without changing the independently configured legacy key. Tokens already issued to callers retain their existing authorization rules. The scope reload endpoint checks storage within the registry's request deadline and does not publish a replica-local grant snapshot.
+
 ### Supported Providers
 
 - **Keycloak**: Open-source identity and access management

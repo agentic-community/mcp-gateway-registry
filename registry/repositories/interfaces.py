@@ -40,8 +40,10 @@ class ServerRepositoryBase(ABC):
     async def get(
         self,
         path: str,
+        *,
+        raise_on_error: bool = False,
     ) -> dict[str, Any] | None:
-        """Get server by path."""
+        """Get a server by path; propagate lookup errors when requested."""
         pass
 
     @abstractmethod
@@ -432,8 +434,10 @@ class AgentRepositoryBase(ABC):
     async def get(
         self,
         path: str,
+        *,
+        raise_on_error: bool = False,
     ) -> AgentCard | None:
-        """Get agent by path."""
+        """Get an agent by path; propagate lookup errors when requested."""
         pass
 
     @abstractmethod

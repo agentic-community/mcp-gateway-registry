@@ -23,12 +23,13 @@ still gets its chance.
 """
 
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 
 import auth_server.server as server_module
+from registry.auth.proxied_token import verify_registry_ui_token
 
 pytestmark = [pytest.mark.integration, pytest.mark.auth]
 
@@ -48,7 +49,6 @@ def _registry_key_map() -> dict[str, dict[str, Any]]:
         "monitoring": {
             "key_bytes": REGISTRY_TOKEN.encode(),
             "groups": ["mcp-registry-monitor"],
-            "scopes": ["mcp-servers-unrestricted/read"],
         }
     }
 
@@ -83,10 +83,13 @@ def _enabled(path: _Path):
             patch.object(server_module, "FEDERATION_STATIC_TOKEN_AUTH_ENABLED", True),
             patch.object(server_module, "FEDERATION_STATIC_TOKEN", FEDERATION_TOKEN),
         )
+    repo = AsyncMock()
+    repo.get_group_mappings_bulk.return_value = ["mcp-servers-unrestricted/read"]
     return (
         patch.object(server_module, "REGISTRY_STATIC_TOKEN_AUTH_ENABLED", True),
         patch.object(server_module, "REGISTRY_API_TOKEN", REGISTRY_TOKEN),
         patch.object(server_module, "_STATIC_TOKEN_MAP", _registry_key_map()),
+        patch.object(server_module, "get_scope_repository", return_value=repo),
     )
 
 
@@ -110,7 +113,7 @@ def _validate(path: _Path, *, token: str | None = None, url: str | None = None, 
         if len(ctx) == 2:
             with ctx[0], ctx[1]:
                 return TestClient(server_module.app).get("/validate", headers=request_headers)
-        with ctx[0], ctx[1], ctx[2]:
+        with ctx[0], ctx[1], ctx[2], ctx[3]:
             return TestClient(server_module.app).get("/validate", headers=request_headers)
 
 
@@ -352,4 +355,5 @@ class TestStaticPathsMintOnlyWhatTheyShould:
         )
 
         assert response.status_code == 200
-        assert "X-Internal-Token-Registry" in response.headers
+        claims = verify_registry_ui_token(response.headers["X-Internal-Token-Registry"])
+        assert claims.get("named_api_key", False) is (path is NETWORK_TRUSTED)

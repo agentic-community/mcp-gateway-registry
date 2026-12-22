@@ -172,7 +172,8 @@ class AuditLogger:
 
         async with self._lock:
             try:
-                await self._audit_repository.insert(record)
+                if await self._audit_repository.insert(record) is False:
+                    raise RuntimeError("audit repository did not persist the record")
             except Exception as e:
                 # Never raise (would DoS the request path), but make the dropped
                 # record loud and alertable rather than a quiet error line. Log
@@ -182,7 +183,7 @@ class AuditLogger:
                     "AUDIT RECORD DROPPED: durable write failed (log_type=%s request_id=%s): %s",
                     getattr(record, "log_type", "unknown"),
                     getattr(record, "request_id", "unknown"),
-                    e,
+                    type(e).__name__,
                 )
                 _record_integrity_degradation("record_dropped")
 

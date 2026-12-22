@@ -86,7 +86,6 @@ class Auth0Provider(AuthProvider):
 
     #: Auth0's /v2/logout honors ``returnTo``.
     _logout_redirect_param: str = "returnTo"
-    _userinfo_log_claim: str = "nickname"
 
     def _extra_auth_params(self) -> dict[str, str]:
         """Add ``audience`` when configured.

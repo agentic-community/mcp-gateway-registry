@@ -24,6 +24,9 @@ async def load_scopes_from_repository(
 
     Returns:
         Dict with "group_mappings", scope definitions, and "UI-Scopes"
+
+    Raises:
+        Exception: The last repository error if all attempts fail.
     """
     last_exception: Exception | None = None
 
@@ -38,23 +41,14 @@ async def load_scopes_from_repository(
 
             scope_repo = get_scope_repository()
 
-            # Load all scopes
-            await scope_repo.load_all()
-
-            # Get all groups and build scopes configuration
-            groups_dict = await scope_repo.list_groups()
+            group_definitions = await scope_repo.list_scope_definitions()
 
             group_mappings: dict[str, list[str]] = {}
             scopes_config: dict[str, Any] = {}
             ui_scopes: dict[str, Any] = {}
 
             # Build scopes config from repository
-            for group_name in groups_dict.keys():
-                # Get full group details
-                group_data = await scope_repo.get_group(group_name)
-                if not group_data:
-                    continue
-
+            for group_name, group_data in group_definitions.items():
                 # Group mappings: Keycloak group → list of scope names
                 keycloak_groups = group_data.get("group_mappings", [])
                 for keycloak_group in keycloak_groups:
@@ -74,14 +68,12 @@ async def load_scopes_from_repository(
                     ui_scopes[group_name] = ui_permissions
 
             if not group_mappings:
-                # An empty scopes collection means every authenticated user
-                # falls back to read-only access regardless of group membership.
-                # Scopes are not auto-seeded; this is almost always a skipped
-                # post-deployment step rather than an intentional empty config.
+                # Scopes are not auto-seeded; missing mappings usually mean
+                # the post-deployment init step was skipped.
                 logger.warning(
                     "Loaded from repository: 0 group mappings, "
                     f"{len(scopes_config)} scope definitions, {len(ui_scopes)} UI scopes. "
-                    "The scopes collection is EMPTY — all users will be read-only. "
+                    "No IdP group mappings can grant scopes. "
                     "Seed scopes via the post-deployment init (run-documentdb-init.sh) "
                     "or the scope management API."
                 )
@@ -126,9 +118,9 @@ async def load_scopes_from_repository(
                     f"Failed to load scopes after {max_retries} attempts: {e}", exc_info=True
                 )
 
-    # If we get here, all retries failed
-    logger.error("Returning empty scopes configuration due to failures")
-    return {"group_mappings": {}}
+    if last_exception is not None:
+        raise last_exception
+    raise ValueError("max_retries must be positive")
 
 
 async def reload_scopes_config(storage_backend: str | None = None) -> dict[str, Any]:
@@ -140,6 +132,9 @@ async def reload_scopes_config(storage_backend: str | None = None) -> dict[str, 
 
     Returns:
         Dict with scopes configuration
+
+    Raises:
+        Exception: The last repository error if all attempts fail.
     """
     logger.info("Reloading scopes from repository")
     return await load_scopes_from_repository()

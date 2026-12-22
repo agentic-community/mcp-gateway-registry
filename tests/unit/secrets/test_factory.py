@@ -1,5 +1,8 @@
 """SecretStore factory tests: backend selection + singleton + reset."""
 
+from unittest.mock import Mock
+
+import boto3
 import pytest
 
 from common.secrets import factory
@@ -59,31 +62,31 @@ class TestSecretStoreFactory:
         with pytest.raises(ValueError, match="requires a region"):
             factory.get_secret_store()
 
-    def test_secrets_manager_falls_back_to_aws_region_env(self, monkeypatch):
-        """When AWS_SECRETS_REGION is unset, AWS_REGION is used (no error)."""
+    @pytest.mark.parametrize(
+        ("explicit", "aws_region", "aws_default_region", "expected"),
+        [
+            ("", "us-east-1", "eu-west-1", "us-east-1"),
+            ("", None, "eu-west-1", "eu-west-1"),
+            ("ap-south-1", "us-east-1", "eu-west-1", "ap-south-1"),
+        ],
+        ids=["aws-region", "aws-default-region", "explicit-region"],
+    )
+    def test_secrets_manager_selects_region(
+        self, monkeypatch, explicit, aws_region, aws_default_region, expected
+    ):
         monkeypatch.setattr(factory.settings, "secret_store_backend", "secrets-manager")
-        monkeypatch.setattr(factory.settings, "aws_secrets_region", "")
-        monkeypatch.setenv("AWS_REGION", "us-east-1")
-        monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
-        store = factory.get_secret_store()
-        assert isinstance(store, SecretStoreBase)
+        monkeypatch.setattr(factory.settings, "aws_secrets_region", explicit)
+        if aws_region is None:
+            monkeypatch.delenv("AWS_REGION", raising=False)
+        else:
+            monkeypatch.setenv("AWS_REGION", aws_region)
+        monkeypatch.setenv("AWS_DEFAULT_REGION", aws_default_region)
+        client = Mock()
+        monkeypatch.setattr(boto3, "client", client)
 
-    def test_secrets_manager_falls_back_to_aws_default_region_env(self, monkeypatch):
-        """AWS_DEFAULT_REGION is also honored when AWS_REGION is absent."""
-        monkeypatch.setattr(factory.settings, "secret_store_backend", "secrets-manager")
-        monkeypatch.setattr(factory.settings, "aws_secrets_region", "")
-        monkeypatch.delenv("AWS_REGION", raising=False)
-        monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-1")
-        store = factory.get_secret_store()
-        assert isinstance(store, SecretStoreBase)
+        factory.get_secret_store()
 
-    def test_secrets_manager_explicit_region_takes_precedence(self, monkeypatch):
-        """An explicit AWS_SECRETS_REGION wins over the env fallback."""
-        monkeypatch.setattr(factory.settings, "secret_store_backend", "secrets-manager")
-        monkeypatch.setattr(factory.settings, "aws_secrets_region", "ap-south-1")
-        monkeypatch.setenv("AWS_REGION", "us-east-1")
-        store = factory.get_secret_store()
-        assert isinstance(store, SecretStoreBase)
+        client.assert_called_once_with("secretsmanager", region_name=expected)
 
     def test_openbao_requires_addr(self, monkeypatch):
         monkeypatch.setattr(factory.settings, "secret_store_backend", "openbao")

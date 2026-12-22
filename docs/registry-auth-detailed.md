@@ -865,25 +865,9 @@ def enhanced_auth(session: str = Cookie(alias="mcp_gateway_session")) -> Dict[st
 
 #### Group to Scope Mapping
 
+The registry resolves group mappings from the primary in DocumentDB or MongoDB when it builds the user context. It reads the mappings in one query and returns `403` if the query fails. No process keeps a fallback copy of the mappings.
+
 ```python
-# registry/auth/dependencies.py
-def map_cognito_groups_to_scopes(groups: List[str]) -> List[str]:
-    """Map Cognito groups to MCP scopes using the mcp_scopes collection in DocumentDB"""
-    scopes = []
-    group_mappings = SCOPES_CONFIG.get('group_mappings', {})
-
-    for group in groups:
-        if group in group_mappings:
-            group_scopes = group_mappings[group]
-            scopes.extend(group_scopes)
-            logger.debug(f"Mapped group '{group}' to scopes: {group_scopes}")
-        else:
-            logger.debug(f"No scope mapping found for group: {group}")
-
-    # Remove duplicates while preserving order
-    unique_scopes = list(dict.fromkeys(scopes))
-    logger.info(f"Final mapped scopes: {unique_scopes}")
-    return unique_scopes
 
 def get_user_accessible_servers(user_scopes: List[str]) -> List[str]:
     """Get list of all servers the user has access to based on their scopes"""
@@ -1786,14 +1770,13 @@ async def auth_health_check():
     except Exception as e:
         health_status["components"]["auth_server"] = f"error: {e}"
 
-    # Test scope configuration
+    # Check current scope mappings directly in the datastore.
     try:
-        from .auth.dependencies import SCOPES_CONFIG
-        if SCOPES_CONFIG and "group_mappings" in SCOPES_CONFIG:
-            group_count = len(SCOPES_CONFIG["group_mappings"])
-            health_status["components"]["scope_config"] = f"ok: {group_count} group mappings"
-        else:
-            health_status["components"]["scope_config"] = "warning: no scope configuration loaded"
+        from common.scopes.factory import get_scope_repository
+
+        scope_repo = get_scope_repository()
+        groups = await scope_repo.get_all_mapped_group_names()
+        health_status["components"]["scope_config"] = f"{len(groups)} mapped groups"
     except Exception as e:
         health_status["components"]["scope_config"] = f"error: {e}"
 

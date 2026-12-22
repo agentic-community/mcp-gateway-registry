@@ -1,5 +1,7 @@
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import (
     Annotated,
@@ -10,6 +12,7 @@ from typing import (
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
+from pymongo.errors import PyMongoError
 
 from common.config import DeploymentMode, RegistryMode, settings
 
@@ -23,6 +26,7 @@ from ..auth.tool_filter import filter_tools_for_user, tool_allowed_for_user
 from ..constants import DeploymentType
 from ..repositories.factory import get_search_repository, get_skill_repository
 from ..repositories.interfaces import SearchRepositoryBase
+from ..schemas.virtual_server_models import VirtualServerConfig
 from ..services.agent_service import agent_service
 from ..services.custom_entity_scopes import entity_scope as _entity_scope
 from ..services.custom_entity_scopes import resolve_list_grant as _resolve_list_grant
@@ -521,8 +525,22 @@ class SemanticSearchResponse(BaseModel):
     total_custom: int = 0
 
 
+@contextmanager
+def _read_search_source() -> Iterator[None]:
+    """Read a live source without conflating absence with a storage error."""
+    try:
+        yield
+    except (OSError, PyMongoError, RuntimeError, ValueError) as exc:
+        logger.exception("Could not read a live search source")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Semantic search is temporarily unavailable. Please try again later.",
+        ) from exc
+
+
 async def _hide_blocked_virtual_tools(
     vs_path: str,
+    vs_config: VirtualServerConfig,
     tools: list[dict],
     blocked_cache: dict[str, set[str]],
 ) -> list[dict]:
@@ -533,11 +551,9 @@ async def _hide_blocked_virtual_tools(
     backend through the virtual server's tool mappings, honouring aliases, and
     checked against that backend's blocked set.
 
-    Fails open only when the mapping cannot be read at all, which is logged; the
-    tools/call block still refuses the invocation in that case.
-
     Args:
         vs_path: Virtual server path.
+        vs_config: Live virtual server configuration.
         tools: Tool entries already pruned by the per-caller scope filter.
         blocked_cache: Per-request memo shared with the other search sections.
 
@@ -546,14 +562,6 @@ async def _hide_blocked_virtual_tools(
     """
     if not tools:
         return []
-
-    try:
-        vs_config = await get_virtual_server_service().get_virtual_server(vs_path)
-    except Exception as exc:
-        logger.error(f"virtual-server block lookup failed for {vs_path}: {exc}")
-        return list(tools)
-    if not vs_config:
-        return list(tools)
 
     # Both the original name and the alias map to the same backend tool.
     backend_of: dict[str, tuple[str, str]] = {}
@@ -583,24 +591,20 @@ async def _hide_blocked_virtual_tools(
 
 async def _get_tool_schema_for_virtual_server(
     vs_path: str,
+    vs_config: VirtualServerConfig,
     tool_name: str,
 ) -> dict | None:
     """Look up tool schema from backend server for a virtual server's tool.
 
     Args:
         vs_path: Virtual server path
+        vs_config: Live virtual server configuration.
         tool_name: Name of the tool to look up (can be the original name or alias)
 
     Returns:
         Tool inputSchema dict if found, None otherwise
     """
     try:
-        vs_service = get_virtual_server_service()
-        vs_config = await vs_service.get_virtual_server(vs_path)
-
-        if not vs_config:
-            return None
-
         # Find the tool mapping for this tool (check both tool_name and alias)
         tool_mapping = None
         for tm in vs_config.tool_mappings:
@@ -640,9 +644,8 @@ async def _get_tool_schema_for_virtual_server(
 from ..services.visibility import (
     redact_agent_backend_fields,
     should_redact_backend_urls,
-)
-from ..services.visibility import (
-    user_can_access_agent as _user_can_access_agent,
+    user_can_access_agent_from_doc,
+    user_can_access_server_from_doc,
 )
 from ..services.visibility import (
     user_can_access_custom_entity as _user_can_access_custom_entity,
@@ -856,30 +859,48 @@ async def semantic_search(
     # derived endpoint_url (which otherwise echoes an mcp_endpoint override).
     redact_backend = should_redact_backend_urls(user_context)
 
+    mode = settings.registry_mode
+    search_servers = mode not in (RegistryMode.SKILLS_ONLY, RegistryMode.AGENTS_ONLY)
+    search_agents = mode not in (RegistryMode.SKILLS_ONLY, RegistryMode.MCP_SERVERS_ONLY)
+    search_skills = mode not in (RegistryMode.MCP_SERVERS_ONLY, RegistryMode.AGENTS_ONLY)
+
+    # The embedding is only a candidate. Reuse live lookups for server and tool hits.
+    server_records: dict[str, dict[str, Any] | None] = {}
+
+    async def _get_search_server(path: str) -> dict[str, Any] | None:
+        if path not in server_records:
+            with _read_search_source():
+                server_records[path] = await server_service.get_server_info(
+                    path, raise_on_error=True
+                )
+        return server_records[path]
+
     filtered_servers: list[ServerSearchResult] = []
-    for server in raw_results.get("servers", []):
-        if not await _user_can_access_server(
-            server.get("path", ""),
-            server.get("server_name", ""),
-            user_context,
-            honor_view_all=True,
+    for server in raw_results.get("servers", []) if search_servers else ():
+        server_path = server.get("path", "")
+        server_name = server.get("server_name", "")
+        if not user_can_access_server_from_doc(
+            server_path, server_name, user_context, honor_view_all=True
         ):
+            continue
+        if required_tags and not _entity_has_all_tags(server.get("tags", []), required_tags):
+            continue
+        server_full_info = await _get_search_server(server_path)
+        if server_full_info is None or hidden_while_feature_off(server_full_info):
             continue
 
         # Issue #1026: prune matching_tools for this user before shaping
         # the response. _tool_identity in the filter accepts both
         # `tool_name` (search result shape) and `name`.
-        server_name_for_filter = server.get("server_name", "")
-        server_path_for_filter = server.get("path", "")
         raw_matching_tools = server.get("matching_tools", [])
         allowed_matching = await hide_blocked_tools(
-            server_path_for_filter,
+            server_path,
             filter_tools_for_user(
-                server_name_for_filter,
+                server_name,
                 raw_matching_tools,
                 user_context,
                 endpoint="semantic_search",
-                server_path=server_path_for_filter,
+                server_path=server_path,
             ),
         )
         matching_tools = [
@@ -899,24 +920,20 @@ async def semantic_search(
         sync_meta = SyncMetadata(**raw_sync) if raw_sync else None
 
         # Compute endpoint URL based on deployment mode
-        server_path = server.get("path", "")
         server_proxy_url = server.get("proxy_pass_url")
         server_mcp_endpoint = server.get("mcp_endpoint")
         # The search index does not carry append_mcp_path; the server record does.
-        server_full_info = await server_service.get_server_info(server_path)
-        if hidden_while_feature_off(server_full_info):
-            continue
         endpoint_url = _compute_endpoint_url(
             path=server_path,
             proxy_pass_url=server_proxy_url,
             mcp_endpoint=server_mcp_endpoint,
             base_url=base_url,
             redact_backend_urls=redact_backend,
-            append_mcp_path=(server_full_info or {}).get("append_mcp_path"),
+            append_mcp_path=server_full_info.get("append_mcp_path"),
         )
 
         # Look up ANS metadata from server info for trust verification
-        server_ans_meta = server_full_info.get("ans_metadata") if server_full_info else None
+        server_ans_meta = server_full_info.get("ans_metadata")
         server_trust = _compute_trust_verified(server_ans_meta)
 
         # For local servers, endpoint_url is meaningless (no nginx route). The
@@ -931,15 +948,15 @@ async def semantic_search(
         # Blocker 3 / Issue #1026: recompute num_tools against the full
         # (filtered) tool_list so the UI badge matches the visible list
         # rather than the pre-filter count.
-        full_tool_list = (server_full_info or {}).get("tool_list") or []
+        full_tool_list = server_full_info.get("tool_list") or []
         allowed_full = await hide_blocked_tools(
-            server_path_for_filter,
+            server_path,
             filter_tools_for_user(
-                server_name_for_filter,
+                server_name,
                 full_tool_list,
                 user_context,
                 endpoint="semantic_search",
-                server_path=server_path_for_filter,
+                server_path=server_path,
             ),
         )
         filtered_num_tools = len(allowed_full)
@@ -961,7 +978,7 @@ async def semantic_search(
         filtered_servers.append(
             ServerSearchResult(
                 path=server_path,
-                server_name=server.get("server_name", ""),
+                server_name=server_name,
                 description=server.get("description"),
                 tags=server.get("tags", []),
                 num_tools=filtered_num_tools,
@@ -979,10 +996,10 @@ async def semantic_search(
                 trust_verified=server_trust,
                 deployment=server_deployment,
                 local_runtime=server_local_runtime,
-                record_kind=(server_full_info or {}).get("record_kind"),
-                ard_source_url=(server_full_info or {}).get("ard_source_url"),
+                record_kind=server_full_info.get("record_kind"),
+                ard_source_url=server_full_info.get("ard_source_url"),
                 metadata=(
-                    project_metadata((server_full_info or {}).get("metadata"), _metadata_paths)
+                    project_metadata(server_full_info.get("metadata"), _metadata_paths)
                     if _metadata_paths is not None
                     else None
                 ),
@@ -998,13 +1015,23 @@ async def semantic_search(
     # One entry per server path, so a flat result set spanning many servers does
     # not issue a block lookup per row.
     blocked_cache: dict[str, set[str]] = {}
-    append_mcp_cache: dict[str, bool | None] = {}
-    for tool in raw_results.get("tools", []):
+    for tool in raw_results.get("tools", []) if search_servers else ():
         server_path = tool.get("server_path", "")
+        # With tags, a tool needs a parent that made it into the server results.
+        if required_tags and server_path not in server_endpoint_map:
+            continue
         server_name = tool.get("server_name", "")
-        if not await _user_can_access_server(
+        if not user_can_access_server_from_doc(
             server_path, server_name, user_context, honor_view_all=True
+        ) or not tool_allowed_for_user(
+            server_name,
+            tool.get("tool_name", ""),
+            user_context,
+            server_path=server_path,
         ):
+            continue
+        tool_server_info = await _get_search_server(server_path)
+        if tool_server_info is None or hidden_while_feature_off(tool_server_info):
             continue
 
         # A security-blocked tool must not appear in search. intelligent_tool_finder
@@ -1014,29 +1041,17 @@ async def semantic_search(
         if tool.get("tool_name", "") in await blocked_names_for(server_path, blocked_cache):
             continue
 
-        # Issue #1026: tool-level prune after server access check
-        if not tool_allowed_for_user(
-            server_name,
-            tool.get("tool_name", ""),
-            user_context,
-            server_path=server_path,
-        ):
-            continue
-
         # Get endpoint_url from filtered servers, or compute it if not available
         tool_endpoint_url = server_endpoint_map.get(server_path)
         if tool_endpoint_url is None:
             # Server not in filtered results, compute endpoint_url
-            if server_path not in append_mcp_cache:
-                tool_server_info = await server_service.get_server_info(server_path)
-                append_mcp_cache[server_path] = (tool_server_info or {}).get("append_mcp_path")
             tool_endpoint_url = _compute_endpoint_url(
                 path=server_path,
                 proxy_pass_url=None,  # We don't have this info for tools
                 mcp_endpoint=None,
                 base_url=base_url,
                 redact_backend_urls=redact_backend,
-                append_mcp_path=append_mcp_cache[server_path],
+                append_mcp_path=tool_server_info.get("append_mcp_path"),
             )
 
         filtered_tools.append(
@@ -1056,18 +1071,22 @@ async def semantic_search(
         )
 
     filtered_agents: list[AgentSearchResult] = []
-    for agent in raw_results.get("agents", []):
+    accessible_agents = user_context.get("accessible_agents") or []
+    opens_all_agents = (
+        user_context.get("is_admin") or can_view_all(user_context) or "all" in accessible_agents
+    )
+    for agent in raw_results.get("agents", []) if search_agents else ():
         agent_path = agent.get("path", "")
-        if not agent_path:
+        if not agent_path or (not opens_all_agents and agent_path not in accessible_agents):
             continue
 
-        if not await _user_can_access_agent(agent_path, user_context, honor_view_all=True):
+        with _read_search_source():
+            agent_card_obj = await agent_service.get_agent_info(agent_path, raise_on_error=True)
+        if agent_card_obj is None:
             continue
-
-        agent_card_obj = await agent_service.get_agent_info(agent_path)
-        agent_card_dict = (
-            agent_card_obj.model_dump() if agent_card_obj else agent.get("agent_card", {})
-        )
+        agent_card_dict = agent_card_obj.model_dump()
+        if not user_can_access_agent_from_doc(agent_card_dict, user_context, honor_view_all=True):
+            continue
 
         # Non-admins in with-gateway mode must never receive the internal backend
         # (proxy_pass_url); strip it so search returns only the gateway-facing url.
@@ -1102,7 +1121,7 @@ async def semantic_search(
         )
 
     filtered_skills: list[SkillSearchResult] = []
-    for skill in raw_results.get("skills", []):
+    for skill in raw_results.get("skills", []) if search_skills else ():
         skill_path = skill.get("path", "")
         if not skill_path:
             continue
@@ -1148,9 +1167,11 @@ async def semantic_search(
 
     # Process virtual servers
     filtered_virtual_servers: list[VirtualServerSearchResult] = []
-    for vs in raw_results.get("virtual_servers", []):
+    for vs in raw_results.get("virtual_servers", []) if search_servers else ():
         vs_path = vs.get("path", "")
         if not vs_path:
+            continue
+        if required_tags and not _entity_has_all_tags(vs.get("tags", []), required_tags):
             continue
 
         # Virtual servers use the same access control as regular servers
@@ -1160,6 +1181,10 @@ async def semantic_search(
             user_context,
             honor_view_all=True,
         ):
+            continue
+        with _read_search_source():
+            vs_config = await get_virtual_server_service().get_virtual_server(vs_path)
+        if vs_config is None:
             continue
 
         # Issue #1026: prune matching_tools before shaping the response.
@@ -1177,6 +1202,7 @@ async def semantic_search(
         # tool the gateway refuses on tools/call.
         allowed_vs_matching = await _hide_blocked_virtual_tools(
             vs_path,
+            vs_config,
             allowed_vs_matching,
             blocked_cache,
         )
@@ -1186,7 +1212,7 @@ async def semantic_search(
         for tool in allowed_vs_matching:
             tool_name = tool.get("tool_name") or tool.get("name", "")
             # Look up the tool schema from the backend server
-            input_schema = await _get_tool_schema_for_virtual_server(vs_path, tool_name)
+            input_schema = await _get_tool_schema_for_virtual_server(vs_path, vs_config, tool_name)
             matching_tools.append(
                 MatchingToolResult(
                     tool_name=tool_name,
@@ -1214,6 +1240,7 @@ async def semantic_search(
         if vs_tool_list:
             allowed_vs_full = await _hide_blocked_virtual_tools(
                 vs_path,
+                vs_config,
                 filter_tools_for_user(
                     vs_name_for_filter,
                     vs_tool_list,
@@ -1318,21 +1345,6 @@ async def semantic_search(
 
     # Filter results by required tags (from #tag syntax or explicit tags param)
     if required_tags:
-        filtered_servers = [
-            s for s in filtered_servers if _entity_has_all_tags(s.tags, required_tags)
-        ]
-        filtered_tools = [
-            t
-            for t in filtered_tools
-            if _entity_has_all_tags(
-                # Tools don't have tags directly; filter by parent server tags
-                next(
-                    (s.tags for s in filtered_servers if s.path == t.server_path),
-                    [],
-                ),
-                required_tags,
-            )
-        ]
         filtered_agents = [
             a
             for a in filtered_agents
@@ -1344,37 +1356,9 @@ async def semantic_search(
         filtered_skills = [
             s for s in filtered_skills if _entity_has_all_tags(s.tags, required_tags)
         ]
-        filtered_virtual_servers = [
-            vs for vs in filtered_virtual_servers if _entity_has_all_tags(vs.tags, required_tags)
-        ]
         filtered_custom = [
             c for c in filtered_custom if _entity_has_all_tags(c.tags, required_tags)
         ]
-
-    # Filter results based on registry mode
-    # In skills-only mode, only return skills; in servers-only mode, only return servers, etc.
-    mode = settings.registry_mode
-
-    if mode == RegistryMode.SKILLS_ONLY:
-        # Only skills are enabled
-        filtered_servers = []
-        filtered_tools = []
-        filtered_agents = []
-        filtered_virtual_servers = []
-    elif mode == RegistryMode.MCP_SERVERS_ONLY:
-        # Only servers, tools, and virtual servers are enabled
-        filtered_agents = []
-        filtered_skills = []
-    elif mode == RegistryMode.AGENTS_ONLY:
-        # Only agents are enabled
-        filtered_servers = []
-        filtered_tools = []
-        filtered_skills = []
-        filtered_virtual_servers = []
-    # In FULL mode, return all results (no filtering needed).
-    # Custom entities are gated by CUSTOM_ENTITY_TYPES_ENABLED, not registry_mode,
-    # so they are deliberately not cleared by the core-type mode filter above —
-    # nothing is indexed unless the feature is on.
 
     # Increment semantic search counter (fail-silent)
     from common.storage.stats_repository import increment_search_counter

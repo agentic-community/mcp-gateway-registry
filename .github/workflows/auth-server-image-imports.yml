@@ -1,29 +1,25 @@
 name: Auth Server Image Imports
 
 # The auth-server image installs only auth_server/pyproject.toml's dependencies,
-# then copies auth_server/ and registry/ into /app (docker/Dockerfile.auth). The
-# other test jobs install the repository's full dependency set, so a registry
-# module the auth server imports can depend on a package the image lacks and
-# still pass CI. That shipped once: registry/core/mcp_apps.py imported the MCP
-# SDK, and the auth server crashed on startup with "No module named 'mcp'".
+# then copies the auth_server/ and common/ packages into /app. The full test
+# suite installs more dependencies and can miss an import the image cannot make.
 #
 # This job builds the image's environment without Docker and imports the server
-# module the way the entrypoint does. It runs on registry/ changes too, because
-# that is where such an import usually comes from.
+# the same way the entrypoint does.
 
 on:
   push:
     branches: [main, develop]
     paths:
       - 'auth_server/**'
-      - 'registry/**'
+      - 'common/**'
       - 'docker/Dockerfile.auth'
       - '.github/workflows/auth-server-image-imports.yml'
   pull_request:
     branches: [main, develop]
     paths:
       - 'auth_server/**'
-      - 'registry/**'
+      - 'common/**'
       - 'docker/Dockerfile.auth'
       - '.github/workflows/auth-server-image-imports.yml'
   workflow_dispatch:
@@ -68,8 +64,7 @@ jobs:
 
       - name: Copy the code the image copies
         run: |
-          cp -r auth_server/. "$RUNNER_TEMP/app/"
-          cp -r registry "$RUNNER_TEMP/app/registry"
+          cp -r auth_server common "$RUNNER_TEMP/app/"
 
       - name: Import the server module
         working-directory: ${{ runner.temp }}/app
@@ -83,4 +78,4 @@ jobs:
           env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" \
             SECRET_KEY="$signing_key" \
             AUTH_SERVER_NGINX_MARKER_SECRET="$marker_value" \
-            .venv/bin/python -c "import server; print('auth server imports with its own dependencies')"
+            .venv/bin/python -c "import auth_server.server; print('auth server imports with its own dependencies')"

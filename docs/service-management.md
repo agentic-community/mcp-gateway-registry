@@ -273,13 +273,17 @@ client.create_group(
 ### List Groups
 
 ```python
-# Get all groups
+# Get group data and sync status
 groups = client.list_groups()
 
-for group in groups:
-    print(f"Group: {group['name']}")
-    print(f"Synced: {group['synced']}")
+if not (groups.keycloak_error or groups.scopes_error):
+    print(groups.synchronized)
 ```
+
+Check `groups.keycloak_error` and `groups.scopes_error` before using the sync
+status. Either field can contain an error even when the request returns HTTP
+200. A failed source leaves the comparison lists empty, and the response still
+includes data from any source that succeeded.
 
 ### Delete Group
 

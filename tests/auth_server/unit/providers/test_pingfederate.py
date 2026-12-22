@@ -415,8 +415,9 @@ class TestPingFederateJWKS:
 class TestPingFederateTokenValidation:
     """Tests for token validation."""
 
+    @pytest.mark.parametrize("configured_claim", [None, "", "  "])
     @patch("common.providers.pingfederate.requests.get")
-    def test_validate_token_happy_path(self, mock_get):
+    def test_validate_token_happy_path(self, mock_get, configured_claim, monkeypatch):
         """Test successful token validation."""
         from cryptography.hazmat.primitives.asymmetric import rsa
 
@@ -478,7 +479,16 @@ class TestPingFederateTokenValidation:
 
         mock_get.side_effect = [mock_discovery_response, mock_jwks_response]
 
-        provider = _create_provider()
+        from common.providers.factory import get_auth_provider
+
+        monkeypatch.setenv("PINGFEDERATE_BASE_URL", "https://pf.example.com:9031")
+        monkeypatch.setenv("PINGFEDERATE_CLIENT_ID", "mcp-gateway")
+        monkeypatch.setenv("PINGFEDERATE_CLIENT_SECRET", "test-secret")
+        if configured_claim is None:
+            monkeypatch.delenv("PINGFEDERATE_GROUPS_CLAIM", raising=False)
+        else:
+            monkeypatch.setenv("PINGFEDERATE_GROUPS_CLAIM", configured_claim)
+        provider = get_auth_provider("pingfederate")
         result = provider.validate_token(token)
 
         assert result["valid"] is True
@@ -781,59 +791,6 @@ class TestPingFederateTokenValidation:
 
         assert result["valid"] is True
         assert result["groups"] == ["engineering", "platform"]
-
-
-# =============================================================================
-# CODE EXCHANGE TESTS
-# =============================================================================
-
-
-class TestPingFederateCodeExchange:
-    """Tests for authorization code exchange."""
-
-    @patch("common.providers.pingfederate.requests.post")
-    @patch("common.providers.pingfederate.requests.get")
-    def test_exchange_code_for_token_happy(self, mock_get, mock_post):
-        """Test successful code exchange."""
-        mock_discovery_response = MagicMock()
-        mock_discovery_response.json.return_value = MOCK_DISCOVERY_DOC
-        mock_discovery_response.raise_for_status.return_value = None
-        mock_get.return_value = mock_discovery_response
-
-        token_response = {
-            "access_token": "eyJ...",
-            "id_token": "eyJ...",
-            "token_type": "Bearer",
-            "expires_in": 3600,
-        }
-        mock_post_response = MagicMock()
-        mock_post_response.json.return_value = token_response
-        mock_post_response.raise_for_status.return_value = None
-        mock_post.return_value = mock_post_response
-
-        provider = _create_provider()
-        result = provider.exchange_code_for_token("auth-code-123", "http://localhost/callback")
-
-        assert result["access_token"] == "eyJ..."
-        mock_post.assert_called_once()
-        call_kwargs = mock_post.call_args
-        assert call_kwargs[1]["data"]["grant_type"] == "authorization_code"
-        assert call_kwargs[1]["data"]["code"] == "auth-code-123"
-
-    @patch("common.providers.pingfederate.requests.post")
-    @patch("common.providers.pingfederate.requests.get")
-    def test_exchange_code_failure_raises(self, mock_get, mock_post):
-        """Test code exchange failure raises ValueError."""
-        mock_discovery_response = MagicMock()
-        mock_discovery_response.json.return_value = MOCK_DISCOVERY_DOC
-        mock_discovery_response.raise_for_status.return_value = None
-        mock_get.return_value = mock_discovery_response
-
-        mock_post.side_effect = requests.ConnectionError("Connection refused")
-
-        provider = _create_provider()
-        with pytest.raises(ValueError, match="Token exchange failed"):
-            provider.exchange_code_for_token("bad-code", "http://localhost/callback")
 
 
 # =============================================================================

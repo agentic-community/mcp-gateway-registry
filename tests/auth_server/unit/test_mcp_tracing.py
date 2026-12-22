@@ -986,7 +986,7 @@ class TestDeniedValidateStillDescribesTheRequest:
         empty_repo = AsyncMock()
         empty_repo.get_server_scopes.return_value = []
         empty_repo.get_server_scopes_bulk.return_value = {}
-        empty_repo.get_group_mappings.return_value = []
+        empty_repo.get_group_mappings_bulk.return_value = []
         response = _cookie_validate(
             auth_env_vars,
             valid_session_cookie,

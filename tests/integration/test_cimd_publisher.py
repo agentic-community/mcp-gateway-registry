@@ -15,8 +15,8 @@ CIMD_PATH = "/oauth/client-metadata.json"
 
 
 def _app(monkeypatch, **overrides) -> FastAPI:
+    from common.auth import oauth_metadata as om
     from registry.api import wellknown_routes as wkr
-    from registry.auth import oauth_metadata as om
 
     class _Stub:
         registry_url = TEST_URL
