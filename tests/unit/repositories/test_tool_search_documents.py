@@ -1,9 +1,4 @@
-"""Per-tool search documents (knowledge-graph search, Phase 1).
-
-Each model-visible tool gets its own document, embedded with its server's
-context, and tools are ranked by their own score instead of by keyword overlap
-inside their server's hit.
-"""
+"""Tests for per-tool search documents."""
 
 from unittest.mock import AsyncMock, MagicMock
 
@@ -13,13 +8,9 @@ from registry.core.config import embedding_config, settings
 from registry.repositories.documentdb.search_repository import (
     DocumentDBSearchRepository,
     _rank_tool_documents,
-    _searches_tool_documents,
+    _tool_keyword_score,
 )
-from registry.repositories.documentdb.tool_search import (
-    build_tool_documents,
-    tool_document_id,
-    tool_keyword_score,
-)
+from registry.repositories.documentdb.tool_search import build_tool_documents
 
 pytestmark = pytest.mark.unit
 
@@ -66,7 +57,7 @@ def _tool_collection(stored: list[dict] | None = None) -> MagicMock:
 
 def _repo(tool_collection: MagicMock) -> DocumentDBSearchRepository:
     repo = DocumentDBSearchRepository.__new__(DocumentDBSearchRepository)
-    repo._tool_collection = tool_collection
+    repo._get_tool_collection = AsyncMock(return_value=tool_collection)
     repo._embedding_unavailable = False
     repo._tool_documents_complete = True
     repo._tool_documents_next_check = 0.0
@@ -85,8 +76,8 @@ class TestBuildToolDocuments:
         documents = build_tool_documents("/ledgerline", _LEDGER, tools, is_enabled=True)
 
         assert [doc["_id"] for doc in documents] == [
-            tool_document_id("/ledgerline", "search"),
-            tool_document_id("/ledgerline", "lock_period"),
+            "/ledgerline::search",
+            "/ledgerline::lock_period",
         ]
         text = documents[0]["text_for_embedding"]
         assert text.startswith("search Search records Parameters: query, limit")
@@ -117,10 +108,10 @@ class TestKeywordScore:
     def test_name_outweighs_description_outweighs_server(self):
         doc = build_tool_documents("/ledgerline", _LEDGER, _LEDGER["tool_list"][1:], True)[0]
 
-        assert tool_keyword_score(doc, ["lock"]) == 3.0 + 2.0
-        assert tool_keyword_score(doc, ["accounting"]) == 2.0 + 1.0
-        assert tool_keyword_score(doc, ["ledgerline"]) == 1.5
-        assert tool_keyword_score(doc, ["weather"]) == 0.0
+        assert _tool_keyword_score(doc, ["lock"]) == 3.0 + 2.0
+        assert _tool_keyword_score(doc, ["accounting"]) == 2.0 + 1.0
+        assert _tool_keyword_score(doc, ["ledgerline"]) == 1.5
+        assert _tool_keyword_score(doc, ["weather"]) == 0.0
 
 
 class TestRankToolDocuments:
@@ -159,7 +150,10 @@ class TestRankToolDocuments:
     def test_equal_keyword_scores_do_not_rank_by_storage_order(self):
         """Every copy matches "search" equally, so similarity has to decide."""
         documents = [
-            {"_id": f"/s{i}#search", "tool_name": "search", "embedding": [1.0, float(i)]}
+            {
+                **build_tool_documents(f"/s{i}", {}, [{"name": "search"}], True)[0],
+                "embedding": [1.0, float(i)],
+            }
             for i in range(20)
         ]
 
@@ -169,27 +163,21 @@ class TestRankToolDocuments:
         assert first == second
         assert first[0]["similarity_score"] == 1.0
 
-    def test_legacy_fusion_ranks_the_same_way(self, monkeypatch):
-        monkeypatch.setattr(settings, "search_fusion_method", "legacy")
-
-        results = _rank_tool_documents(self._docs(), [0.0, 1.0], [], limit=1)
-
-        assert results[0]["tool_name"] == "lock_period"
-        assert 0.0 <= results[0]["relevance_score"] <= 1.0
-
 
 class TestSearchScope:
     @pytest.mark.parametrize(
         ("entity_types", "expected"),
         [(None, True), (["mcp_server", "tool"], True), (["tool"], True), (["mcp_server"], False)],
     )
-    def test_tools_come_from_documents_only_when_asked_for(self, entity_types, expected):
-        assert _searches_tool_documents(entity_types) is expected
+    @pytest.mark.asyncio
+    async def test_tools_come_from_documents_only_when_asked_for(self, entity_types, expected):
+        assert await _repo(_tool_collection())._uses_tool_documents(entity_types) is expected
 
-    def test_switched_off_never_uses_tool_documents(self, monkeypatch):
+    @pytest.mark.asyncio
+    async def test_switched_off_never_uses_tool_documents(self, monkeypatch):
         monkeypatch.setattr(settings, "search_tool_documents_enabled", False)
 
-        assert _searches_tool_documents(None) is False
+        assert await _repo(_tool_collection())._uses_tool_documents(None) is False
 
 
 class TestSyncToolDocuments:
@@ -201,7 +189,6 @@ class TestSyncToolDocuments:
                 "_id": current[0]["_id"],
                 "content_hash": current[0]["content_hash"],
                 "embedding": [7],
-                "embedding_metadata": embedding_config.get_embedding_metadata(),
             },
             {"_id": current[1]["_id"], "content_hash": "stale", "embedding": [8]},
         ]
@@ -222,12 +209,10 @@ class TestSyncToolDocuments:
         )
 
     @pytest.mark.asyncio
-    async def test_a_vector_from_another_model_of_the_same_size_is_replaced(self):
+    async def test_a_vector_from_another_model_of_the_same_size_is_replaced(self, monkeypatch):
         current = build_tool_documents("/peoplehub", _PEOPLE, _PEOPLE["tool_list"], True)
-        metadata = {**embedding_config.get_embedding_metadata(), "model": "another-model"}
-        collection = _tool_collection(
-            [{**current[0], "embedding": [7], "embedding_metadata": metadata}]
-        )
+        collection = _tool_collection([{**current[0], "embedding": [7]}])
+        monkeypatch.setattr(embedding_config.settings, "embeddings_model_name", "another-model")
         repo = _repo(collection)
         repo._embed_texts = AsyncMock(return_value=[[9.0]])
 
@@ -258,13 +243,18 @@ class TestSyncToolDocuments:
         assert "Failed to index tool documents for server '/ledgerline'" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_switched_off_writes_nothing(self, monkeypatch):
+    async def test_switched_off_writes_nothing_and_drops_what_was_stored(self, monkeypatch):
         monkeypatch.setattr(settings, "search_tool_documents_enabled", False)
         collection = _tool_collection()
 
-        await _repo(collection)._sync_tool_documents("/ledgerline", _LEDGER, [], True)
+        await _repo(collection)._sync_tool_documents(
+            "/ledgerline", _LEDGER, _LEDGER["tool_list"], True
+        )
 
-        collection.find.assert_not_called()
+        collection.bulk_write.assert_not_awaited()
+        collection.delete_many.assert_awaited_once_with(
+            {"server_path": "/ledgerline", "_id": {"$nin": []}}
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("unchanged_server", [False, True])
@@ -326,18 +316,6 @@ class TestClientSideSearch:
         ]
         assert results["servers"][0]["path"] == "/ledgerline"
 
-    @pytest.mark.asyncio
-    async def test_without_tool_documents_tools_are_lifted_from_server_hits(self):
-        repo = self._repo_with_server([])
-
-        results = await repo._client_side_search(
-            "lock period", [1.0, 0.0], ["mcp_server", "tool"], 10
-        )
-
-        assert [(t["server_path"], t["tool_name"]) for t in results["tools"]] == [
-            ("/ledgerline", "lock_period")
-        ]
-
 
 class TestUpgradeFromAnIndexWithoutToolDocuments:
     """Only servers indexed since the upgrade have tool documents."""
@@ -375,13 +353,6 @@ class TestUpgradeFromAnIndexWithoutToolDocuments:
         repo._collection.find.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_a_failed_check_keeps_tools_from_server_hits(self):
-        repo = self._repo_with_servers(["/peoplehub"])
-        repo._tool_collection.distinct.side_effect = RuntimeError("db down")
-
-        assert await repo._uses_tool_documents(None) is False
-
-    @pytest.mark.asyncio
     async def test_a_search_keeps_the_tools_of_servers_that_are_waiting(self):
         documents = build_tool_documents("/peoplehub", _PEOPLE, _PEOPLE["tool_list"], True)
         documents[0]["embedding"] = [1.0, 0.0]
@@ -396,28 +367,6 @@ class TestUpgradeFromAnIndexWithoutToolDocuments:
 
 
 class TestVectorSearchTools:
-    @pytest.mark.asyncio
-    async def test_a_backend_without_vector_search_falls_back_to_client_side(self):
-        collection = _tool_collection()
-        collection.aggregate = MagicMock(side_effect=RuntimeError("$search is not supported"))
-
-        with pytest.raises(RuntimeError, match=r"\$search"):
-            await _repo(collection)._vector_search_tools([1.0], [], 6, {})
-
-    @pytest.mark.asyncio
-    async def test_other_errors_fall_back_to_tools_from_server_hits(self):
-        collection = _tool_collection()
-        collection.aggregate = MagicMock(side_effect=RuntimeError("connection reset"))
-
-        assert await _repo(collection)._vector_search_tools([1.0], [], 6, {}) is None
-
-    @pytest.mark.asyncio
-    async def test_no_candidates_falls_back_to_tools_from_server_hits(self):
-        collection = _tool_collection()
-        collection.aggregate = MagicMock(return_value=_cursor([]))
-
-        assert await _repo(collection)._vector_search_tools([1.0], [], 6, {}) is None
-
     @pytest.mark.asyncio
     async def test_keywords_rerank_the_vector_candidates_without_a_query_of_their_own(self):
         """A capped, unsorted keyword query would add an arbitrary set of tools."""

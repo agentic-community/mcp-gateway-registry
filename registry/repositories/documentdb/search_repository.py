@@ -25,11 +25,8 @@ from ...utils.vector import cosine_similarity
 from ..interfaces import SearchRepositoryBase
 from .client import get_collection_name, get_documentdb_client
 from .tool_search import (
-    TOOL_ENTITY_TYPE,
     build_tool_documents,
     format_tool_result,
-    tool_collection_name,
-    tool_keyword_score,
 )
 
 logger = logging.getLogger(__name__)
@@ -100,7 +97,7 @@ REINDEX_NO_EMBEDDING_ERROR: str = (
 # so the record existing is not enough. $nin with None also excludes a missing field.
 HAS_VECTOR_FILTER: dict[str, Any] = {"embedding": {"$nin": [None, []]}}
 
-# How long to wait before checking again whether every server has tool documents.
+# How often to check whether every server has tool documents, until they all do.
 TOOL_DOCUMENTS_RECHECK_SECONDS: float = 30.0
 
 
@@ -695,31 +692,21 @@ def _normalize_scores(
     return normalized
 
 
-def _searches_tool_documents(
-    entity_types: list[str] | None,
-) -> bool:
-    """Return True if a search should rank tools from their own documents.
-
-    An unscoped search returns tools today, so it searches tool documents too. A
-    search scoped to other types (only servers, say) keeps lifting tools out of
-    server hits, as before.
-    """
-    if not settings.search_tool_documents_enabled:
-        return False
-    return entity_types is None or TOOL_ENTITY_TYPE in entity_types
-
-
-def _is_same_embedding_model(
-    stored: dict[str, Any] | None,
-    current: dict[str, Any],
-) -> bool:
-    """Return True if a stored vector was made by the current embedding model.
-
-    Two models can share a vector size, and so a collection, but their vectors
-    cannot be compared with each other.
-    """
-    stored = stored or {}
-    return all(stored.get(key) == current.get(key) for key in ("provider", "model"))
+def _tool_keyword_score(
+    document: dict[str, Any],
+    query_tokens: list[str],
+) -> float:
+    """Score a tool document on keyword overlap, its own name counting most."""
+    score = 0.0
+    if _tokens_match_text(query_tokens, document["tool_name"]):
+        score += 3.0
+    if _tokens_match_text(query_tokens, document["description"]):
+        score += 2.0
+    if _tokens_match_text(query_tokens, f"{document['server_path']} {document['server_name']}"):
+        score += 1.5
+    if any(_tokens_match_text(query_tokens, tag) for tag in document["server_tags"]):
+        score += 1.0
+    return score
 
 
 def _rank_tool_documents(
@@ -728,67 +715,24 @@ def _rank_tool_documents(
     query_tokens: list[str],
     limit: int,
 ) -> list[dict[str, Any]]:
-    """Rank tool documents by their own vector and keyword scores.
-
-    Each tool is scored against the query directly, the same way servers are:
-    cosine similarity of its vector, and keyword overlap with its name,
-    description and server. The two rankings are fused with the configured
-    method, then the best ``limit`` tools are returned as search results.
-
-    Args:
-        documents: Candidate tool documents.
-        query_embedding: The query's vector.
-        query_tokens: Tokenized query.
-        limit: How many tools to return.
-
-    Returns:
-        Tool results, best first, shaped like tools lifted from a server hit.
-    """
-    similarity: dict[str, float] = {}
-    vector_scored: list[tuple[dict, float]] = []
-    keyword_scored: list[tuple[dict, float]] = []
-    for doc in documents:
-        embedding = doc.get("embedding")
-        if embedding:
-            score = cosine_similarity(query_embedding, embedding)
-            similarity[doc["_id"]] = score
-            vector_scored.append((doc, score))
-        keyword = tool_keyword_score(doc, query_tokens)
-        doc["text_boost"] = keyword
-        if keyword > 0:
-            keyword_scored.append((doc, keyword))
-
-    # Many tools share a keyword score, and rank fusion turns the order of ties into
-    # a score. Break them by similarity, then id, not by the order tools were stored.
-    vector_scored.sort(key=lambda item: (-item[1], item[0]["_id"]))
-    keyword_scored.sort(
-        key=lambda item: (-item[1], -similarity.get(item[0]["_id"], -1.0), item[0]["_id"])
+    """Return the best tools by vector similarity and keyword overlap, rank-fused."""
+    similarity = {
+        doc["_id"]: cosine_similarity(query_embedding, doc["embedding"])
+        for doc in documents
+        if doc["embedding"]
+    }
+    keyword = {doc["_id"]: _tool_keyword_score(doc, query_tokens) for doc in documents}
+    # Many tools share a keyword score. The second sort keeps the first one's order,
+    # so ties go to the more similar tool, not to the one stored first.
+    documents = sorted(documents, key=lambda d: (-similarity.get(d["_id"], -1.0), d["_id"]))
+    by_keyword = sorted(documents, key=lambda d: -keyword[d["_id"]])
+    fused = _reciprocal_rank_fusion(
+        [doc for doc in documents if doc["_id"] in similarity],
+        [doc for doc in by_keyword if keyword[doc["_id"]] > 0],
     )
-
-    if settings.search_fusion_method == "rrf":
-        fused = _reciprocal_rank_fusion(
-            [doc for doc, _ in vector_scored],
-            [doc for doc, _ in keyword_scored],
-        )
-        ranked = _normalize_scores(fused, limit)
-    else:
-        scores: dict[str, float] = {}
-        by_id: dict[str, dict] = {}
-        for doc, vector_score in vector_scored:
-            scores[doc["_id"]] = (vector_score + 1.0) / 2.0 + doc["text_boost"] * 0.1
-            by_id[doc["_id"]] = doc
-        for doc, keyword in keyword_scored:
-            if doc["_id"] not in scores:
-                scores[doc["_id"]] = keyword * 0.1
-                by_id[doc["_id"]] = doc
-        ranked = sorted(
-            ((by_id[doc_id], min(1.0, max(0.0, score))) for doc_id, score in scores.items()),
-            key=lambda item: item[1],
-            reverse=True,
-        )
-
     return [
-        format_tool_result(doc, score, similarity.get(doc["_id"])) for doc, score in ranked[:limit]
+        format_tool_result(doc, score, similarity.get(doc["_id"]))
+        for doc, score in _normalize_scores(fused, limit)[:limit]
     ]
 
 
@@ -1400,7 +1344,6 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
         self._embedding_model = None
         self._embedding_unavailable: bool = False
         self._doc_count_cache: int | None = None
-        self._tool_collection: AsyncIOMotorCollection | None = None
         self._tool_documents_complete: bool = False
         self._tool_documents_next_check: float = 0.0
 
@@ -1412,27 +1355,28 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
         return self._collection
 
     async def _get_tool_collection(self) -> AsyncIOMotorCollection:
-        """Get the tool-document collection, in the same database as the main one."""
-        if getattr(self, "_tool_collection", None) is None:
-            collection = await self._get_collection()
-            self._tool_collection = collection.database[
-                tool_collection_name(settings.embeddings_model_dimensions)
-            ]
-        return self._tool_collection
+        """Get the tool-document collection.
+
+        It is separate because DocumentDB picks the k nearest documents before
+        filtering, so tools would crowd servers and agents out of those k.
+        """
+        collection = await self._get_collection()
+        name = f"mcp_tool_embeddings_{settings.embeddings_model_dimensions}"
+        return collection.database[get_collection_name(name)]
 
     async def _servers_without_tool_documents(self) -> list[str]:
         """Return the paths of indexed servers that have tools but no tool documents."""
-        main_collection = await self._get_collection()
+        collection = await self._get_collection()
         tool_collection = await self._get_tool_collection()
         documented = set(await tool_collection.distinct("server_path"))
-        servers = await main_collection.find(
+        servers = await collection.find(
             {
                 "entity_type": "mcp_server",
                 "tools": {"$elemMatch": {"name": {"$nin": [None, ""]}}},
             },
             {"_id": 1},
         ).to_list(length=None)
-        return sorted(server["_id"] for server in servers if server["_id"] not in documented)
+        return [server["_id"] for server in servers if server["_id"] not in documented]
 
     async def _uses_tool_documents(
         self,
@@ -1440,66 +1384,28 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
     ) -> bool:
         """Return True if this search should rank tools from their own documents.
 
-        Startup does not re-index the catalog, so after an upgrade only servers
-        indexed since then have tool documents. Ranking those alone would drop
-        every other server's tools from the results. Until all servers have them,
-        tools are lifted out of server hits as before.
-
-        Once complete, the check is not repeated for the life of the process,
-        because index_server writes the documents of every server it indexes.
+        Startup does not re-index the catalog, so after an upgrade most servers have
+        no tool documents. Until all of them do, using the documents would hide the
+        other servers' tools.
         """
-        if not _searches_tool_documents(entity_types):
+        if not settings.search_tool_documents_enabled:
+            return False
+        if entity_types is not None and "tool" not in entity_types:
             return False
         if self._tool_documents_complete:
             return True
         if time.monotonic() < self._tool_documents_next_check:
             return False
         self._tool_documents_next_check = time.monotonic() + TOOL_DOCUMENTS_RECHECK_SECONDS
-        try:
-            waiting = await self._servers_without_tool_documents()
-        except Exception as e:
-            logger.warning(f"Could not check tool documents; using tools from server hits: {e}")
-            return False
+        waiting = await self._servers_without_tool_documents()
         if waiting:
             logger.warning(
-                "%d servers have no tool search documents yet, so tools are ranked from "
-                "server hits. Re-index the paths listed by GET /api/admin/embeddings/missing.",
+                "%d servers have no tool search documents yet. Until they are re-indexed "
+                "(see GET /api/admin/embeddings/missing), tools are ranked from server hits.",
                 len(waiting),
             )
-            return False
-        self._tool_documents_complete = True
-        return True
-
-    async def _embed_tool_documents(
-        self,
-        documents: list[dict[str, Any]],
-    ) -> int:
-        """Set each document's embedding in one batch call; return how many got one.
-
-        If the batch fails, each document is retried on its own (trimmed when
-        long), so one oversized tool cannot leave its whole server without
-        vectors. A document whose embedding still fails is stored without one,
-        and keyword search still finds it.
-        """
-        if not documents:
-            return 0
-        texts = [doc["text_for_embedding"] for doc in documents]
-        vectors = await self._embed_texts(
-            texts, context=f"{len(texts)} tool documents", latch_unavailable=False
-        )
-        if vectors is None:
-            vectors = [
-                await self._embed_with_trim_retry(
-                    EmbeddingText(head=[doc["text_for_embedding"]]),
-                    context=f"tool {doc['_id']!r}",
-                )
-                for doc in documents
-            ]
-        metadata = embedding_config.get_embedding_metadata()
-        for doc, vector in zip(documents, vectors, strict=True):
-            doc["embedding"] = vector or []
-            doc["embedding_metadata"] = metadata
-        return sum(1 for doc in documents if doc["embedding"])
+        self._tool_documents_complete = not waiting
+        return self._tool_documents_complete
 
     async def _sync_tool_documents(
         self,
@@ -1508,122 +1414,53 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
         tools: list[dict[str, Any]],
         is_enabled: bool,
     ) -> None:
-        """Write a server's tool documents, reusing vectors whose text is unchanged.
+        """Make a server's tool documents match the server, embedding only changed tools.
 
-        Every document is rewritten, so the enabled flag, status, schema and
-        annotations always match the server; only tools whose embedded text or
-        embedding model changed are embedded again. Tools the server no longer has are deleted.
-
-        Failures are logged, not raised. Tool documents are derived from the
-        server record, the next index_server call rebuilds them, and while they
-        are missing, search ranks tools inside server hits as before.
-
-        While tool documents are switched off, nothing is written or embedded,
-        but documents left from when they were on still get the server's
-        enabled flag and status. Otherwise a server enabled or disabled in that
-        time would keep its old flag in search once they are switched back on.
+        With the setting off they are deleted, so stale ones cannot return with it.
+        Failures are logged: the server itself is indexed, and is listed as missing.
         """
         if not settings.search_tool_documents_enabled:
-            await self._update_tool_document_state(server_path, server_info, is_enabled)
-            return
-        started = time.perf_counter()
+            tools = []
         try:
             collection = await self._get_tool_collection()
             documents = build_tool_documents(server_path, server_info, tools, is_enabled)
             stored = await collection.find(
-                {"server_path": server_path},
-                {"content_hash": 1, "embedding": 1, "embedding_metadata": 1},
+                {"server_path": server_path}, {"content_hash": 1, "embedding": 1}
             ).to_list(length=None)
-            stored_by_id = {doc["_id"]: doc for doc in stored}
-            metadata = embedding_config.get_embedding_metadata()
-            to_embed: list[dict[str, Any]] = []
+            vectors = {(doc["_id"], doc["content_hash"]): doc["embedding"] for doc in stored}
             for doc in documents:
-                previous = stored_by_id.get(doc["_id"])
-                if (
-                    previous
-                    and previous.get("content_hash") == doc["content_hash"]
-                    and previous.get("embedding")
-                    and _is_same_embedding_model(previous.get("embedding_metadata"), metadata)
-                ):
-                    doc["embedding"] = previous["embedding"]
-                    doc["embedding_metadata"] = metadata
-                else:
-                    to_embed.append(doc)
-            embedded = await self._embed_tool_documents(to_embed)
+                doc["embedding"] = vectors.get((doc["_id"], doc["content_hash"])) or []
+            await self._embed_tool_documents([doc for doc in documents if not doc["embedding"]])
             if documents:
                 await collection.bulk_write(
-                    [ReplaceOne({"_id": doc["_id"]}, doc, upsert=True) for doc in documents],
-                    ordered=False,
+                    [ReplaceOne({"_id": doc["_id"]}, doc, upsert=True) for doc in documents]
                 )
             kept_ids = [doc["_id"] for doc in documents]
             await collection.delete_many({"server_path": server_path, "_id": {"$nin": kept_ids}})
-            logger.info(
-                "Indexed %d tool documents for server '%s' (%d embedded, %d reused) in %.2fs",
-                len(documents),
-                server_path,
-                embedded,
-                len(documents) - len(to_embed),
-                time.perf_counter() - started,
-            )
         except Exception as e:
-            # Broad on purpose (see the docstring): server indexing must not fail
-            # because its derived tool documents could not be written.
             logger.error(
-                f"Failed to index tool documents for server '{server_path}': {e}",
-                exc_info=True,
+                f"Failed to index tool documents for server '{server_path}': {e}", exc_info=True
             )
 
-    async def _update_tool_document_state(
+    async def _embed_tool_documents(
         self,
-        server_path: str,
-        server_info: dict[str, Any],
-        is_enabled: bool,
+        documents: list[dict[str, Any]],
     ) -> None:
-        """Copy a server's enabled flag and status onto its existing tool documents."""
-        try:
-            collection = await self._get_tool_collection()
-            result = await collection.update_many(
-                {"server_path": server_path},
-                {
-                    "$set": {
-                        "is_enabled": is_enabled,
-                        "status": server_info.get("status", "active"),
-                    }
-                },
-            )
-            if result.modified_count:
-                logger.info(
-                    f"Updated the state of {result.modified_count} tool documents "
-                    f"for '{server_path}' while tool documents are off"
+        """Embed tools in one batch, or one by one if one of them breaks the batch."""
+        if not documents:
+            return
+        texts = [doc["text_for_embedding"] for doc in documents]
+        vectors = await self._embed_texts(
+            texts, context=f"{len(texts)} tool documents", latch_unavailable=False
+        )
+        for i, doc in enumerate(documents):
+            doc["embedding"] = (
+                vectors[i]
+                if vectors
+                else await self._embed_with_trim_retry(
+                    EmbeddingText(head=[texts[i]]), context=f"tool {doc['_id']!r}"
                 )
-        except Exception as e:
-            # Broad on purpose, as in _sync_tool_documents.
-            logger.error(
-                f"Failed to update tool document state for '{server_path}': {e}",
-                exc_info=True,
             )
-
-    async def _remove_tool_documents(
-        self,
-        server_path: str,
-    ) -> bool:
-        """Delete every tool document of a server; return False if the delete failed.
-
-        Runs whatever the setting says, so documents written while it was on do
-        not outlive their server after it is switched off.
-        """
-        try:
-            collection = await self._get_tool_collection()
-            result = await collection.delete_many({"server_path": server_path})
-        except Exception as e:
-            logger.error(
-                f"Failed to remove tool documents for '{server_path}': {e}",
-                exc_info=True,
-            )
-            return False
-        if result.deleted_count:
-            logger.info(f"Removed {result.deleted_count} tool documents for '{server_path}'")
-        return True
 
     async def _vector_search_tools(
         self,
@@ -1631,19 +1468,11 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
         query_tokens: list[str],
         limit: int,
         status_filter: dict,
-    ) -> list[dict[str, Any]] | None:
-        """Rank tool documents found by DocumentDB vector search.
+    ) -> list[dict[str, Any]]:
+        """Rank the tools nearest to the query, on backends with vector search.
 
-        Keyword overlap re-ranks the vector candidates rather than adding its own.
-        A separate keyword query would have to be capped, and without a score to
-        sort on it returns the first matches in storage order: among thousands of
-        tools sharing a word such as "search", an arbitrary set, any of which rank
-        fusion could lift into the results.
-
-        Returns None when there is nothing to rank, such as before the tool
-        documents are built, so the caller falls back to tools from server hits.
-        An error from a backend without vector search is raised, so search()
-        falls back to the client-side path, which ranks tool documents itself.
+        Keywords only rerank these candidates. A keyword query would need a cap, and
+        would fill it in storage order when many tools share a word like "search".
         """
         k_candidates = min(
             limit * settings.vector_search_overrequest,
@@ -1660,43 +1489,11 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                         "efSearch": settings.vector_search_ef_search,
                     }
                 }
-            }
+            },
+            {"$match": status_filter},
         ]
-        if status_filter:
-            pipeline.append({"$match": status_filter})
-        try:
-            collection = await self._get_tool_collection()
-            documents = await collection.aggregate(pipeline).to_list(length=k_candidates)
-        except Exception as e:
-            if "vectorSearch" in str(e) or "$search" in str(e):
-                raise
-            logger.warning(f"Tool document search failed; using tools from server hits: {e}")
-            return None
-        if not documents:
-            return None
-        return _rank_tool_documents(documents, query_embedding, query_tokens, limit)
-
-    async def _client_side_search_tools(
-        self,
-        query_embedding: list[float],
-        query_tokens: list[str],
-        limit: int,
-        status_filter: dict,
-    ) -> list[dict[str, Any]] | None:
-        """Rank every tool document in Python, for backends without vector search.
-
-        Returns None when there are no tool documents or they cannot be read, so
-        the caller falls back to tools from server hits.
-        """
-        try:
-            collection = await self._get_tool_collection()
-            documents = await collection.find(status_filter or {}).to_list(length=None)
-        except Exception as e:
-            logger.warning(f"Tool document search failed; using tools from server hits: {e}")
-            return None
-        if not documents:
-            return None
-        logger.info("Client-side tool search: ranking %d tool documents", len(documents))
+        collection = await self._get_tool_collection()
+        documents = await collection.aggregate(pipeline).to_list(length=k_candidates)
         return _rank_tool_documents(documents, query_embedding, query_tokens, limit)
 
     async def _cached_doc_count(self) -> int:
@@ -2015,8 +1812,6 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                 # Content unchanged and embedding exists; just update is_enabled if needed
                 if existing.get("is_enabled") != is_enabled:
                     await collection.update_one({"_id": path}, {"$set": {"is_enabled": is_enabled}})
-                # Tool documents keep their own hashes, so this re-embeds only
-                # tools that changed, and builds any that are missing.
                 await self._sync_tool_documents(path, server_info, searchable_tools, is_enabled)
                 return True
 
@@ -2059,15 +1854,14 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
             "indexed_at": server_info.get("updated_at", server_info.get("registered_at")),
         }
 
+        await self._sync_tool_documents(path, server_info, searchable_tools, is_enabled)
         try:
             await collection.replace_one({"_id": path}, doc, upsert=True)
             logger.info(f"Indexed server '{server_info.get('server_name')}' for search")
-            stored = True
+            return bool(embedding)
         except Exception as e:
             logger.error(f"Failed to index server in search: {e}", exc_info=True)
-            stored = False
-        await self._sync_tool_documents(path, server_info, searchable_tools, is_enabled)
-        return stored and bool(embedding)
+            return False
 
     async def index_agent(
         self,
@@ -2586,13 +2380,11 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
         self,
         path: str,
     ) -> bool:
-        """Remove entity from search index, with a server's tool documents.
+        """Remove entity from search index, with its tool documents if it is a server.
 
         Returns:
             True if removal succeeded (including idempotent not-found).
-            False if removal failed, so the caller retries before deleting the
-            source record; tool documents left behind would keep a deleted
-            server's tools in search.
+            False if removal failed.
         """
         collection = await self._get_collection()
 
@@ -2602,11 +2394,12 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                 logger.info(f"Removed entity '{path}' from search index")
             else:
                 logger.warning(f"Entity '{path}' not found in search index")
+            tool_collection = await self._get_tool_collection()
+            await tool_collection.delete_many({"server_path": path})
+            return True
         except Exception as e:
             logger.error(f"Failed to remove entity from search index: {e}", exc_info=True)
             return False
-        # Any path may be a server; for other entities this deletes nothing.
-        return await self._remove_tool_documents(path)
 
     async def find_missing_embeddings(self) -> dict[str, Any]:
         """Find documents in source collections that have no embedding indexed.
@@ -3090,13 +2883,6 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
 
             tool_count = 0
             tool_limit = _tool_extraction_limit(max_results)
-            tool_results = (
-                await self._client_side_search_tools(
-                    query_embedding, query_tokens, tool_limit, status_filter
-                )
-                if await self._uses_tool_documents(entity_types)
-                else None
-            )
 
             for doc, relevance_score in selected:
                 entity_type = doc.get("entity_type")
@@ -3135,9 +2921,7 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
 
                     server_path = doc.get("path", "")
                     server_name = doc.get("name", "")
-                    # Tools ranked by their own documents replace the lifted ones.
-                    lifted_tools = matching_tools if tool_results is None else []
-                    for tool in lifted_tools:
+                    for tool in matching_tools:
                         if tool_count >= tool_limit:
                             break
                         tool_name = tool.get("tool_name", "")
@@ -3212,8 +2996,12 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                 else:
                     grouped_results["custom"].append(_format_custom_result(doc, relevance_score))
 
-            if tool_results is not None:
-                grouped_results["tools"] = tool_results
+            if await self._uses_tool_documents(entity_types):
+                tool_collection = await self._get_tool_collection()
+                documents = await tool_collection.find(status_filter).to_list(length=None)
+                grouped_results["tools"] = _rank_tool_documents(
+                    documents, query_embedding, query_tokens, tool_limit
+                )
 
             _attach_similarity_scores(grouped_results, selected, query_embedding)
 
@@ -3721,21 +3509,6 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                 results, keyword_results, exact_results = [], [], []
             result_ids: set[str] = {doc.get("_id") for doc in results}
 
-            # Tools ranked by their own documents, or None to lift them out of
-            # server hits. Run after the main query rather than beside it: on a
-            # backend without vector search that query has already raised, and
-            # the client-side fallback ranks tool documents itself.
-            tool_results = (
-                await self._vector_search_tools(
-                    query_embedding,
-                    query_tokens,
-                    _tool_extraction_limit(max_results),
-                    status_filter,
-                )
-                if wants_tools
-                else None
-            )
-
             # Survivors versus the requested candidates. A low ratio means the
             # post-filters ate the search budget and recall is being lost before
             # ranking even starts, which is invisible without this line.
@@ -3926,9 +3699,7 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
 
                     server_path = doc.get("path", "")
                     server_name = doc.get("name", "")
-                    # Tools ranked by their own documents replace the lifted ones.
-                    lifted_tools = matching_tools if tool_results is None else []
-                    for tool in lifted_tools:
+                    for tool in matching_tools:
                         if tool_count >= tool_limit:
                             break
                         tool_name = tool.get("tool_name", "")
@@ -4006,8 +3777,10 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                     # the schema-driven UI renders attributes from the descriptor.
                     grouped_results["custom"].append(_format_custom_result(doc, relevance_score))
 
-            if tool_results is not None:
-                grouped_results["tools"] = tool_results
+            if wants_tools:
+                grouped_results["tools"] = await self._vector_search_tools(
+                    query_embedding, query_tokens, tool_limit, status_filter
+                )
 
             _attach_similarity_scores(grouped_results, selected_results, query_embedding)
 

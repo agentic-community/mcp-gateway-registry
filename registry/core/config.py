@@ -490,11 +490,8 @@ class Settings(BaseSettings):
         ),
     )
 
-    # Index every model-visible MCP tool as its own search document, embedded
-    # with its server's name, description and tags, and rank tools by their own
-    # vector and keyword score. Off: tools are found only through their server's
-    # hit and ranked by keyword overlap, as before. Tool documents live in their
-    # own collection, so server, agent and skill search is unchanged either way.
+    # Index each model-visible MCP tool as its own search document and rank tools by
+    # their own score. Off: tools are found only through their server's hit.
     search_tool_documents_enabled: bool = True
 
     # Debug aid: log the raw user search query. Off by default because a query is
