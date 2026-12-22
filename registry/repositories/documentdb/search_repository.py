@@ -758,8 +758,12 @@ def _rank_tool_documents(
         if keyword > 0:
             keyword_scored.append((doc, keyword))
 
-    vector_scored.sort(key=lambda item: item[1], reverse=True)
-    keyword_scored.sort(key=lambda item: item[1], reverse=True)
+    # Many tools share a keyword score, and rank fusion turns the order of ties into
+    # a score. Break them by similarity, then id, not by the order tools were stored.
+    vector_scored.sort(key=lambda item: (-item[1], item[0]["_id"]))
+    keyword_scored.sort(
+        key=lambda item: (-item[1], -similarity.get(item[0]["_id"], -1.0), item[0]["_id"])
+    )
 
     if settings.search_fusion_method == "rrf":
         fused = _reciprocal_rank_fusion(

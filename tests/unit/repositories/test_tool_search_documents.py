@@ -156,6 +156,19 @@ class TestRankToolDocuments:
             ("/ledgerline", "search"),
         ]
 
+    def test_equal_keyword_scores_do_not_rank_by_storage_order(self):
+        """Every copy matches "search" equally, so similarity has to decide."""
+        documents = [
+            {"_id": f"/s{i}#search", "tool_name": "search", "embedding": [1.0, float(i)]}
+            for i in range(20)
+        ]
+
+        first = _rank_tool_documents(documents, [1.0, 0.0], ["search"], 5)
+        second = _rank_tool_documents(documents[::-1], [1.0, 0.0], ["search"], 5)
+
+        assert first == second
+        assert first[0]["similarity_score"] == 1.0
+
     def test_legacy_fusion_ranks_the_same_way(self, monkeypatch):
         monkeypatch.setattr(settings, "search_fusion_method", "legacy")
 
