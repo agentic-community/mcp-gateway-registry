@@ -149,6 +149,8 @@ This ensures the API returns meaningful 0-1 scores that the UI can display as pe
 
 ### 3b. Tool Scoring
 
+This section covers `matching_tools` inside server results. With tool search documents on (the default), the top-level `tools[]` is ranked from per-tool documents instead; see [Tools](#tools).
+
 Tools within matched servers are scored independently based on how well their name and description match the query tokens. `_score_tool_relevance()` is the single scorer, and it blends a capped raw score with token coverage:
 
 ```
@@ -454,10 +456,20 @@ Search returns grouped results (up to `max_results` total, distributed across en
 
 ### Tools
 
-- Not indexed separately - extracted from parent server documents
+With `SEARCH_TOOL_DOCUMENTS_ENABLED=true`, the default:
+
+- Each model-visible tool has its own document in `mcp_tool_embeddings_<dimensions>`, embedded from the tool's name, description and parameter names, then its server's name, description and tags. The collection is separate because DocumentDB picks its `k` nearest documents before filtering, so tools would crowd out servers and agents.
+- Tools are ranked by vector similarity and keyword overlap (tool name 3.0, description 2.0, server 1.5, server tag 1.0), always fused with RRF, and keyword ties go to the more similar tool. On DocumentDB, keywords only rerank the vector hits.
+- `index_server()` updates a server's tool documents and re-embeds only tools whose text or embedding model changed. `remove_entity()` deletes them.
+- Until every server with tools has its documents, for example after an upgrade, search uses the behaviour below. `GET /api/admin/embeddings/missing` lists the servers still waiting, and `POST /api/admin/embeddings/reindex` builds their documents.
+
+With the setting off:
+
+- Tools are not indexed separately; they are extracted from parent server documents
 - When a server matches, its tools are checked for keyword matches
 - Top-level `tools[]` array contains full schema (inputSchema)
-- `matching_tools` in server results is a lightweight reference (no schema) carrying `tool_name`, `description`, `relevance_score` and `match_context`, sorted best first
+
+In both cases, `matching_tools` in server results is a lightweight reference (no schema) carrying `tool_name`, `description`, `relevance_score` and `match_context`, sorted best first, scored as in [Tool Scoring](#3b-tool-scoring).
 
 ### Virtual MCP Servers
 

@@ -1420,6 +1420,12 @@ variable "search_exact_term_first_enabled" {
   default     = true
 }
 
+variable "search_tool_documents_enabled" {
+  description = "Index each model-visible MCP tool as its own search document and rank tools by their own vector and keyword score. false finds tools only through their server's search entry, ranked by keyword overlap. Default: true."
+  type        = bool
+  default     = true
+}
+
 variable "skill_frontmatter_validation_enabled" {
   description = "Reject a skill registration (or a URL-changing update) with 400 when the SKILL.md frontmatter name differs from its folder or the registry name, the description is empty, or the MCP Skills extension could not list it. OFF by default. Default: false."
   type        = bool

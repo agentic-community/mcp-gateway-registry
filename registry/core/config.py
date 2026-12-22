@@ -490,6 +490,10 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Index each model-visible MCP tool as its own search document and rank tools by
+    # their own score. Off: tools are found only through their server's hit.
+    search_tool_documents_enabled: bool = True
+
     # Debug aid: log the raw user search query. Off by default because a query is
     # free text a user typed and can contain PII. Turning it on logs the query at
     # INFO in both the registry and mcpgw, and each logs a startup warning so it

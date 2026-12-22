@@ -5,9 +5,11 @@ import json
 import logging
 import math
 import re
+import time
 from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorCollection
+from pymongo import ReplaceOne
 
 from ...core.config import embedding_config, settings
 from ...core.mcp_apps import (
@@ -22,6 +24,10 @@ from ...utils.tool_annotations import stored_tool_annotations
 from ...utils.vector import cosine_similarity
 from ..interfaces import SearchRepositoryBase
 from .client import get_collection_name, get_documentdb_client
+from .tool_search import (
+    build_tool_documents,
+    format_tool_result,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +96,9 @@ REINDEX_NO_EMBEDDING_ERROR: str = (
 # embedding call failed is stored with an empty list (still found by keyword search),
 # so the record existing is not enough. $nin with None also excludes a missing field.
 HAS_VECTOR_FILTER: dict[str, Any] = {"embedding": {"$nin": [None, []]}}
+
+# How often to check whether every server has tool documents, until they all do.
+TOOL_DOCUMENTS_RECHECK_SECONDS: float = 30.0
 
 
 def _reindex_detail(
@@ -681,6 +690,50 @@ def _normalize_scores(
         return above_floor
 
     return normalized
+
+
+def _tool_keyword_score(
+    document: dict[str, Any],
+    query_tokens: list[str],
+) -> float:
+    """Score a tool document on keyword overlap, its own name counting most."""
+    score = 0.0
+    if _tokens_match_text(query_tokens, document["tool_name"]):
+        score += 3.0
+    if _tokens_match_text(query_tokens, document["description"]):
+        score += 2.0
+    if _tokens_match_text(query_tokens, f"{document['server_path']} {document['server_name']}"):
+        score += 1.5
+    if any(_tokens_match_text(query_tokens, tag) for tag in document["server_tags"]):
+        score += 1.0
+    return score
+
+
+def _rank_tool_documents(
+    documents: list[dict[str, Any]],
+    query_embedding: list[float],
+    query_tokens: list[str],
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Return the best tools by vector similarity and keyword overlap, rank-fused."""
+    similarity = {
+        doc["_id"]: cosine_similarity(query_embedding, doc["embedding"])
+        for doc in documents
+        if doc["embedding"]
+    }
+    keyword = {doc["_id"]: _tool_keyword_score(doc, query_tokens) for doc in documents}
+    # Many tools share a keyword score. The second sort keeps the first one's order,
+    # so ties go to the more similar tool, not to the one stored first.
+    documents = sorted(documents, key=lambda d: (-similarity.get(d["_id"], -1.0), d["_id"]))
+    by_keyword = sorted(documents, key=lambda d: -keyword[d["_id"]])
+    fused = _reciprocal_rank_fusion(
+        [doc for doc in documents if doc["_id"] in similarity],
+        [doc for doc in by_keyword if keyword[doc["_id"]] > 0],
+    )
+    return [
+        format_tool_result(doc, score, similarity.get(doc["_id"]))
+        for doc, score in _normalize_scores(fused, limit)[:limit]
+    ]
 
 
 def _score_tool_relevance(
@@ -1291,6 +1344,8 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
         self._embedding_model = None
         self._embedding_unavailable: bool = False
         self._doc_count_cache: int | None = None
+        self._tool_documents_complete: bool = False
+        self._tool_documents_next_check: float = 0.0
 
     async def _get_collection(self) -> AsyncIOMotorCollection:
         """Get DocumentDB collection."""
@@ -1298,6 +1353,148 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
             db = await get_documentdb_client()
             self._collection = db[self._collection_name]
         return self._collection
+
+    async def _get_tool_collection(self) -> AsyncIOMotorCollection:
+        """Get the tool-document collection.
+
+        It is separate because DocumentDB picks the k nearest documents before
+        filtering, so tools would crowd servers and agents out of those k.
+        """
+        collection = await self._get_collection()
+        name = f"mcp_tool_embeddings_{settings.embeddings_model_dimensions}"
+        return collection.database[get_collection_name(name)]
+
+    async def _servers_without_tool_documents(self) -> list[str]:
+        """Return the paths of indexed servers that have tools but no tool documents."""
+        collection = await self._get_collection()
+        tool_collection = await self._get_tool_collection()
+        documented = set(await tool_collection.distinct("server_path"))
+        servers = await collection.find(
+            {
+                "entity_type": "mcp_server",
+                "tools": {"$elemMatch": {"name": {"$nin": [None, ""]}}},
+            },
+            {"_id": 1},
+        ).to_list(length=None)
+        return [server["_id"] for server in servers if server["_id"] not in documented]
+
+    async def _uses_tool_documents(
+        self,
+        entity_types: list[str] | None,
+    ) -> bool:
+        """Return True if this search should rank tools from their own documents.
+
+        Startup does not re-index the catalog, so after an upgrade most servers have
+        no tool documents. Until all of them do, using the documents would hide the
+        other servers' tools.
+        """
+        if not settings.search_tool_documents_enabled:
+            return False
+        if entity_types is not None and "tool" not in entity_types:
+            return False
+        if self._tool_documents_complete:
+            return True
+        if time.monotonic() < self._tool_documents_next_check:
+            return False
+        self._tool_documents_next_check = time.monotonic() + TOOL_DOCUMENTS_RECHECK_SECONDS
+        waiting = await self._servers_without_tool_documents()
+        if waiting:
+            logger.warning(
+                "%d servers have no tool search documents yet. Until they are re-indexed "
+                "(see GET /api/admin/embeddings/missing), tools are ranked from server hits.",
+                len(waiting),
+            )
+        self._tool_documents_complete = not waiting
+        return self._tool_documents_complete
+
+    async def _sync_tool_documents(
+        self,
+        server_path: str,
+        server_info: dict[str, Any],
+        tools: list[dict[str, Any]],
+        is_enabled: bool,
+    ) -> None:
+        """Make a server's tool documents match the server, embedding only changed tools.
+
+        With the setting off they are deleted, so stale ones cannot return with it.
+        Failures are logged: the server itself is indexed, and is listed as missing.
+        """
+        if not settings.search_tool_documents_enabled:
+            tools = []
+        try:
+            collection = await self._get_tool_collection()
+            documents = build_tool_documents(server_path, server_info, tools, is_enabled)
+            stored = await collection.find(
+                {"server_path": server_path}, {"content_hash": 1, "embedding": 1}
+            ).to_list(length=None)
+            vectors = {(doc["_id"], doc["content_hash"]): doc["embedding"] for doc in stored}
+            for doc in documents:
+                doc["embedding"] = vectors.get((doc["_id"], doc["content_hash"])) or []
+            await self._embed_tool_documents([doc for doc in documents if not doc["embedding"]])
+            if documents:
+                await collection.bulk_write(
+                    [ReplaceOne({"_id": doc["_id"]}, doc, upsert=True) for doc in documents]
+                )
+            kept_ids = [doc["_id"] for doc in documents]
+            await collection.delete_many({"server_path": server_path, "_id": {"$nin": kept_ids}})
+        except Exception as e:
+            logger.error(
+                f"Failed to index tool documents for server '{server_path}': {e}", exc_info=True
+            )
+
+    async def _embed_tool_documents(
+        self,
+        documents: list[dict[str, Any]],
+    ) -> None:
+        """Embed tools in one batch, or one by one if one of them breaks the batch."""
+        if not documents:
+            return
+        texts = [doc["text_for_embedding"] for doc in documents]
+        vectors = await self._embed_texts(
+            texts, context=f"{len(texts)} tool documents", latch_unavailable=False
+        )
+        for i, doc in enumerate(documents):
+            doc["embedding"] = (
+                vectors[i]
+                if vectors
+                else await self._embed_with_trim_retry(
+                    EmbeddingText(head=[texts[i]]), context=f"tool {doc['_id']!r}"
+                )
+            )
+
+    async def _vector_search_tools(
+        self,
+        query_embedding: list[float],
+        query_tokens: list[str],
+        limit: int,
+        status_filter: dict,
+    ) -> list[dict[str, Any]]:
+        """Rank the tools nearest to the query, on backends with vector search.
+
+        Keywords only rerank these candidates. A keyword query would need a cap, and
+        would fill it in storage order when many tools share a word like "search".
+        """
+        k_candidates = min(
+            limit * settings.vector_search_overrequest,
+            max(1, settings.vector_search_ef_search // 2),
+        )
+        pipeline: list[dict[str, Any]] = [
+            {
+                "$search": {
+                    "vectorSearch": {
+                        "vector": query_embedding,
+                        "path": "embedding",
+                        "similarity": "cosine",
+                        "k": k_candidates,
+                        "efSearch": settings.vector_search_ef_search,
+                    }
+                }
+            },
+            {"$match": status_filter},
+        ]
+        collection = await self._get_tool_collection()
+        documents = await collection.aggregate(pipeline).to_list(length=k_candidates)
+        return _rank_tool_documents(documents, query_embedding, query_tokens, limit)
 
     async def _cached_doc_count(self) -> int:
         """Total indexed documents, cached for the life of the process.
@@ -1479,37 +1676,7 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
             index_names = [idx["name"] for idx in indexes]
 
             if "embedding_vector_idx" not in index_names:
-                try:
-                    logger.info("Creating HNSW vector index for embeddings...")
-                    await collection.create_index(
-                        [("embedding", "vector")],
-                        name="embedding_vector_idx",
-                        vectorOptions={
-                            "type": "hnsw",
-                            "similarity": "cosine",
-                            "dimensions": settings.embeddings_model_dimensions,
-                            "m": 16,
-                            "efConstruction": 128,
-                        },
-                    )
-                    logger.info("Created HNSW vector index")
-                except Exception as vector_error:
-                    # Check if this is a MongoDB CE error (vectorOptions not supported)
-                    if "vectorOptions" in str(
-                        vector_error
-                    ) or "not valid for an index specification" in str(vector_error):
-                        logger.warning(
-                            "Vector indexes not supported (MongoDB CE detected). "
-                            "Creating regular index on embedding field."
-                        )
-                        # Create a regular index on the embedding field for faster retrieval
-                        await collection.create_index(
-                            [("embedding", 1)], name="embedding_vector_idx"
-                        )
-                        logger.info("Created regular embedding index")
-                    else:
-                        # Re-raise if it's a different error
-                        raise vector_error
+                await self._create_vector_index(collection)
             else:
                 logger.info("Vector index already exists")
 
@@ -1519,6 +1686,58 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
 
         except Exception as e:
             logger.error(f"Failed to initialize search indexes: {e}", exc_info=True)
+
+        if settings.search_tool_documents_enabled:
+            await self._initialize_tool_collection()
+
+    async def _create_vector_index(
+        self,
+        collection: AsyncIOMotorCollection,
+    ) -> None:
+        """Create the HNSW vector index, or a plain index where vectors are unsupported."""
+        try:
+            logger.info(f"Creating HNSW vector index on {collection.name}...")
+            await collection.create_index(
+                [("embedding", "vector")],
+                name="embedding_vector_idx",
+                vectorOptions={
+                    "type": "hnsw",
+                    "similarity": "cosine",
+                    "dimensions": settings.embeddings_model_dimensions,
+                    "m": 16,
+                    "efConstruction": 128,
+                },
+            )
+            logger.info("Created HNSW vector index")
+        except Exception as vector_error:
+            # Check if this is a MongoDB CE error (vectorOptions not supported)
+            if "vectorOptions" in str(
+                vector_error
+            ) or "not valid for an index specification" in str(vector_error):
+                logger.warning(
+                    "Vector indexes not supported (MongoDB CE detected). "
+                    "Creating regular index on embedding field."
+                )
+                # Create a regular index on the embedding field for faster retrieval
+                await collection.create_index([("embedding", 1)], name="embedding_vector_idx")
+                logger.info("Created regular embedding index")
+            else:
+                # Re-raise if it's a different error
+                raise vector_error
+
+    async def _initialize_tool_collection(self) -> None:
+        """Create the tool-document collection's vector and server indexes."""
+        try:
+            collection = await self._get_tool_collection()
+            indexes = await collection.list_indexes().to_list(length=100)
+            index_names = [idx["name"] for idx in indexes]
+            if "embedding_vector_idx" not in index_names:
+                await self._create_vector_index(collection)
+            if "server_path_idx" not in index_names:
+                await collection.create_index([("server_path", 1)], name="server_path_idx")
+                logger.info("Created server_path index for tool documents")
+        except Exception as e:
+            logger.error(f"Failed to initialize tool document indexes: {e}", exc_info=True)
 
     async def index_server(
         self,
@@ -1593,6 +1812,7 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                 # Content unchanged and embedding exists; just update is_enabled if needed
                 if existing.get("is_enabled") != is_enabled:
                     await collection.update_one({"_id": path}, {"$set": {"is_enabled": is_enabled}})
+                await self._sync_tool_documents(path, server_info, searchable_tools, is_enabled)
                 return True
 
         # Flatten metadata into a searchable text field for keyword matching
@@ -1634,6 +1854,7 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
             "indexed_at": server_info.get("updated_at", server_info.get("registered_at")),
         }
 
+        await self._sync_tool_documents(path, server_info, searchable_tools, is_enabled)
         try:
             await collection.replace_one({"_id": path}, doc, upsert=True)
             logger.info(f"Indexed server '{server_info.get('server_name')}' for search")
@@ -2159,7 +2380,7 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
         self,
         path: str,
     ) -> bool:
-        """Remove entity from search index.
+        """Remove entity from search index, with its tool documents if it is a server.
 
         Returns:
             True if removal succeeded (including idempotent not-found).
@@ -2173,6 +2394,8 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                 logger.info(f"Removed entity '{path}' from search index")
             else:
                 logger.warning(f"Entity '{path}' not found in search index")
+            tool_collection = await self._get_tool_collection()
+            await tool_collection.delete_many({"server_path": path})
             return True
         except Exception as e:
             logger.error(f"Failed to remove entity from search index: {e}", exc_info=True)
@@ -2184,7 +2407,8 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
         Compares _id values across mcp_servers, mcp_agents, and agent_skills
         collections against the embeddings collection. A record stored with an
         empty vector (its embedding call failed) counts as missing, so a reindex
-        driven by this list retries it.
+        driven by this list retries it. So does a server whose tools have no
+        search documents, such as one indexed before tool documents existed.
 
         Returns:
             Dictionary with missing list, counts, and summary.
@@ -2201,6 +2425,9 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
         indexed_cursor = embeddings_collection.find(HAS_VECTOR_FILTER, {"_id": 1})
         indexed_docs = await indexed_cursor.to_list(length=None)
         indexed_ids = {doc["_id"] for doc in indexed_docs}
+        without_tool_documents: set[str] = set()
+        if settings.search_tool_documents_enabled:
+            without_tool_documents = set(await self._servers_without_tool_documents())
 
         missing = []
         total_source = 0
@@ -2216,7 +2443,7 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
 
             for doc in source_docs:
                 doc_id = doc["_id"]
-                if doc_id not in indexed_ids:
+                if doc_id not in indexed_ids or doc_id in without_tool_documents:
                     name = doc.get("server_name") or doc.get("name") or doc_id
                     missing.append(
                         {
@@ -2769,6 +2996,13 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                 else:
                     grouped_results["custom"].append(_format_custom_result(doc, relevance_score))
 
+            if await self._uses_tool_documents(entity_types):
+                tool_collection = await self._get_tool_collection()
+                documents = await tool_collection.find(status_filter).to_list(length=None)
+                grouped_results["tools"] = _rank_tool_documents(
+                    documents, query_embedding, query_tokens, tool_limit
+                )
+
             _attach_similarity_scores(grouped_results, selected, query_embedding)
 
             logger.info(
@@ -3189,11 +3423,12 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
 
             default_scope = await self._default_search_scope()
             search_types = [t for t in (entity_types or default_scope) if t != "tool"]
+            wants_tools = await self._uses_tool_documents(entity_types)
 
-            # Nothing searchable (for example entity_types=["tool"], which has no
-            # standalone documents). Skip the vector search rather than paying for
-            # an ANN traversal whose $match can only reject everything.
-            if not search_types:
+            # Nothing searchable (for example entity_types=["tool"] with tool
+            # documents switched off). Skip the vector search rather than paying
+            # for an ANN traversal whose $match can only reject everything.
+            if not search_types and not wants_tools:
                 logger.info("No searchable entity types after filtering; skipping vector search")
                 return await self._lexical_only_search(
                     query,
@@ -3263,11 +3498,15 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                 exact_cursor = collection.find({"$and": conditions}).limit(exact_limit)
                 return await exact_cursor.to_list(length=exact_limit)
 
-            results, keyword_results, exact_results = await asyncio.gather(
-                collection.aggregate(pipeline).to_list(length=k_candidates),
-                _run_keyword_query(),
-                _run_exact_query(),
-            )
+            if search_types:
+                results, keyword_results, exact_results = await asyncio.gather(
+                    collection.aggregate(pipeline).to_list(length=k_candidates),
+                    _run_keyword_query(),
+                    _run_exact_query(),
+                )
+            else:
+                # Only tools were asked for; they come from their own collection.
+                results, keyword_results, exact_results = [], [], []
             result_ids: set[str] = {doc.get("_id") for doc in results}
 
             # Survivors versus the requested candidates. A low ratio means the
@@ -3284,7 +3523,12 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                 (100.0 * k_candidates / doc_count) if doc_count else 0.0,
                 search_types,
             )
-            if doc_count and k_candidates < doc_count * 0.5 and len(results) < max_results:
+            if (
+                search_types
+                and doc_count
+                and k_candidates < doc_count * 0.5
+                and len(results) < max_results
+            ):
                 logger.warning(
                     "Vector search returned %d candidates for max_results=%d while "
                     "k=%d covers only %.1f%% of %d documents. Post-filters are "
@@ -3532,6 +3776,11 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                     # Custom entity types (admin-defined). Generic envelope —
                     # the schema-driven UI renders attributes from the descriptor.
                     grouped_results["custom"].append(_format_custom_result(doc, relevance_score))
+
+            if wants_tools:
+                grouped_results["tools"] = await self._vector_search_tools(
+                    query_embedding, query_tokens, tool_limit, status_filter
+                )
 
             _attach_similarity_scores(grouped_results, selected_results, query_embedding)
 

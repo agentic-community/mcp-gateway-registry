@@ -168,8 +168,15 @@ class TestFindMissingEmbeddings:
         assert HAS_VECTOR_FILTER == {"embedding": {"$nin": [None, []]}}
 
     @pytest.mark.asyncio
-    async def test_record_without_a_vector_is_listed_as_missing(self):
+    @pytest.mark.parametrize(
+        "without_tool_documents,expected",
+        [([], ["/empty-vector"]), (["/ok"], ["/empty-vector", "/ok"])],
+    )
+    async def test_record_without_a_vector_or_tool_documents_is_listed_as_missing(
+        self, without_tool_documents, expected
+    ):
         repo, collection = _repo_with_collection()
+        repo._servers_without_tool_documents = AsyncMock(return_value=without_tool_documents)
         # The has-vector query returns only /ok; /empty-vector has a record with
         # embedding [] that the filter leaves out.
         collection.find = MagicMock(return_value=_cursor([{"_id": "/ok"}]))
@@ -194,6 +201,6 @@ class TestFindMissingEmbeddings:
             result = await repo.find_missing_embeddings()
 
         assert collection.find.call_args.args[0] == HAS_VECTOR_FILTER
-        assert [m["path"] for m in result["missing"]] == ["/empty-vector"]
+        assert [m["path"] for m in result["missing"]] == expected
         assert result["total_indexed"] == 1
         assert result["total_source"] == 2
