@@ -209,6 +209,10 @@ app:
   # ABCASD-S1) in their name, path, tags or metadata first. false restores the
   # previous ranking exactly (issue #2184). ON by default.
   searchExactTermFirstEnabled: true
+  # Index each model-visible MCP tool as its own search document and rank tools by
+  # their own score. false finds tools only through their server's search entry.
+  # ON by default.
+  searchToolDocumentsEnabled: true
   # Registration gate / admission control (issue #809)
   # Calls an external endpoint to approve or deny registrations and updates
   # BEFORE they are persisted. Fail-closed when gate is unreachable.

@@ -307,6 +307,9 @@ module "mcp_gateway" {
   # Search: exact matches for hyphenated and dotted query terms first (issue #2184)
   search_exact_term_first_enabled = var.search_exact_term_first_enabled
 
+  # Search: index each MCP tool as its own search document
+  search_tool_documents_enabled = var.search_tool_documents_enabled
+
   # Registration gate / admission control (issue #809)
   registration_gate_enabled              = var.registration_gate_enabled
   registration_gate_url                  = var.registration_gate_url

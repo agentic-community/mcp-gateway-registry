@@ -547,6 +547,15 @@ tests:
       - failedTemplate:
           errorPattern: "\"SEARCH_LOG_QUERY_TEXT\" is a reserved variable"
 
+  - it: fails when extraEnv contains the tool search document flag (SEARCH_TOOL_DOCUMENTS_ENABLED)
+    set:
+      extraEnv:
+        - name: SEARCH_TOOL_DOCUMENTS_ENABLED
+          value: "false"
+    asserts:
+      - failedTemplate:
+          errorPattern: "\"SEARCH_TOOL_DOCUMENTS_ENABLED\" is a reserved variable"
+
   - it: fails when extraEnv contains a reserved SSRF allowlist name (SSRF_ALLOWED_CIDRS)
     set:
       extraEnv:

@@ -1941,6 +1941,11 @@ module "ecs_service_registry" {
           name  = "SEARCH_EXACT_TERM_FIRST_ENABLED"
           value = tostring(var.search_exact_term_first_enabled)
         },
+        # Search: index each MCP tool as its own search document
+        {
+          name  = "SEARCH_TOOL_DOCUMENTS_ENABLED"
+          value = tostring(var.search_tool_documents_enabled)
+        },
         # Registration gate / admission control (issue #809)
         {
           name  = "REGISTRATION_GATE_ENABLED"
