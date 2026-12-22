@@ -2,14 +2,14 @@
 
 import pytest
 
-from registry.utils.embedding_text import (
-    EmbeddingText,
-    _cut_at_word,
-)
-from registry.utils.embeddings_provider import (
+from common.embeddings_provider import (
     BEDROCK_COHERE_RETRY_MAX_INPUT_CHARS,
     DEFAULT_RETRY_MAX_INPUT_CHARS,
     default_retry_max_input_chars,
+)
+from registry.utils.embedding_text import (
+    EmbeddingText,
+    _cut_at_word,
 )
 
 

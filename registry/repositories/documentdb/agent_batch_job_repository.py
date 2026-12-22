@@ -17,13 +17,14 @@ from datetime import UTC, datetime, timedelta
 from motor.motor_asyncio import AsyncIOMotorCollection
 from pymongo import ASCENDING, ReturnDocument
 
-from ...core.config import settings
+from common.config import settings
+from common.storage.client import get_collection_name, get_documentdb_client
+
 from ...schemas.agent_models import (
     AgentBatchItemResult,
     AgentBatchJob,
     AgentBatchJobState,
 )
-from .client import get_collection_name, get_documentdb_client
 
 # Configure logging
 logging.basicConfig(

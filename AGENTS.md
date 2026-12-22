@@ -300,16 +300,16 @@ working in those areas.
 
 - **Use the canonical helper, never reinvent/copy-paste** (see the "Canonical
   helpers" section in the guidelines doc): outbound HTTP from user/registry URLs →
-  `registry/utils/url_guard.py` `guarded_client`/`guarded_async_client` (never a
+  `common/url_guard.py` `guarded_client`/`guarded_async_client` (never a
   bare `httpx` client), IP categories/literal and tunnel unwrapping →
-  `registry/utils/url_guard.py`, URL identity → `normalize_url_identity`, URL log
-  redaction → `registry/common/log_redaction.py` `redact_url`; Origin check on
-  cookie-authenticated proxy requests → `registry/common/request_origin.py`; CSRF →
+  `common/url_guard.py`, URL identity → `normalize_url_identity`, URL log
+  redaction → `common/log_redaction.py` `redact_url`; Origin check on
+  cookie-authenticated proxy requests → `common/request_origin.py`; CSRF →
   `registry/auth/csrf.py`; internal service auth →
   `registry/auth/internal.py`; signing-secret validation →
-  `registry/common/secret_key.py`; read redaction → `registry/services/visibility.py`;
+  `common/secret_key.py`; read redaction → `registry/services/visibility.py`;
   frontend hrefs → `frontend/src/utils/safeUrl.ts`; log redaction (never log raw
-  headers/body/user_context/claims) → `registry/common/log_redaction.py`; writing a
+  headers/body/user_context/claims) → `common/log_redaction.py`; writing a
   credential to disk → `os.open(..., 0o600)` atomically, never print it. A copied
   snippet is how these findings get reopened.
 - **Fail closed.** On error, missing config, or ambiguity, DENY. A check that can
@@ -335,8 +335,8 @@ working in those areas.
   only headers. Actual ARD fetches use guarded transport; its domain wrapper
   delegates canonical URL/IP logic.
 - **Pin, do not just pre-check:** a URL check made before a connection (including one at token-mint time) does not stop a hostname that rebinds before the connect. Every connection to a registrant URL runs on a pinned transport: `guarded_async_client` for httpx, `GuardedHttpx2AsyncTransport` (`registry/utils/url_guard_httpx2.py`) for the MCP SDK's httpx2 client, and the auth server's `/mcp-proxy` hop for every MCP backend request, virtual ones included (nginx never `proxy_pass`es to a registrant URL). Pin that hop under the health check's profile (`proxy_profile_for_mcp_hop`, i.e. `PROXY_PROFILE` or the exact built-in), never a profile that admits private addresses by design, and give every process that builds it the same allowlist on every surface. A bare client is never correct for "trusted" internal traffic when the target comes from a registration.
-- **Trace context to registered servers:** an outbound call to a registrant URL carries no trace context unless the operator set `PROPAGATE_TRACE_CONTEXT_TO_BACKENDS`, and then only the `traceparent` on a hop that forwards a user's request. Calls the registry makes by itself never send it. The guarded transports enforce this through `registry/utils/outbound_trace_context.py`; a subprocess that calls a registered server gets `disable_tracing_for_subprocess`.
-- **Caller sub-paths on a pinned upstream:** a path check that compares strings must see the path the backend will see. nginx decodes the client path once and re-escapes `%`, and uvicorn decodes once more, so a `%` left in the handler's path means the client encoded it twice, and a literal `..` check misses `%2e%2e`. Check only the caller's part with `decoded_subpath_reject_reason` (`registry/utils/url_guard.py`), which refuses a leftover `%`, dot segments in any encoding, backslashes, control characters, `?` and `#`. Then check the built URL's path as httpx will send it, not only its host.
+- **Trace context to registered servers:** an outbound call to a registrant URL carries no trace context unless the operator set `PROPAGATE_TRACE_CONTEXT_TO_BACKENDS`, and then only the `traceparent` on a hop that forwards a user's request. Calls the registry makes by itself never send it. The guarded transports enforce this through `common/observability/outbound_trace_context.py`; a subprocess that calls a registered server gets `disable_tracing_for_subprocess`.
+- **Caller sub-paths on a pinned upstream:** a path check that compares strings must see the path the backend will see. nginx decodes the client path once and re-escapes `%`, and uvicorn decodes once more, so a `%` left in the handler's path means the client encoded it twice, and a literal `..` check misses `%2e%2e`. Check only the caller's part with `decoded_subpath_reject_reason` (`common/url_guard.py`), which refuses a leftover `%`, dot segments in any encoding, backslashes, control characters, `?` and `#`. Then check the built URL's path as httpx will send it, not only its host.
 - **Gateway self-proxy:** a public URL is not automatically a valid backend.
   For A2A Pull Card, `url` is the advertised gateway route and `proxy_pass_url`
   is the real backend. A raw-path-equivalent echo on the advertised listener is
@@ -500,7 +500,7 @@ working in those areas.
   names from registry values must be injective encodings. A header only a NEW
   template sets/clears is forgeable behind an OLD one: honor it only with the
   marker under a new header name (`X-Validate-Binding-Secret`).
-- **Bridges to third-party APIs:** a library that copies inbound headers onto outbound requests (FastMCP OpenAPI tools do) must sit behind an inbound-header allowlist, so gateway identity, forwarding and routing headers never reach a third-party API. A built-in private target (airegistry-tools, the openapi-mcp container) is admitted only by exact entity identity, through a profile limited to that entity's URLs, never by host. A reserved hostname is not an identity: the same backend answers on its IP, so the openapi-mcp container also requires a per-slug admission marker that only that server's own routes and the registry's probes send. The bridge also redacts every form of the credential it attached from the response (body and headers, JSON-escaped forms included), because a backend may echo it back to the model. The same holds for every hop that attaches a stored credential, the generic proxy included: use `registry/common/response_redaction.py`, and scan a streamed body decoded, never as raw compressed bytes. Its pooled backend clients keep no cookies, every final URL must stay inside the approved base URL (HTTPS when a key is sent), and a compressed response is refused before it is read.
+- **Bridges to third-party APIs:** a library that copies inbound headers onto outbound requests (FastMCP OpenAPI tools do) must sit behind an inbound-header allowlist, so gateway identity, forwarding and routing headers never reach a third-party API. A built-in private target (airegistry-tools, the openapi-mcp container) is admitted only by exact entity identity, through a profile limited to that entity's URLs, never by host. A reserved hostname is not an identity: the same backend answers on its IP, so the openapi-mcp container also requires a per-slug admission marker that only that server's own routes and the registry's probes send. The bridge also redacts every form of the credential it attached from the response (body and headers, JSON-escaped forms included), because a backend may echo it back to the model. The same holds for every hop that attaches a stored credential, the generic proxy included: use `common/response_redaction.py`, and scan a streamed body decoded, never as raw compressed bytes. Its pooled backend clients keep no cookies, every final URL must stay inside the approved base URL (HTTPS when a key is sent), and a compressed response is refused before it is read.
 - **Database image cutover:** require explicit bootstrap intent and a verified snapshot of a stopped source. Commit restore completion with the data; `PG_VERSION` is not a completion receipt. Preserve interrupted data and reject intent changes until reviewed.
 - **Snapshot mounts:** on SELinux nodes, allow kubelet to relabel a reused PVC and enforce read-only access at the container mount. A read-only PVC source can retain another pod's label and block restore. Verify checksum stability and read-only container access.
 - **Database names:** validate configured role/database identifiers before startup, pass them as quoted data, and preserve exact spelling. On retained storage verify the selected database owner and nonprivileged role; migration overlays must not replace operator-selected names with example defaults.
@@ -1289,7 +1289,7 @@ server at it; point at the single document's folder instead.
 
 ## Environment Configuration
 
-Configuration is a Pydantic `Settings` class in `registry/core/config.py`, one typed
+Configuration is a Pydantic `Settings` class in `common/config.py`, one typed
 field per variable, with a description explaining why the field exists and what the
 default means. Ship every new variable in `.env.example`, never commit `.env`, and give
 a default wherever one is safe. A required secret has no default: it raises.

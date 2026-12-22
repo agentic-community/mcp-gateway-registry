@@ -193,7 +193,7 @@ def parse_and_validate_local_runtime(local_runtime_json: str) -> Any:
     """
     from fastapi import HTTPException, status
 
-    # Local import: schemas pulls in registry.core.config etc., which we don't
+    # Local import: schemas pulls in common.config etc., which we don't
     # want to drag into this module at import time.
     from registry.core.schemas import LocalRuntime
 

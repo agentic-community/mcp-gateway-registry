@@ -104,7 +104,7 @@ sanitizer that isn't called) is equivalent to no check.
   registrant/backend URL** (`proxy_pass_url`, an MCP/SSE endpoint, an agent
   `base_url`, an inbound `request.url`) can carry credentials in userinfo
   (`user:pass@host`) or a secret in the query (`?access_token=...`); route every
-  such URL through `registry/common/log_redaction.py` `redact_url` (keeps
+  such URL through `common/log_redaction.py` `redact_url` (keeps
   `scheme://host[:port]/path`, drops userinfo/query/fragment, fails closed) at
   EVERY log site, not just the reported one. (e) **The caller's own authorization
   policy** (`user_scopes`, `scope_config`, `accessible_services`, `ui_permissions`)
@@ -140,6 +140,7 @@ sanitizer that isn't called) is equivalent to no check.
   error writes it to the logs. Log the exception class and the mark's line and column (
   `registry/services/skill_frontmatter.py` `_error_location`), and give your own rejection exceptions fixed reasons that
   name no input.
+- **Redact URLs before writing durable audit records too.** Store the verified actor when known, a fixed denial reason, and the target or resource URL without userinfo, query strings, or fragments. Application log redaction does not sanitize a document written directly to the audit store.
 - **Never reflect an exception/stack trace into a response the caller sees**
   (CWE-209, CodeQL `py/stack-trace-exposure`). `HTTPException(detail=str(e))`,
   `return {"error": str(e)}` from a route, and `HTMLResponse(f"...{exc}...")` all
@@ -281,7 +282,7 @@ sanitizer that isn't called) is equivalent to no check.
   carries a secret, because a plain forward request hands the full URL and the
   `Authorization` header to the intermediary. Record what was given up in the
   module docstring, the setting description, and the feature's docs page.
-  (`EGRESS_FORWARD_PROXY_ENABLED`, `registry/utils/url_guard.py`, issue #1832.)
+  (`EGRESS_FORWARD_PROXY_ENABLED`, `common/url_guard.py`, issue #1832.)
 - **Setting `HTTP_PROXY` re-points every proxy-aware SDK in the process, not just
   your own client.** The AWS SDK honors it independently, so once it is set
   botocore's instance-metadata credential provider sends IAM credential requests
@@ -398,9 +399,9 @@ sanitizer that isn't called) is equivalent to no check.
 - **A service that keeps a mirrored record in step must write only the fields it owns.** The OpenAPI MCP service read the whole `ServerInfo`, merged its own fields and wrote the snapshot back. An admin's disable or tool block that landed between the read and the write was undone. Use `server_service.update_server(..., updated_fields=[...])`, and treat a `False` return as a failed write.
 - **Refuse external references in an admitted document; do not rely on a library to ignore them.** An OpenAPI spec can carry `$ref` values that name a URL or a local file. FastMCP and openapi-core refuse them today (probed 2026-11-14: no request was made at conversion, listing or call), but that is library behavior a later version could change into an unguarded fetch or a file read. The registry's spec checks therefore refuse every `$ref` that is not a local `#/...` pointer before the spec is stored or converted, with a test that does not depend on the library. Apply the same rule to any document format with includes or references (JSON Schema, YAML includes, XML entities).
 
-- **Send no trace context to a registered server unless the operator opts in.** With tracing on, OpenTelemetry writes the gateway's trace id into every outgoing request: the httpx instrumentation adds a `traceparent` header, and the MCP SDK adds one to each JSON-RPC request's `params._meta`. A trace id tells a third party that the call exists in the operator's tracing system. #2193 stopped this on the `/mcp-proxy` hop, and a packet capture then found it on the registry's health checks and tool discovery, in the request body as well as the headers, and from the `mcp-scanner` subprocess, which inherits the registry's `opentelemetry-instrument` environment. The rule now lives in `registry/utils/outbound_trace_context.py`: the guarded transports block injection by default, the registry's MCP discovery session is blocked as a whole, scanner subprocesses run with `OTEL_SDK_DISABLED=true`, and only a proxy hop with `PROPAGATE_TRACE_CONTEXT_TO_BACKENDS=true` sends trace context, the `traceparent` alone. A new outbound path to a registrant URL inherits the block by using the guarded clients. A new subprocess that calls one must get `disable_tracing_for_subprocess`. Never pass the client's `tracestate` or `baggage` to a backend from a hop that forwards no client headers.
+- **Send no trace context to a registered server unless the operator opts in.** With tracing on, OpenTelemetry writes the gateway's trace id into every outgoing request: the httpx instrumentation adds a `traceparent` header, and the MCP SDK adds one to each JSON-RPC request's `params._meta`. A trace id tells a third party that the call exists in the operator's tracing system. #2193 stopped this on the `/mcp-proxy` hop, and a packet capture then found it on the registry's health checks and tool discovery, in the request body as well as the headers, and from the `mcp-scanner` subprocess, which inherits the registry's `opentelemetry-instrument` environment. The rule now lives in `common/observability/outbound_trace_context.py`: the guarded transports block injection by default, the registry's MCP discovery session is blocked as a whole, scanner subprocesses run with `OTEL_SDK_DISABLED=true`, and only a proxy hop with `PROPAGATE_TRACE_CONTEXT_TO_BACKENDS=true` sends trace context, the `traceparent` alone. A new outbound path to a registrant URL inherits the block by using the guarded clients. A new subprocess that calls one must get `disable_tracing_for_subprocess`. Never pass the client's `tracestate` or `baggage` to a backend from a hop that forwards no client headers.
 
-- **Confine the path, not only the host.** The generic proxy hop appends the caller's sub-path to an entity's pinned upstream URL. Its two path checks refused only a literal `..` segment. nginx decodes the client path once and, on a `proxy_pass` with a URI part, re-escapes `%` before forwarding; uvicorn then decodes once more. A client that sends `%252e%252e` therefore reaches the handler with the text `%2e%2e`, which passes a literal check, and a backend that decodes the path resolves it as `..` while the request still carries the entity's stored upstream headers. The host check after the build compared scheme, host and port only, so nothing looked at the path. A `?` or `#` in the sub-path (sent as `%3F` or `%23`) also landed in the outbound path unescaped, which moved caller text into the query or pushed the registered query into a fragment. Check the caller's part of the path, never the registered prefix, with `decoded_subpath_reject_reason`: it refuses any `%` left after the one decode, `.` and `..` segments in plain and encoded form, backslashes, control characters, `?` and `#`. After building the URL, parse it as httpx will send it and check its path against the base path on a segment boundary (`_assert_outbound_path_confined` in `auth_server/server.py`). Keep one definition of a dot segment: `DOT_SEGMENT_RE` and `path_escapes_base` in `registry/utils/url_guard.py`, which the openapi-mcp transport and the OpenAPI spec check use too.
+- **Confine the path, not only the host.** The generic proxy hop appends the caller's sub-path to an entity's pinned upstream URL. Its two path checks refused only a literal `..` segment. nginx decodes the client path once and, on a `proxy_pass` with a URI part, re-escapes `%` before forwarding; uvicorn then decodes once more. A client that sends `%252e%252e` therefore reaches the handler with the text `%2e%2e`, which passes a literal check, and a backend that decodes the path resolves it as `..` while the request still carries the entity's stored upstream headers. The host check after the build compared scheme, host and port only, so nothing looked at the path. A `?` or `#` in the sub-path (sent as `%3F` or `%23`) also landed in the outbound path unescaped, which moved caller text into the query or pushed the registered query into a fragment. Check the caller's part of the path, never the registered prefix, with `decoded_subpath_reject_reason`: it refuses any `%` left after the one decode, `.` and `..` segments in plain and encoded form, backslashes, control characters, `?` and `#`. After building the URL, parse it as httpx will send it and check its path against the base path on a segment boundary (`_assert_outbound_path_confined` in `auth_server/server.py`). Keep one definition of a dot segment: `DOT_SEGMENT_RE` and `path_escapes_base` in `common/url_guard.py`, which the openapi-mcp transport and the OpenAPI spec check use too.
 
 ## Injection (nginx config generation, NoSQL/regex)
 
@@ -440,7 +441,7 @@ sanitizer that isn't called) is equivalent to no check.
   read site named explicitly. It must never be added to a helper that also serves
   writes or token binding. Two such helpers exist: `user_has_asset_permission`
   (several routes pass it a variable `action`) and the `accessible_*` lists, which
-  token binding (`registry/auth/resource_binding.py`) reads.
+  token binding (`common/auth/resource_binding.py`) reads.
   Teaching either about `view_all` would let a holder bind tokens to, or act on,
   assets they can only look at. Where one helper serves reads and writes, split it
   (`_filter_agents_for_read` / `_filter_agents_by_access`) or give it an opt-in
@@ -802,6 +803,7 @@ sanitizer that isn't called) is equivalent to no check.
   handler exchanges the code inline, a `state` comparison that runs later in the
   calling flow is dead code; gate the exchange itself and fail closed when
   `state` is missing/absent/mismatched or no authorization request is in flight.
+- **Map UserInfo and ID-token claims by source.** In a supported flow that receives no ID token, map the authenticated UserInfo response using its configured identity and group fields. Do not run an ID-token-only permission fallback against UserInfo. A present but invalid ID token must still stop the login.
 - **Bind an OAuth consent to the browser that started it, and burn its state on
   every exit.** A check that the finishing browser is signed in as the state's
   principal does not stop account injection: whoever holds a state bound to user
@@ -828,7 +830,7 @@ sanitizer that isn't called) is equivalent to no check.
   becomes a key: the login (`_require_login_subject`), an IdP bearer's account
   id (`_canonical_egress_user`) and a mint request that names no session
   (`_reconcile_context_against_session`), all through one predicate
-  (`is_fallback_shaped` in `registry/egress_auth/fallback_key.py`). Exempt only
+  (`is_fallback_shaped` in `common/egress_auth/fallback_key.py`). Exempt only
   values the gateway wrote: a session's stored key, and the `egress_user` the
   session-backed mint stamps on a `self_signed` token.
 - **Cross-resource permission confusion: one entity type's access grant must
@@ -978,7 +980,7 @@ sanitizer that isn't called) is equivalent to no check.
   `"groups": "mcp-registry-admin"` became membership in that group; others
   passed a dict or a list of booleans through to the mapping query. The rule is
   one shared validator (`normalize_groups_claim` in
-  `auth_server/providers/base.py`), accepting only a list of strings, treating
+  `common/providers/base.py`), accepting only a list of strings, treating
   absent and null as the empty list, and raising on anything else. Coercion
   guesses at intent on a value the caller controls, and the guess runs in the
   authorization path. Apply it in every provider, including the self-signed and
@@ -1240,7 +1242,7 @@ surface.
 - **Client IP for audit/attribution: derive from a non-spoofable source, and
   scope the ASGI proxy-header trust to the real peer.** The left-most
   `X-Forwarded-For` entry is fully client-controlled — never use it. Resolve via
-  the shared `get_client_ip()` (`registry/utils/request_utils.py`): prefer nginx's
+  the shared `get_client_ip()` (`common/request_utils.py`): prefer nginx's
   `X-Real-IP`, else the `TRUSTED_PROXY_HOPS`-th entry counted from the RIGHT (the
   hop a trusted proxy appended), else the direct socket peer; validate every
   candidate as a well-formed IP and fail toward the peer. `X-Real-IP` is
@@ -1304,16 +1306,16 @@ A hand-rolled or copy-pasted variant is how these vulnerabilities get reopened �
 the drift between copies is the hole.
 
 - **Outbound HTTP from any user/registry/federation-controlled URL →
-  `registry/utils/url_guard.py`.** Never construct a bare `httpx.Client` /
+  `common/url_guard.py`.** Never construct a bare `httpx.Client` /
   `httpx.AsyncClient` (or a third-party SDK client) for such fetches. Use
   `guarded_client(profile=...)` / `guarded_async_client(profile=...)` — they
   validate + pin the resolved public IP inside the transport (rebinding-safe,
   re-validated per redirect). IP category policy plus literal/tunnel unwrapping
-  live in `registry/utils/url_guard.py`; URL identity uses
+  live in `common/url_guard.py`; URL identity uses
   `normalize_url_identity()`, and safe URL logging uses
-  `registry.common.log_redaction.redact_url()`. A credential the gateway
+  `common.log_redaction.redact_url()`. A credential the gateway
   attached is scrubbed from the response with
-  `registry/common/response_redaction.py` (`secret_forms`, `redact`,
+  `common/response_redaction.py` (`secret_forms`, `redact`,
   `StreamRedactor` for streamed bodies). Dot segments in a URL path go
   through `path_escapes_base()`, and a caller sub-path appended to a pinned
   upstream goes through `decoded_subpath_reject_reason()`. Pick the profile:
@@ -1352,13 +1354,13 @@ the drift between copies is the hole.
   token from the `X-CSRF-Token` header OR a `csrf_token` form field, so a
   JSON-body route works fine via the header. Skip only routes authed purely by
   `validate_internal_auth` / internal-token (not browser/cookie surfaces).
-- **Cookie-authenticated proxy requests → `registry/common/request_origin.py`.** A browser attaches the session cookie to a request any site makes, and an MCP client cannot send a CSRF token. So every MCP, virtual, agent and proxy request authenticated by the cookie goes through `origin_refusal()` at `/validate` (`_refuse_cross_origin_cookie_request` in `auth_server/server.py`), before any scope check or token mint. Trusted origins come only from configuration (`AUTH_SERVER_EXTERNAL_URL`, `REGISTRY_URL`), never from `Host` or `X-Forwarded-*`. A missing `Origin` passes only on GET/HEAD/OPTIONS; `null`, malformed and foreign values always fail. Parse an origin with `normalize_origin()`, the same parser the CORS allowlist uses (#1996).
-- **Internal service-to-service auth → `registry/auth/internal.py`.**
+- **Cookie-authenticated proxy requests → `common/request_origin.py`.** A browser attaches the session cookie to a request any site makes, and an MCP client cannot send a CSRF token. So every MCP, virtual, agent and proxy request authenticated by the cookie goes through `origin_refusal()` at `/validate` (`_refuse_cross_origin_cookie_request` in `auth_server/server.py`), before any scope check or token mint. Trusted origins come only from configuration (`AUTH_SERVER_EXTERNAL_URL`, `REGISTRY_URL`), never from `Host` or `X-Forwarded-*`. A missing `Origin` passes only on GET/HEAD/OPTIONS; `null`, malformed and foreign values always fail. Parse an origin with `normalize_origin()`, the same parser the CORS allowlist uses (#1996).
+- **Internal service-to-service auth → `common/auth/internal.py`.**
   `generate_internal_token()` to mint, `validate_internal_auth` /
   `validate_internal_session_secret` as the route dependency. Internal tokens are
   a distinct trust class from user tokens — do not hand-roll JWT checks that
   accept both.
-- **Signing-secret validation → `registry/common/secret_key.py`**
+- **Signing-secret validation → `common/secret_key.py`**
   (`validate_secret_key` / `validate_signing_secret`). Any new secret that signs
   or seals must go through it (fail-closed: missing/weak/short). *(Arrives with
   the secret-key-hardening change; until merged, that module lives on that
@@ -1376,7 +1378,7 @@ the drift between copies is the hole.
 - **Privileged outbound TLS →** trust private certs via an explicit CA-bundle env
   var, never `verify=False`. `guarded_client`/`guarded_async_client` take
   `verify=` and default it to `True`.
-- **Log redaction → `registry/common/log_redaction.py`** (`redact_headers`,
+- **Log redaction → `common/log_redaction.py`** (`redact_headers`,
   `redact_mapping`, `redact_url` for a single URL string) and, for OIDC identity,
   `safe_identity_summary()` in
   `auth_server/server.py`. NEVER log a raw header dict, a request/response body
@@ -1385,7 +1387,7 @@ the drift between copies is the hole.
   key) or log identifiers/counts only. This is the exact pattern that gets
   re-introduced by a casual `logger.info(request.headers)` — reuse the helper.
   *(Arrives with the sensitive-logging change; the header redactor also has a
-  sibling in `registry/utils/request_utils.py::redact_sensitive_headers`.)*
+  sibling in `common/request_utils.py::redact_sensitive_headers`.)*
 - **Writing a credential to a file → create it owner-only and atomically:**
   `os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)` then `fdopen`.
   Never `open()`-then-`chmod` (a readable window), never the process umask,

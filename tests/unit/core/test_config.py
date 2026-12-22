@@ -1,5 +1,5 @@
 """
-Unit tests for registry.core.config module.
+Unit tests for common.config module.
 
 This module tests the Settings class and its configuration management,
 including default values, environment variable loading, path resolution,
@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from registry.core.config import Settings
+from common.config import Settings
 
 # =============================================================================
 # TEST CLASS: Settings Instantiation and Defaults
@@ -98,7 +98,7 @@ class TestSettingsInstantiation:
 
     def test_mcp_token_max_ttl_clamped_to_absolute_ceiling(self, monkeypatch) -> None:
         """A max TTL above the 7-day absolute ceiling is clamped to 168h."""
-        from registry.core.config import MCP_TOKEN_ABSOLUTE_MAX_TTL_HOURS
+        from common.config import MCP_TOKEN_ABSOLUTE_MAX_TTL_HOURS
 
         monkeypatch.setenv("MCP_TOKEN_MAX_TTL_HOURS", "9999")
 
@@ -346,7 +346,7 @@ class TestSettingsPathsLocalDev:
         """
         monkeypatch.delenv("APP_LOG_DIR", raising=False)
 
-    @patch("registry.core.config.Path")
+    @patch("common.config.Path")
     def test_is_local_dev_true(self, mock_path_class) -> None:
         """Test is_local_dev property when /app does not exist."""
         # Arrange
@@ -360,7 +360,7 @@ class TestSettingsPathsLocalDev:
         # Assert
         assert settings.is_local_dev is True
 
-    @patch("registry.core.config.Path")
+    @patch("common.config.Path")
     def test_is_local_dev_false(self, mock_path_class) -> None:
         """Test is_local_dev property when /app exists."""
         # Arrange
@@ -922,7 +922,7 @@ class TestSettingsSessionCookie:
         monkeypatch.setenv("SESSION_COOKIE_SECURE", secure)
 
         # Act
-        with caplog.at_level("WARNING", logger="registry.core.config"):
+        with caplog.at_level("WARNING", logger="common.config"):
             Settings()
 
         # Assert
@@ -1432,7 +1432,7 @@ class TestSettingsTabVisibilityStartupWarnings:
 
         import logging
 
-        from registry.core.config import log_tab_visibility_warnings
+        from common.config import log_tab_visibility_warnings
 
         s = Settings()
         with caplog.at_level(logging.WARNING):
@@ -1449,7 +1449,7 @@ class TestSettingsTabVisibilityStartupWarnings:
 
         import logging
 
-        from registry.core.config import log_tab_visibility_warnings
+        from common.config import log_tab_visibility_warnings
 
         s = Settings()
         with caplog.at_level(logging.WARNING):

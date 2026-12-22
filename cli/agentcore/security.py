@@ -7,7 +7,7 @@ guards so every call site shares one hardened implementation instead of a
 copy-pasted snippet:
 
 - ``guarded_oidc_get`` fetches an OIDC discovery/token document through the
-  canonical SSRF/URL guard (``registry.utils.url_guard``), so a registrant- or
+  canonical SSRF/URL guard (``common.url_guard``), so a registrant- or
   manifest-supplied ``discovery_url`` cannot be steered at a private/loopback/
   link-local/metadata address or a non-http(s) scheme, and the resolved IP is
   re-validated at connect time (rebinding-safe).
@@ -18,7 +18,7 @@ copy-pasted snippet:
 - ``validate_account_ids`` enforces the 12-digit AWS account-id shape and an
   explicit allowlist (fail-closed empty) before any cross-account AssumeRole.
 
-The URL guard is imported from ``registry.utils.url_guard`` on purpose: it is
+The URL guard is imported from ``common.url_guard`` on purpose: it is
 the single hardened implementation the rest of the codebase uses. It was
 decoupled from the registry's server config (lazy ``_get_settings``) so this
 standalone tool can import it without needing SECRET_KEY / DocumentDB / etc.
@@ -36,8 +36,8 @@ import tempfile
 from typing import Any
 from urllib.parse import urlparse
 
-from registry.exceptions import UrlValidationError
-from registry.utils.url_guard import FEDERATION_PROFILE, guarded_client, validate_url
+from common.exceptions import UrlValidationError
+from common.url_guard import FEDERATION_PROFILE, guarded_client, validate_url
 
 logger = logging.getLogger(__name__)
 

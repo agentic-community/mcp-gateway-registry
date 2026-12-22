@@ -19,9 +19,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from common.auth_paths import KNOWN_AUTH_PATHS
 from registry.core.telemetry import (
     _AUTH_PATH_WINDOW_HOURS_MAX,
-    _KNOWN_AUTH_PATHS,
     _auth_path_fields,
     _auth_path_volume_bucket,
     _build_heartbeat_payload,
@@ -62,14 +62,14 @@ def _payload_mocks(auth_path_counts=None, window_hours=0.0, search_counts=None):
         )
         enter(
             patch(
-                "registry.repositories.stats_repository.get_search_counts",
+                "common.storage.stats_repository.get_search_counts",
                 new_callable=AsyncMock,
                 return_value=search_counts,
             )
         )
         enter(
             patch(
-                "registry.repositories.stats_repository.get_auth_path_counts",
+                "common.storage.stats_repository.get_auth_path_counts",
                 new_callable=AsyncMock,
                 return_value={
                     "counts": dict(auth_path_counts or {}),
@@ -116,7 +116,7 @@ class TestAuthPathShares:
         fractional parts fall, so a single hand-picked input proves nothing.
         """
         rng = random.Random(1753)
-        paths = sorted(_KNOWN_AUTH_PATHS)
+        paths = sorted(KNOWN_AUTH_PATHS)
 
         for _ in range(2000):
             chosen = rng.sample(paths, rng.randint(1, len(paths)))

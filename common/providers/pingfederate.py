@@ -1,0 +1,422 @@
+"""PingFederate authentication provider implementation."""
+
+import logging
+import os
+from typing import Any
+
+import jwt
+import requests
+
+from .base import AuthProvider, normalize_groups_claim
+
+JWT_ISSUER = os.environ.get("JWT_ISSUER", "mcp-auth-server")
+JWT_AUDIENCE = os.environ.get("JWT_AUDIENCE", "mcp-registry")
+# SECRET_KEY is enforced at process startup by auth_server/server.py and
+# common/config.py; we read it at import time but do not provide a
+# fallback. Self-signed token validation raises if it is missing rather
+# than silently using a known-bad value.
+SECRET_KEY = os.environ.get("SECRET_KEY")
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s,p%(process)s,{%(filename)s:%(lineno)d},%(levelname)s,%(message)s",
+)
+
+logger = logging.getLogger(__name__)
+
+
+class PingFederateProvider(AuthProvider):
+    """PingFederate authentication provider implementation.
+
+    This provider implements OAuth2/OIDC authentication using PingFederate.
+    It supports:
+    - User authentication via OAuth2 authorization code flow
+    - Machine-to-machine authentication via client credentials flow
+    - JWT token validation using PingFederate JWKS
+    - Group-based authorization (requires custom ATM attribute contract)
+
+    Endpoint URLs are resolved lazily from PingFederate's RFC 8414
+    discovery document (/.well-known/openid-configuration), cached for
+    the process lifetime and shared across instances by ``config_url``.
+    """
+
+    # JWKS fetch/cache knobs consumed by AuthProvider._fetch_jwks_cached().
+    # PingFederate deployments are typically self-hosted behind a load balancer,
+    # so a single failure retries once and an expired key set stays usable
+    # rather than failing every in-flight request.
+    _jwks_provider_name = "PingFederate"
+    _jwks_fetch_attempts = 2
+    _jwks_serve_stale_on_failure = True
+
+    def __init__(
+        self,
+        base_url: str,
+        client_id: str,
+        client_secret: str,
+        m2m_client_id: str | None = None,
+        m2m_client_secret: str | None = None,
+        application_id_uri: str | None = None,
+        groups_claim: str = "groups",
+        m2m_allowed_audiences: list[str] | None = None,
+    ):
+        """Initialize PingFederate provider.
+
+        Args:
+            base_url: PingFederate runtime base URL (e.g., https://pf-host:9031)
+            client_id: OAuth2 client ID for web authentication
+            client_secret: OAuth2 client secret
+            m2m_client_id: Optional separate M2M client ID
+            m2m_client_secret: Optional separate M2M client secret
+            application_id_uri: Optional resource-server identifier accepted as aud
+            groups_claim: JWT claim name for group memberships (default: groups)
+            m2m_allowed_audiences: Explicit allowlist of ``aud`` values accepted
+                on M2M (client-credentials) access tokens whose audience is a
+                resource identifier rather than a client_id. Audience validation
+                is ALWAYS enforced against the union of the client ids,
+                ``application_id_uri``, and this allowlist — an ``aud`` not
+                present is rejected. If empty, only the configured client ids and
+                ``application_id_uri`` are accepted, so a token minted for a
+                different resource in the same PingFederate tenant fails closed.
+        """
+        self.base_url = base_url.rstrip("/")
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.m2m_client_id = m2m_client_id or client_id
+        self.m2m_client_secret = m2m_client_secret or client_secret
+        self.application_id_uri = application_id_uri
+        self.groups_claim = groups_claim
+        # Explicit, config-driven allowlist of accepted M2M audiences. Never
+        # derived from token claims.
+        self.m2m_allowed_audiences = list(m2m_allowed_audiences or [])
+
+        # Discovery URL — all other endpoint URLs are resolved lazily from
+        # the cached discovery document on first use.
+        self.config_url = f"{self.base_url}/.well-known/openid-configuration"
+
+    #: This IdP carries group membership in a token claim the gateway maps to
+    #: scopes, so the login must request ``groups`` or every caller arrives with
+    #: no groups and resolves to no permissions.
+    _default_login_scope: str = "openid email profile groups"
+
+    @property
+    def token_url(self) -> str:
+        """Token endpoint URL from discovery."""
+        return self._get_openid_configuration()["token_endpoint"]
+
+    @property
+    def jwks_url(self) -> str:
+        """JWKS endpoint URL from discovery."""
+        return self._get_openid_configuration()["jwks_uri"]
+
+    def _jwks_cache_key(self) -> str:
+        """Key the shared JWKS cache by the discovery URL.
+
+        ``jwks_url`` needs the discovery document, so keying by it would make
+        every cache read depend on discovery. One discovery URL always names
+        one JWKS, so ``config_url`` identifies the same entry without a fetch.
+        """
+        return self.config_url
+
+    @property
+    def auth_url(self) -> str:
+        """Authorization endpoint URL from discovery."""
+        return self._get_openid_configuration()["authorization_endpoint"]
+
+    @property
+    def userinfo_url(self) -> str:
+        """UserInfo endpoint URL from discovery."""
+        config = self._get_openid_configuration()
+        url = config.get("userinfo_endpoint")
+        if not url:
+            raise ValueError(
+                "PingFederate discovery document does not advertise a userinfo_endpoint"
+            )
+        return url
+
+    @property
+    def logout_url(self) -> str:
+        """End-session endpoint URL from discovery."""
+        config = self._get_openid_configuration()
+        url = config.get("end_session_endpoint")
+        if not url:
+            raise ValueError(
+                "PingFederate discovery document does not advertise an end_session_endpoint. "
+                "Verify that SLO is enabled in the PingFederate server configuration."
+            )
+        return url
+
+    @property
+    def issuer(self) -> str:
+        """Issuer identifier from discovery."""
+        return self._get_openid_configuration()["issuer"]
+
+    def _get_openid_configuration(self) -> dict[str, Any]:
+        """Return the discovery document, shared across instances by ``config_url``.
+
+        Raises:
+            ValueError: If the discovery document cannot be retrieved.
+        """
+        return self._fetch_shared_openid_configuration(self.config_url)
+
+    def _validate_self_signed_token(self, token: str) -> dict[str, Any]:
+        """Validate a self-signed JWT minted by this gateway's auth server.
+
+        Delegates to the shared HS256 validator with this module's configuration.
+        """
+        return self._validate_self_signed_hs256_token(token, SECRET_KEY, JWT_ISSUER, JWT_AUDIENCE)
+
+    def validate_token(self, token: str, **kwargs: Any) -> dict[str, Any]:
+        """Validate PingFederate JWT token.
+
+        Checks for self-signed tokens first (iss == mcp-auth-server), then
+        validates against PingFederate JWKS using RS256.
+
+        Args:
+            token: The JWT access token to validate
+            **kwargs: Additional provider-specific arguments
+
+        Returns:
+            Dictionary containing validation results with valid=True,
+            username, email, groups, scopes, client_id, method, and data.
+
+        Raises:
+            ValueError: If token validation fails
+        """
+        try:
+            logger.debug("Validating PingFederate JWT token")
+
+            # First check if this is a self-signed token from our auth server
+            try:
+                unverified_claims = jwt.decode(token, options={"verify_signature": False})
+                if unverified_claims.get("iss") == JWT_ISSUER:
+                    logger.debug("Token appears to be self-signed, validating...")
+                    return self._validate_self_signed_token(token)
+            except Exception as e:
+                logger.debug(f"Not a self-signed token: {e}")
+
+            # Resolve the key that signed this token from the provider JWKS.
+            signing_key = self._signing_key_for_token(token)
+
+            # Build the explicit set of accepted audiences: the web/M2M client
+            # ids, the resource-server identifier (application_id_uri), PLUS any
+            # operator-configured M2M audiences. Audience verification is ALWAYS
+            # enforced against this allowlist. We never derive verify_aud from
+            # unverified claims — a genuinely-signed token from this issuer whose
+            # "aud" is not in the allowlist (e.g. one minted for a different
+            # resource in the same tenant) is rejected.
+            valid_audiences = [self.client_id]
+            if self.m2m_client_id and self.m2m_client_id != self.client_id:
+                valid_audiences.append(self.m2m_client_id)
+            if self.application_id_uri and self.application_id_uri not in valid_audiences:
+                valid_audiences.append(self.application_id_uri)
+            for aud in self.m2m_allowed_audiences:
+                if aud and aud not in valid_audiences:
+                    valid_audiences.append(aud)
+
+            # Validate and decode token — audience is always verified against
+            # the allowlist above (fail closed).
+            claims = jwt.decode(
+                token,
+                signing_key,
+                algorithms=["RS256"],
+                issuer=self.issuer,
+                audience=valid_audiences,
+                options={
+                    "verify_exp": True,
+                    "verify_iat": True,
+                    "verify_aud": True,
+                },
+            )
+
+            logger.debug(f"Token validation successful for user: {claims.get('sub', 'unknown')}")
+
+            # Extract groups using configurable claim name
+            groups = normalize_groups_claim(
+                claims.get(self.groups_claim), source="pingfederate groups"
+            )
+
+            if not groups:
+                logger.warning(
+                    "PingFederate token has no '%s' claim for sub=%s. "
+                    "Verify JWT ATM extended attribute contract maps groups. "
+                    "See docs/idp/pingfederate.md 'Configure custom groups scope'.",
+                    self.groups_claim,
+                    claims.get("sub", "<unknown>"),
+                )
+
+            # Extract scopes — PingFederate uses 'scope' (space-delimited string)
+            scope_claim = claims.get("scope", "")
+            if isinstance(scope_claim, list):
+                scopes = scope_claim
+            else:
+                scopes = scope_claim.split() if scope_claim else []
+
+            return {
+                "valid": True,
+                "username": claims.get("sub", claims.get("preferred_username", "")),
+                "email": claims.get("email", ""),
+                "groups": groups,
+                "scopes": scopes,
+                "client_id": claims.get("client_id", claims.get("cid", self.client_id)),
+                "method": "pingfederate",
+                "data": claims,
+            }
+
+        except jwt.ExpiredSignatureError:
+            logger.warning("Token validation failed: Token has expired")
+            raise ValueError("Token has expired")
+        except jwt.InvalidTokenError as e:
+            logger.warning(f"Token validation failed: Invalid token - {e}")
+            raise ValueError(f"Invalid token: {e}")
+        except Exception as e:
+            logger.error(f"PingFederate token validation error: {e}")
+            raise ValueError(f"Token validation failed: {e}")
+
+    def validate_id_token(
+        self,
+        id_token: str,
+        expected_nonce: str | None = None,
+    ) -> dict[str, Any]:
+        """Verify a PingFederate OIDC id_token and return its verified claims.
+
+        Verifies the RS256 signature against the discovered JWKS and enforces
+        issuer (the discovery ``issuer``), audience (the gateway's client_id —
+        the id_token ``aud`` for PingFederate), and expiry before any claim is
+        trusted. When ``expected_nonce`` is supplied, the token's ``nonce``
+        claim must match it. Fails closed.
+
+        Args:
+            id_token: The raw id_token string from the token endpoint.
+            expected_nonce: The nonce bound to this login (replay protection).
+
+        Returns:
+            The verified id_token claim set.
+
+        Raises:
+            IdTokenVerificationError: If verification fails.
+        """
+        accepted_audiences = [self.client_id]
+        if self.m2m_client_id and self.m2m_client_id != self.client_id:
+            accepted_audiences.append(self.m2m_client_id)
+        if self.application_id_uri:
+            accepted_audiences.append(self.application_id_uri.rstrip("/"))
+        return self._verify_id_token_with_jwks(
+            id_token, [self.issuer], accepted_audiences, expected_nonce=expected_nonce
+        )
+
+    def get_jwks(self) -> dict[str, Any]:
+        """Get JSON Web Key Set from PingFederate with caching.
+
+        Returns cached JWKS if still valid (within TTL), otherwise fetches
+        fresh data. Retries once on failure and falls back to stale cache
+        if available.
+
+        Do not introduce a verify=False fetch here; if TLS verification fails
+        on dev containers, fix the CA bundle (see REQUESTS_CA_BUNDLE in
+        docs/idp/pingfederate.md).
+
+        Returns:
+            JWKS dictionary containing keys for token verification
+
+        Raises:
+            ValueError: If JWKS cannot be retrieved and no cache exists
+        """
+        return self._fetch_jwks_cached()
+
+    def get_m2m_token(
+        self,
+        client_id: str | None = None,
+        client_secret: str | None = None,
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        """Get machine-to-machine token using client credentials.
+
+        Args:
+            client_id: Optional override client ID (defaults to configured M2M client ID)
+            client_secret: Optional override client secret
+            scope: Optional scope string (defaults to 'openid')
+
+        Returns:
+            Token response dictionary containing access_token, etc.
+
+        Raises:
+            ValueError: If the M2M token request fails
+        """
+        try:
+            logger.debug("Requesting M2M token using client credentials")
+            data = {
+                "grant_type": "client_credentials",
+                "client_id": client_id or self.m2m_client_id,
+                "client_secret": client_secret or self.m2m_client_secret,
+                "scope": scope or "openid",
+            }
+            headers = {
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Accept": "application/json",
+            }
+            response = requests.post(self.token_url, data=data, headers=headers, timeout=10)
+            response.raise_for_status()
+            token_data = response.json()
+            logger.debug("M2M token generation successful")
+            return token_data
+        except requests.RequestException as e:
+            logger.error(f"Failed to get M2M token: {e}")
+            raise ValueError(f"M2M token generation failed: {e}")
+
+    def authorization_server_metadata(self) -> dict[str, Any]:
+        """Return PingFederate's RFC 8414 metadata.
+
+        Returns the cached discovery document directly since PingFederate's
+        /.well-known/openid-configuration is already RFC 8414-compliant.
+        """
+        return self._get_openid_configuration()
+
+    async def map_session_user(
+        self,
+        claims: dict[str, Any],
+        *,
+        access_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Map verified PingFederate ID token claims onto the session identity."""
+        return {
+            "username": claims.get("preferred_username")
+            or claims.get("email")
+            or claims.get("sub"),
+            "email": claims.get("email"),
+            "name": claims.get("name") or claims.get("given_name"),
+            "subject": claims.get("sub"),
+            "groups": normalize_groups_claim(
+                claims.get(self.groups_claim),
+                source="pingfederate session groups",
+            ),
+        }
+
+    def get_provider_info(self) -> dict[str, Any]:
+        """Get provider-specific information.
+
+        Returns:
+            Dictionary containing provider configuration and endpoints
+        """
+        try:
+            config = self._get_openid_configuration()
+            return {
+                "provider_type": "pingfederate",
+                "base_url": self.base_url,
+                "client_id": self.client_id,
+                "endpoints": {
+                    "auth": config.get("authorization_endpoint"),
+                    "token": config.get("token_endpoint"),
+                    "userinfo": config.get("userinfo_endpoint"),
+                    "jwks": config.get("jwks_uri"),
+                    "logout": config.get("end_session_endpoint"),
+                    "config": self.config_url,
+                },
+                "issuer": config.get("issuer"),
+            }
+        except ValueError:
+            return {
+                "provider_type": "pingfederate",
+                "base_url": self.base_url,
+                "client_id": self.client_id,
+                "status": "discovery_unavailable",
+            }

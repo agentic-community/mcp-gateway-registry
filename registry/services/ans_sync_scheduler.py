@@ -3,7 +3,7 @@
 import asyncio
 import logging
 
-from registry.core.config import settings
+from common.config import settings
 from registry.services.ans_service import sync_all_ans_status
 
 logging.basicConfig(

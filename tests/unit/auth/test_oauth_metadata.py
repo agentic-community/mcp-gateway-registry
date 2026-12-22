@@ -1,4 +1,4 @@
-"""Tests for the OAuth discovery helpers in registry/auth/oauth_metadata.py.
+"""Tests for the OAuth discovery helpers in common/auth/oauth_metadata.py.
 
 These cover the pure helper functions used by the gateway's RFC 9728 PRM and
 RFC 8414 AS-metadata routes (issue #989).
@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from registry.auth.oauth_metadata import (
+from common.auth.oauth_metadata import (
     DEFAULT_ADVERTISED_SCOPES,
     WELLKNOWN_PRM_PATH,
     build_canonical_resource_url,
@@ -109,7 +109,7 @@ class TestDeriveSupportedScopes:
     async def test_default_returns_basic_oidc_scopes(self):
         """With no override, only the basic IdP-universal OIDC scopes are
         advertised - NOT the registry's internal scope/group names."""
-        with patch("registry.auth.oauth_metadata.settings") as mock_settings:
+        with patch("common.auth.oauth_metadata.settings") as mock_settings:
             mock_settings.mcp_advertised_scopes = ""
             scopes = await derive_supported_scopes()
 
@@ -120,7 +120,7 @@ class TestDeriveSupportedScopes:
     async def test_default_never_includes_registry_group_names(self):
         """The default must not leak internal authorization/group names (the
         exact bug: names like `registry-admins` are not IdP OAuth scopes)."""
-        with patch("registry.auth.oauth_metadata.settings") as mock_settings:
+        with patch("common.auth.oauth_metadata.settings") as mock_settings:
             mock_settings.mcp_advertised_scopes = ""
             scopes = await derive_supported_scopes()
 
@@ -136,7 +136,7 @@ class TestAdvertisedScopesOverride:
     @pytest.mark.asyncio
     async def test_override_replaces_default_scopes(self):
         """When the override is set, it is used verbatim."""
-        with patch("registry.auth.oauth_metadata.settings") as mock_settings:
+        with patch("common.auth.oauth_metadata.settings") as mock_settings:
             mock_settings.mcp_advertised_scopes = "openid profile email offline_access"
             scopes = await derive_supported_scopes()
 
@@ -145,7 +145,7 @@ class TestAdvertisedScopesOverride:
     @pytest.mark.asyncio
     async def test_override_preserves_caller_order(self):
         """Operators may want a specific order; the override doesn't sort."""
-        with patch("registry.auth.oauth_metadata.settings") as mock_settings:
+        with patch("common.auth.oauth_metadata.settings") as mock_settings:
             mock_settings.mcp_advertised_scopes = "zeta alpha mu"
             scopes = await derive_supported_scopes()
 
@@ -154,7 +154,7 @@ class TestAdvertisedScopesOverride:
     @pytest.mark.asyncio
     async def test_empty_override_falls_back_to_default(self):
         """Empty string is not an override; the basic default is used."""
-        with patch("registry.auth.oauth_metadata.settings") as mock_settings:
+        with patch("common.auth.oauth_metadata.settings") as mock_settings:
             mock_settings.mcp_advertised_scopes = ""
             scopes = await derive_supported_scopes()
 
@@ -163,7 +163,7 @@ class TestAdvertisedScopesOverride:
     @pytest.mark.asyncio
     async def test_whitespace_only_override_falls_back_to_default(self):
         """Whitespace-only override is treated as unset."""
-        with patch("registry.auth.oauth_metadata.settings") as mock_settings:
+        with patch("common.auth.oauth_metadata.settings") as mock_settings:
             mock_settings.mcp_advertised_scopes = "   "
             scopes = await derive_supported_scopes()
 
@@ -174,7 +174,7 @@ class TestBuildResourceDocumentationUrl:
     """build_resource_documentation_url() defaults to <registry>/docs/oauth or honors override."""
 
     def test_default_uses_registry_url(self):
-        with patch("registry.auth.oauth_metadata.settings") as mock_settings:
+        with patch("common.auth.oauth_metadata.settings") as mock_settings:
             mock_settings.registry_url = "https://gw.example.com"
             mock_settings.mcp_resource_documentation_url = None
 
@@ -183,7 +183,7 @@ class TestBuildResourceDocumentationUrl:
         assert url == "https://gw.example.com/docs/oauth"
 
     def test_override_takes_precedence(self):
-        with patch("registry.auth.oauth_metadata.settings") as mock_settings:
+        with patch("common.auth.oauth_metadata.settings") as mock_settings:
             mock_settings.registry_url = "https://gw.example.com"
             mock_settings.mcp_resource_documentation_url = "https://docs.example.com/mcp/oauth"
 
@@ -196,7 +196,7 @@ class TestBuildPerServerResourceUrl:
     """Per-server OBO resource URL = the client connection URL (RFC 8707)."""
 
     def test_appends_mcp_by_default(self):
-        from registry.auth.oauth_metadata import build_per_server_resource_url
+        from common.auth.oauth_metadata import build_per_server_resource_url
 
         assert (
             build_per_server_resource_url("https://gw.example.com", "/obo-echo")
@@ -204,7 +204,7 @@ class TestBuildPerServerResourceUrl:
         )
 
     def test_no_double_mcp(self):
-        from registry.auth.oauth_metadata import build_per_server_resource_url
+        from common.auth.oauth_metadata import build_per_server_resource_url
 
         assert (
             build_per_server_resource_url("https://gw.example.com", "/obo-echo/mcp")
@@ -212,7 +212,7 @@ class TestBuildPerServerResourceUrl:
         )
 
     def test_append_mcp_false_omits_suffix(self):
-        from registry.auth.oauth_metadata import build_per_server_resource_url
+        from common.auth.oauth_metadata import build_per_server_resource_url
 
         assert (
             build_per_server_resource_url(
@@ -222,7 +222,7 @@ class TestBuildPerServerResourceUrl:
         )
 
     def test_no_trailing_slash(self):
-        from registry.auth.oauth_metadata import build_per_server_resource_url
+        from common.auth.oauth_metadata import build_per_server_resource_url
 
         url = build_per_server_resource_url("https://gw.example.com", "/x")
         assert not url.endswith("/")
@@ -232,7 +232,7 @@ class TestBuildPerServerPrmUrl:
     """RFC 9728 §3.1 path-aware PRM URL: well-known inserted between origin+path."""
 
     def test_path_aware_form(self):
-        from registry.auth.oauth_metadata import build_per_server_prm_url
+        from common.auth.oauth_metadata import build_per_server_prm_url
 
         assert (
             build_per_server_prm_url("https://gw.example.com", "/obo-echo")
@@ -240,7 +240,7 @@ class TestBuildPerServerPrmUrl:
         )
 
     def test_no_double_mcp(self):
-        from registry.auth.oauth_metadata import build_per_server_prm_url
+        from common.auth.oauth_metadata import build_per_server_prm_url
 
         assert (
             build_per_server_prm_url("https://gw.example.com", "/obo-echo/mcp")
@@ -248,7 +248,7 @@ class TestBuildPerServerPrmUrl:
         )
 
     def test_append_mcp_false(self):
-        from registry.auth.oauth_metadata import build_per_server_prm_url
+        from common.auth.oauth_metadata import build_per_server_prm_url
 
         assert (
             build_per_server_prm_url("https://gw.example.com", "/aws", append_mcp=False)

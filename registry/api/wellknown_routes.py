@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from ..auth.oauth_metadata import (
+from common.auth.oauth_metadata import (
     build_canonical_resource_url,
     build_cimd_document,
     build_per_server_resource_url,
@@ -14,7 +14,8 @@ from ..auth.oauth_metadata import (
     enforce_https,
     entra_forces_per_server_prm,
 )
-from ..core.config import settings
+from common.config import settings
+
 from ..repositories.factory import get_registry_card_repository
 from ..schemas.registry_card import RegistryCard, RegistryContact
 from ..services import ard_service
@@ -247,7 +248,7 @@ async def get_well_known_registry_card():
 
 def _get_active_auth_provider():
     """Lazy import + factory call so route handlers don't pay the cost at import time."""
-    from auth_server.providers.factory import get_auth_provider
+    from common.providers.factory import get_auth_provider
 
     return get_auth_provider()
 

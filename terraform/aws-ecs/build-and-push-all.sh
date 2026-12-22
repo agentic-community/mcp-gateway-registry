@@ -30,7 +30,7 @@ IMAGES=(
   "mcp-gateway-registry|docker/Dockerfile.registry|."
   "mcp-gateway-auth-server|docker/Dockerfile.auth|."
   "mcp-gateway-currenttime|docker/Dockerfile.mcp-server|servers/currenttime"
-  "mcp-gateway-mcpgw|docker/Dockerfile.mcp-server|servers/mcpgw"
+  "mcp-gateway-mcpgw|docker/Dockerfile.mcp-server|."
   "mcp-gateway-openapi-mcp|docker/Dockerfile.openapi-mcp|."
   "mcp-gateway-realserverfaketools|docker/Dockerfile.mcp-server|servers/realserverfaketools"
   "mcp-gateway-flight-booking-agent|agents/a2a/src/flight-booking-agent/Dockerfile|agents/a2a/src/flight-booking-agent"
@@ -57,7 +57,15 @@ for IMAGE_INFO in "${IMAGES[@]}"; do
   aws ecr create-repository --repository-name "${REPO_NAME}" --region "${REGION}" 2>/dev/null || true
 
   # Build, tag, and push
-  if docker build --platform linux/amd64 -f "${DOCKERFILE}" -t "${REPO_NAME}:latest" "${CONTEXT}"; then
+  BUILD_ARGS=()
+  if [ "${REPO_NAME}" = "mcp-gateway-mcpgw" ]; then
+    BUILD_ARGS+=(
+      --build-arg "SERVER_DIR=servers/mcpgw"
+      --build-arg "FINAL_STAGE=mcpgw"
+    )
+  fi
+  if docker build --platform linux/amd64 -f "${DOCKERFILE}" \
+    "${BUILD_ARGS[@]}" -t "${REPO_NAME}:latest" "${CONTEXT}"; then
     docker tag "${REPO_NAME}:latest" "${ECR_REGISTRY}/${REPO_NAME}:latest"
     docker tag "${REPO_NAME}:latest" "${ECR_REGISTRY}/${REPO_NAME}:${IMAGE_TAG}"
     docker push "${ECR_REGISTRY}/${REPO_NAME}:latest"

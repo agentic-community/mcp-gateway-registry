@@ -181,7 +181,7 @@ class TestCreate:
 
     async def test_duplicate_id_raises_asset_id_conflict(self, repo, mock_collection):
         """A DuplicateKeyError on the id index -> AssetIdConflictError (#1276)."""
-        from registry.exceptions import AssetIdConflictError
+        from common.exceptions import AssetIdConflictError
 
         mock_collection.insert_one.side_effect = DuplicateKeyError(
             "E11000 duplicate key", 11000, {"keyPattern": {"id": 1}}

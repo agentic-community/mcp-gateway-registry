@@ -1,7 +1,7 @@
 """
 Unit tests for SKILL.md SSRF handling via the hardened URL guard.
 
-skill_service._is_safe_url now delegates to registry.utils.url_guard. The only
+skill_service._is_safe_url now delegates to common.url_guard. The only
 hosts that bypass the private-IP block are those explicitly configured in
 settings.github_extra_hosts (e.g. GitHub Enterprise Server on a private
 network, issue #938). Built-in public forge domains (github.com, gitlab.com,
@@ -18,14 +18,14 @@ logger = logging.getLogger(__name__)
 
 def _clear_bypass_cache() -> None:
     """Reset the lru_cache so each test sees the patched settings value."""
-    from registry.utils.url_guard import _skill_allowlist
+    from common.url_guard import _skill_allowlist
 
     _skill_allowlist.cache_clear()
 
 
 def _bypass_hosts() -> frozenset[str]:
     """Return the skill-fetch bypass host set derived from current settings."""
-    from registry.utils.url_guard import _skill_allowlist
+    from common.url_guard import _skill_allowlist
 
     return _skill_allowlist().hosts
 
@@ -33,7 +33,7 @@ def _bypass_hosts() -> frozenset[str]:
 class TestBypassAllowlistDerivation:
     """The operator bypass allowlist is derived solely from github_extra_hosts."""
 
-    @patch("registry.utils.url_guard.settings")
+    @patch("common.url_guard.settings")
     def test_empty_when_unconfigured(
         self,
         mock_settings,
@@ -44,7 +44,7 @@ class TestBypassAllowlistDerivation:
 
         assert _bypass_hosts() == frozenset()
 
-    @patch("registry.utils.url_guard.settings")
+    @patch("common.url_guard.settings")
     def test_public_forge_domains_not_in_bypass(
         self,
         mock_settings,
@@ -56,7 +56,7 @@ class TestBypassAllowlistDerivation:
         assert "github.com" not in _bypass_hosts()
         assert "gitlab.com" not in _bypass_hosts()
 
-    @patch("registry.utils.url_guard.settings")
+    @patch("common.url_guard.settings")
     def test_single_ghes_host_added(
         self,
         mock_settings,
@@ -67,7 +67,7 @@ class TestBypassAllowlistDerivation:
 
         assert _bypass_hosts() == frozenset({"github.mycompany.com"})
 
-    @patch("registry.utils.url_guard.settings")
+    @patch("common.url_guard.settings")
     def test_whitespace_and_case_normalised(
         self,
         mock_settings,
@@ -82,7 +82,7 @@ class TestBypassAllowlistDerivation:
 class TestSafeUrlForGHES:
     """GHES URLs bypass the private-IP check only once explicitly configured."""
 
-    @patch("registry.utils.url_guard.settings")
+    @patch("common.url_guard.settings")
     def test_ghes_url_blocked_when_not_configured(
         self,
         mock_settings,
@@ -91,7 +91,7 @@ class TestSafeUrlForGHES:
         mock_settings.github_extra_hosts = ""
         _clear_bypass_cache()
 
-        with patch("registry.utils.url_guard.socket.getaddrinfo") as mock_resolve:
+        with patch("common.url_guard.socket.getaddrinfo") as mock_resolve:
             mock_resolve.return_value = [
                 (None, None, None, None, ("10.0.0.5", 443)),
             ]
@@ -101,7 +101,7 @@ class TestSafeUrlForGHES:
             url = "https://github.mycompany.com/org/repo/blob/main/SKILL.md"
             assert _is_safe_url(url) is False
 
-    @patch("registry.utils.url_guard.settings")
+    @patch("common.url_guard.settings")
     def test_ghes_url_allowed_when_configured(
         self,
         mock_settings,
@@ -114,7 +114,7 @@ class TestSafeUrlForGHES:
         mock_settings.github_extra_hosts = "github.mycompany.com"
         _clear_bypass_cache()
 
-        with patch("registry.utils.url_guard.socket.getaddrinfo") as mock_resolve:
+        with patch("common.url_guard.socket.getaddrinfo") as mock_resolve:
             mock_resolve.return_value = [
                 (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("10.0.0.8", 443))
             ]
@@ -125,7 +125,7 @@ class TestSafeUrlForGHES:
             assert _is_safe_url(url) is True
             mock_resolve.assert_called_once()
 
-    @patch("registry.utils.url_guard.settings")
+    @patch("common.url_guard.settings")
     def test_public_github_on_private_ip_is_blocked(
         self,
         mock_settings,
@@ -139,7 +139,7 @@ class TestSafeUrlForGHES:
         mock_settings.github_extra_hosts = ""
         _clear_bypass_cache()
 
-        with patch("registry.utils.url_guard.socket.getaddrinfo") as mock_resolve:
+        with patch("common.url_guard.socket.getaddrinfo") as mock_resolve:
             mock_resolve.return_value = [
                 (None, None, None, None, ("10.0.0.5", 443)),
             ]
@@ -148,7 +148,7 @@ class TestSafeUrlForGHES:
 
             assert _is_safe_url("https://github.com/org/repo/blob/main/SKILL.md") is False
 
-    @patch("registry.utils.url_guard.settings")
+    @patch("common.url_guard.settings")
     def test_public_github_on_public_ip_is_allowed(
         self,
         mock_settings,
@@ -157,7 +157,7 @@ class TestSafeUrlForGHES:
         mock_settings.github_extra_hosts = ""
         _clear_bypass_cache()
 
-        with patch("registry.utils.url_guard.socket.getaddrinfo") as mock_resolve:
+        with patch("common.url_guard.socket.getaddrinfo") as mock_resolve:
             mock_resolve.return_value = [
                 (None, None, None, None, ("140.82.112.3", 443)),
             ]
@@ -166,7 +166,7 @@ class TestSafeUrlForGHES:
 
             assert _is_safe_url("https://github.com/org/repo/blob/main/SKILL.md") is True
 
-    @patch("registry.utils.url_guard.settings")
+    @patch("common.url_guard.settings")
     def test_unconfigured_internal_host_still_blocked(
         self,
         mock_settings,
@@ -175,7 +175,7 @@ class TestSafeUrlForGHES:
         mock_settings.github_extra_hosts = "github.mycompany.com"
         _clear_bypass_cache()
 
-        with patch("registry.utils.url_guard.socket.getaddrinfo") as mock_resolve:
+        with patch("common.url_guard.socket.getaddrinfo") as mock_resolve:
             mock_resolve.return_value = [
                 (None, None, None, None, ("10.0.0.5", 443)),
             ]

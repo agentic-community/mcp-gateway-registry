@@ -108,14 +108,14 @@ class _Settings:
 
 def _allowlisted_settings():
     """Patch the guard's settings and clear the cached skill allowlist."""
-    import registry.utils.url_guard as url_guard
+    import common.url_guard as url_guard
 
     url_guard._skill_allowlist.cache_clear()
     return patch.object(url_guard, "_get_settings", return_value=_Settings())
 
 
 def _clear_allowlist_cache() -> None:
-    import registry.utils.url_guard as url_guard
+    import common.url_guard as url_guard
 
     url_guard._skill_allowlist.cache_clear()
 

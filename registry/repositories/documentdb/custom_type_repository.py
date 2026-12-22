@@ -15,11 +15,12 @@ from motor.motor_asyncio import AsyncIOMotorCollection
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from ...core.config import settings
+from common.config import settings
+from common.storage.client import get_collection_name, get_documentdb_client
+
 from ...schemas.custom_entity_models import CustomTypeDescriptor
 from ...services.custom_entity_errors import CustomTypeAlreadyExistsError
 from ..interfaces import CustomTypeRepositoryBase
-from .client import get_collection_name, get_documentdb_client
 
 # Configure logging
 logging.basicConfig(

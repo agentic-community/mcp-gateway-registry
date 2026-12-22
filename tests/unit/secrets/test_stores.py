@@ -14,10 +14,11 @@ import json
 
 import pytest
 
-from registry.egress_auth.schemas import StoredToken
-from registry.secrets import keys
-from registry.secrets.openbao.store import OpenBaoStore
-from registry.secrets.secrets_manager.store import SecretsManagerStore
+from common import vault_retry
+from common.egress_auth.schemas import StoredToken
+from common.secrets import keys
+from common.secrets.openbao.store import OpenBaoStore
+from common.secrets.secrets_manager.store import SecretsManagerStore
 
 # (auth_method, user_id, provider, server_path) tuples that stress the encoding.
 HARD_KEYS = [
@@ -315,7 +316,7 @@ class TestOpenBaoReauth:
         store = OpenBaoStore(
             client=client, mount_point="secret", prefix="mcp/egress", reauthenticate=reauth
         )
-        from registry.secrets.interfaces import SecretStoreError
+        from common.secrets.interfaces import SecretStoreError
 
         with pytest.raises(SecretStoreError):
             await store.get_token(
@@ -488,7 +489,7 @@ class _StaleReadBackClient:
 class TestWriteVerificationReadBack:
     @pytest.fixture(autouse=True)
     def _no_backoff(self, monkeypatch):
-        import registry.secrets.secrets_manager.store as store_mod
+        import common.secrets.secrets_manager.store as store_mod
 
         monkeypatch.setattr(store_mod, "_READ_BACK_BACKOFF_BASE", 0)
 
@@ -546,7 +547,7 @@ class TestWriteVerificationReadBack:
         assert pairs == [("github", "/github"), ("slack", "/slack")]
 
     async def test_persistently_stale_read_back_still_fails(self, aws_client):
-        from registry.secrets.interfaces import SecretStoreError
+        from common.secrets.interfaces import SecretStoreError
 
         store = SecretsManagerStore(client=aws_client, prefix="mcp/egress")
         await store.put_token(
@@ -565,8 +566,8 @@ class TestWriteVerificationReadBack:
             )
 
     async def test_read_back_that_keeps_failing_raises_after_last_attempt(self, aws_client):
-        import registry.secrets.secrets_manager.store as store_mod
-        from registry.secrets.interfaces import SecretStoreError
+        import common.secrets.secrets_manager.store as store_mod
+        from common.secrets.interfaces import SecretStoreError
 
         # The secret is created, but every read-back still finds nothing: the last
         # read error is raised, not a verification mismatch.
@@ -601,9 +602,7 @@ class TestOpenBaoTransientRetry:
 
     @pytest.fixture(autouse=True)
     def _no_backoff(self, monkeypatch):
-        import registry.secrets.openbao.store as store_mod
-
-        monkeypatch.setattr(store_mod, "_TRANSIENT_BACKOFF_BASE", 0.0)
+        monkeypatch.setattr(vault_retry, "TRANSIENT_BACKOFF_BASE", 0.0)
 
     def _store(self):
         kv = _FakeKvV2()
@@ -655,8 +654,7 @@ class TestOpenBaoTransientRetry:
         assert got is not None and got.access_token == "a1"
 
     async def test_persistent_transient_raises_after_bounded_retries(self):
-        import registry.secrets.openbao.store as store_mod
-        from registry.secrets.interfaces import SecretStoreError
+        from common.secrets.interfaces import SecretStoreError
 
         store, kv = self._store()
         calls = {"n": 0}
@@ -671,7 +669,7 @@ class TestOpenBaoTransientRetry:
                 "oauth2", "alice", "github", "/github-mcp", _token(), purpose=keys.EGRESS_PURPOSE
             )
         # initial attempt + N bounded retries, then give up (no infinite loop)
-        assert calls["n"] == store_mod._TRANSIENT_RETRIES + 1
+        assert calls["n"] == vault_retry.TRANSIENT_RETRIES + 1
 
     async def test_non_transient_error_is_not_retried(self):
         store, kv = self._store()
@@ -682,7 +680,7 @@ class TestOpenBaoTransientRetry:
             raise Exception("malformed data: not retryable")
 
         kv.create_or_update_secret = bad_write
-        from registry.secrets.interfaces import SecretStoreError
+        from common.secrets.interfaces import SecretStoreError
 
         with pytest.raises(SecretStoreError):
             await store.put_token(
@@ -725,17 +723,16 @@ class TestTransientRetryBudget:
     a coupled magic number."""
 
     def test_budget_matches_backoff_sum(self):
-        import registry.secrets.openbao.store as store_mod
-
         expected = sum(
-            store_mod._TRANSIENT_BACKOFF_BASE * (2**i) for i in range(store_mod._TRANSIENT_RETRIES)
+            vault_retry.TRANSIENT_BACKOFF_BASE * (2**i)
+            for i in range(vault_retry.TRANSIENT_RETRIES)
         )
-        assert store_mod.transient_retry_budget_seconds() == expected
+        assert vault_retry.transient_retry_budget_seconds() == expected
 
     def test_budget_is_current_default(self):
         # 0.5 + 1 + 2 + 4 = 7.5s with today's constants; a guard against silent
         # drift that would decouple it from the auth-server vend timeout.
-        from registry.secrets.openbao.store import transient_retry_budget_seconds
+        from common.vault_retry import transient_retry_budget_seconds
 
         assert transient_retry_budget_seconds() == pytest.approx(7.5)
 
@@ -828,7 +825,7 @@ class TestMutationFromStaleRead:
 
     @pytest.fixture(autouse=True)
     def _no_backoff(self, monkeypatch):
-        import registry.secrets.secrets_manager.store as store_mod
+        import common.secrets.secrets_manager.store as store_mod
 
         monkeypatch.setattr(store_mod, "_READ_BACK_BACKOFF_BASE", 0)
         monkeypatch.setattr(store_mod, "_FRESH_READ_BACKOFF_BASE", 0, raising=False)
@@ -937,7 +934,7 @@ class TestMutationFromStaleRead:
         assert client.stale_served == 2
 
     async def test_read_that_stays_stale_is_not_written_back(self, aws_client):
-        from registry.secrets.interfaces import SecretStoreError
+        from common.secrets.interfaces import SecretStoreError
 
         client = _LateStaleReadClient(aws_client, stale_reads=100)
         client.armed = False
@@ -956,7 +953,7 @@ class TestMutationFromStaleRead:
         assert (await self._get(store, "glpi")).access_token == "glpi-old"
 
     async def test_read_that_stays_stale_is_served_rather_than_failing(self, aws_client):
-        import registry.secrets.secrets_manager.store as store_mod
+        import common.secrets.secrets_manager.store as store_mod
 
         client = _LateStaleReadClient(aws_client, stale_reads=100)
         client.armed = False
@@ -986,7 +983,7 @@ class TestMutationFromStaleRead:
         assert (await self._get(store, "pac")).access_token == "pac-new"
 
     async def test_replaced_versions_are_forgotten_after_their_delay(self, aws_client, monkeypatch):
-        import registry.secrets.secrets_manager.store as store_mod
+        import common.secrets.secrets_manager.store as store_mod
 
         store = SecretsManagerStore(client=aws_client, prefix="mcp/egress")
         await self._put(store, "move", "move-old")

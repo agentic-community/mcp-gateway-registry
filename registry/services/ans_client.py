@@ -10,7 +10,7 @@ from datetime import (
 
 import httpx
 
-from registry.core.config import settings
+from common.config import settings
 from registry.schemas.ans_models import (
     ANSCertificateInfo,
     ANSEndpointInfo,

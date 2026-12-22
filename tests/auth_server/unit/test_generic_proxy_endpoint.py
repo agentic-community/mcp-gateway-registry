@@ -22,9 +22,9 @@ os.environ.setdefault("SECRET_KEY", "test-secret-key-that-is-definitely-long-eno
 
 from fastapi import Request  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from internal_request_token import verify_generic_proxy_token  # noqa: E402
 
 import auth_server.server as server_module  # noqa: E402
+from auth_server.internal_request_token import verify_generic_proxy_token  # noqa: E402
 from auth_server.server import app  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -198,7 +198,7 @@ class TestHappyPathAndRedirect:
         """When the guarded transport blocks the outbound (rebind/denied IP at
         connect time) it raises UrlValidationError. The hop must catch it and
         return a deliberate 502, not let it escape as an opaque 500."""
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         app.dependency_overrides[verify_generic_proxy_token] = _override_claims()
 

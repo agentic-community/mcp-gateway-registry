@@ -8,7 +8,9 @@ from typing import Any
 from motor.motor_asyncio import AsyncIOMotorCollection
 from pymongo.errors import DuplicateKeyError
 
-from ...exceptions import AssetIdConflictError
+from common.exceptions import AssetIdConflictError
+from common.storage.client import get_collection_name, get_documentdb_client
+
 from ...schemas.agent_models import AgentCard
 from ...utils.url_normalize import ENTITY_TYPE_AGENT, NORMALIZED_IDENTITY_URL_FIELD
 from ..interfaces import AgentRepositoryBase
@@ -19,12 +21,12 @@ from ._identity_url_sidecar import (
     find_by_normalized_identity_url,
     populate_normalized_identity_url,
 )
+from ._proxied_query import query_proxied
 from ._unique_id_index import (
     backfill_missing_id,
     ensure_unique_id_index,
     find_doc_by_id,
 )
-from .client import get_collection_name, get_documentdb_client
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +91,8 @@ class DocumentDBAgentRepository(AgentRepositoryBase):
     async def get(
         self,
         path: str,
+        *,
+        raise_on_error: bool = False,
     ) -> AgentCard | None:
         """Get agent by path."""
         collection = await self._get_collection()
@@ -102,6 +106,8 @@ class DocumentDBAgentRepository(AgentRepositoryBase):
             return AgentCard(**agent_doc)
         except Exception as e:
             logger.error(f"Error getting agent '{path}' from DocumentDB: {e}", exc_info=True)
+            if raise_on_error:
+                raise
             return None
 
     async def list_proxied(self) -> list[dict[str, Any]]:
@@ -126,17 +132,12 @@ class DocumentDBAgentRepository(AgentRepositoryBase):
             "url": 1,
             "sync_metadata": 1,
         }
-        try:
-            collection = await self._get_collection()
-            cursor = collection.find({"is_proxied": True}, projection)
-            rows = []
-            async for doc in cursor:
-                doc["path"] = doc.pop("_id")
-                rows.append(doc)
-            return rows
-        except Exception as e:
-            logger.error(f"Error listing proxied agents from DocumentDB: {e}", exc_info=True)
-            return []
+        return await query_proxied(
+            get_collection=self._get_collection,
+            projection=projection,
+            logger=logger,
+            label="agents",
+        )
 
     async def list_all(self) -> list[AgentCard]:
         """List all agents."""

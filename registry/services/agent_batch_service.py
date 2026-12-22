@@ -10,7 +10,8 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
-from ..core.config import settings
+from common.config import settings
+
 from ..repositories.documentdb.agent_batch_job_repository import (
     AgentBatchJobRepository,
 )

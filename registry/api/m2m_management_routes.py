@@ -13,6 +13,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
+from common.storage.client import get_documentdb_client
 from registry.api._admin_grant_audit import audit_admin_grant
 from registry.audit.context import set_audit_action
 from registry.auth.csrf import verify_csrf_token_flexible
@@ -20,7 +21,6 @@ from registry.auth.dependencies import nginx_proxied_auth
 from registry.observability.meters import (
     m2m_management_requests_total,
 )
-from registry.repositories.documentdb.client import get_documentdb_client
 from registry.schemas.idp_m2m_client import (
     IdPM2MClient,
     IdPM2MClientCreate,

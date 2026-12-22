@@ -17,16 +17,16 @@ import json
 
 import pytest
 
-from registry.egress_auth.schemas import StoredToken
-from registry.secrets import keys
-from registry.secrets.credential_codec import (
+from common.egress_auth.schemas import StoredToken
+from common.secrets import keys
+from common.secrets.credential_codec import (
     _AAD_PREFIX,
     CredentialCodec,
     build_credential_codec,
 )
-from registry.secrets.interfaces import SecretStoreError
-from registry.secrets.openbao.store import OpenBaoStore
-from registry.secrets.secrets_manager.store import SecretsManagerStore
+from common.secrets.interfaces import SecretStoreError
+from common.secrets.openbao.store import OpenBaoStore
+from common.secrets.secrets_manager.store import SecretsManagerStore
 
 _KEY = "unit-test-egress-root-key-abcdefghijklmnop"  # >= 32 bytes, non-placeholder
 _ADDR = ("oauth2", "auth0|abc123", "github", "/github-mcp/mcp")

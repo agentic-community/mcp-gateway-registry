@@ -16,7 +16,6 @@ import secrets
 import socket
 
 # Import shared scopes loader and repository factory from registry common module
-import sys
 import time
 import urllib.parse
 import uuid
@@ -40,9 +39,28 @@ import yaml
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from jwt.api_jwk import PyJWK
+from pydantic import (
+    BaseModel,
+    Field,
+    StrictStr,
+    ValidationInfo,
+    field_validator,
+)
+from starlette.background import BackgroundTask
 
-# Import metrics middleware
-from internal_request_token import (
+from auth_server.auth_path_stats import flush_loop as auth_path_flush_loop
+from auth_server.auth_path_stats import flush_once as auth_path_flush_once
+from auth_server.egress_obo import (
+    OboConfigError,
+    OboConsentRequired,
+    OboExchangeError,
+    OboReauthRequired,
+    OboUnsupportedIdpError,
+    obo_exchange,
+)
+from auth_server.internal_request_token import (
     VALIDATE_RESPONSE_HEADER_BUDGET,
     InternalTokenTooLargeError,
     mint_generic_proxy_token,
@@ -51,109 +69,58 @@ from internal_request_token import (
     verify_generic_proxy_token,
     verify_mcp_proxy_token,
 )
-from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
-from jsonrpc_body import (
+from auth_server.jsonrpc_body import (
     AmbiguousJsonRpcBodyError,
     parse_jsonrpc_body,
 )
-from jwt.api_jwk import PyJWK
-from mcp_apps_domain import RESOURCES_READ_METHOD as MCP_APPS_RESOURCES_READ_METHOD
-from mcp_apps_domain import claude_ui_domain as mcp_apps_claude_ui_domain
-from mcp_apps_domain import rewrite_ui_domains as mcp_apps_rewrite_ui_domains
-from mcp_apps_domain import trusted_connector_url as mcp_apps_trusted_connector_url
-from mcp_private_results import (
-    mark_results_private,
-    should_mark_private,
+from auth_server.mcp_apps_domain import RESOURCES_READ_METHOD as MCP_APPS_RESOURCES_READ_METHOD
+from auth_server.mcp_apps_domain import claude_ui_domain as mcp_apps_claude_ui_domain
+from auth_server.mcp_apps_domain import rewrite_ui_domains as mcp_apps_rewrite_ui_domains
+from auth_server.mcp_apps_domain import trusted_connector_url as mcp_apps_trusted_connector_url
+from auth_server.mcp_private_results import mark_results_private, should_mark_private
+from auth_server.metrics_middleware import add_auth_metrics_middleware
+from auth_server.observability.mcp_tracing import (
+    THREAD_CLASSIFY_BYTES,
+    AuthorizationOutcome,
+    ForwardOutcome,
+    McpSpanContext,
+    authorization_outcome_for_status,
+    current_trace_claim,
+    parse_trace_claim,
 )
-from metrics_middleware import add_auth_metrics_middleware
-from starlette.background import BackgroundTask
-
-try:
-    from auth_path_stats import flush_loop as auth_path_flush_loop
-    from auth_path_stats import flush_once as auth_path_flush_once
-    from observability.mcp_tracing import (
-        THREAD_CLASSIFY_BYTES,
-        AuthorizationOutcome,
-        ForwardOutcome,
-        McpSpanContext,
-        authorization_outcome_for_status,
-        current_trace_claim,
-        parse_trace_claim,
-    )
-    from observability.meters import (
-        audit_integrity_degraded_total,
-        record_generic_proxy_request,
-        record_generic_proxy_slot_rejected,
-        record_generic_proxy_stream_outcome,
-        record_mcp_upstream_duration,
-        redirect_rejected_total,
-        token_mint_total,
-        zero_init_metrics,
-    )
-except ImportError:
-    from auth_server.auth_path_stats import flush_loop as auth_path_flush_loop
-    from auth_server.auth_path_stats import flush_once as auth_path_flush_once
-    from auth_server.observability.mcp_tracing import (
-        THREAD_CLASSIFY_BYTES,
-        AuthorizationOutcome,
-        ForwardOutcome,
-        McpSpanContext,
-        authorization_outcome_for_status,
-        current_trace_claim,
-        parse_trace_claim,
-    )
-    from auth_server.observability.meters import (
-        audit_integrity_degraded_total,
-        record_generic_proxy_request,
-        record_generic_proxy_slot_rejected,
-        record_generic_proxy_stream_outcome,
-        record_mcp_upstream_duration,
-        redirect_rejected_total,
-        token_mint_total,
-        zero_init_metrics,
-    )
-try:
-    from egress_obo import (
-        OboConfigError,
-        OboConsentRequired,
-        OboExchangeError,
-        OboReauthRequired,
-        OboUnsupportedIdpError,
-        obo_exchange,
-    )
-except ImportError:
-    from auth_server.egress_obo import (
-        OboConfigError,
-        OboConsentRequired,
-        OboExchangeError,
-        OboReauthRequired,
-        OboUnsupportedIdpError,
-        obo_exchange,
-    )
-
-# Import provider factory
-from providers.base import normalize_groups_claim
-from providers.cognito import resolve_cognito_domain_prefix
-from providers.factory import get_auth_provider
-from providers.keycloak import _extract_keycloak_groups
-from pydantic import (
-    BaseModel,
-    Field,
-    StrictStr,
-    ValidationInfo,
-    field_validator,
+from auth_server.observability.meters import (
+    record_generic_proxy_request,
+    record_generic_proxy_slot_rejected,
+    record_generic_proxy_stream_outcome,
+    record_mcp_upstream_duration,
+    redirect_rejected_total,
+    token_mint_total,
+    zero_init_metrics,
 )
+from common.audit import models as audit_models
+from common.audit.mcp_logger import MCPLogger
+from common.audit.models import Identity, MCPServer, TokenMintAuditRecord
+from common.audit.request_id import new_audit_request_id, sanitize_correlation_id
+from common.audit.service import (
+    AuditLogger,
+    NonDurableAuditError,
+    _record_integrity_degradation,
+    enforce_durable_audit_sink,
+)
+from common.audit.sink import emit_audit_event
+from common.auth.egress_principal import canonical_auth_method
+from common.auth.internal import _INTERNAL_JWT_ISSUER as JWT_ISSUER
+from common.auth.internal import validate_internal_auth
+from common.config import settings
+from common.egress_auth.fallback_key import is_fallback_shaped, username_fallback_key
+from common.egress_auth.session_vault_user import session_vault_user_id
+from common.exceptions import UrlValidationError
+from common.instance import resolve_instance_id
+from common.log_redaction import SENSITIVE_HEADER_SUBSTRINGS, redact_url
+from common.logging_setup import setup_logging as _setup_logging
 
-sys.path.insert(0, "/app")
-# Import MCP audit logging components
-from registry.audit import models as audit_models
-from registry.audit.mcp_logger import MCPLogger
-from registry.audit.models import Identity, MCPServer, TokenMintAuditRecord
-from registry.audit.request_id import new_audit_request_id, sanitize_correlation_id
-from registry.audit.service import AuditLogger, NonDurableAuditError, enforce_durable_audit_sink
-from registry.audit.sink import emit_audit_event
-from registry.common.log_redaction import redact_url
-from registry.common.mcp_protocol import (
+# These registry-domain helpers have not yet been extracted by this commit.
+from common.mcp_protocol import (
     DENIED_BY_SCOPES,
     DENIED_NO_SCOPES,
     DENIED_ORIGIN,
@@ -163,45 +130,41 @@ from registry.common.mcp_protocol import (
     request_meta,
     shape_result,
 )
-from registry.common.request_origin import (
-    origin_of_url,
-    origin_refusal,
-)
-from registry.common.response_redaction import (
+from common.observability.meters import audit_integrity_degraded_total
+from common.observability.outbound_trace_context import outbound_trace_context_allowed
+from common.providers.base import normalize_groups_claim
+from common.providers.cognito import resolve_cognito_domain_prefix
+from common.providers.entra import GraphGroupLookupError, configure_obo_exchange
+from common.providers.factory import get_auth_provider
+from common.providers.keycloak import _extract_keycloak_groups
+from common.request_origin import origin_of_url, origin_refusal
+from common.request_utils import get_client_ip
+from common.response_redaction import (
     REDACTED,
     StreamRedactor,
     header_value_secrets,
     redact,
     secret_forms,
 )
-from registry.common.scopes_loader import reload_scopes_config
-from registry.common.secret_key import validate_secret_key, validate_signing_secret
-from registry.common.session_cookie import (
+from common.scopes.factory import get_scope_repository
+from common.scopes.loader import reload_scopes_config
+from common.secret_key import validate_secret_key, validate_signing_secret
+from common.session_cookie import (
     SessionCookieAttributes,
     join_cookie_fields,
     session_cookie_attributes,
     session_cookie_values,
     single_session_cookie,
 )
-from registry.common.tool_grants import (
+from common.storage.server_tools import load_blocked_tools
+from common.tool_grants import (
     has_wildcard,
     normalize_name_list,
     normalize_server_name,
     server_names_match,
     tool_call_allowed,
 )
-from registry.core.config import settings
-from registry.egress_auth.fallback_key import is_fallback_shaped, username_fallback_key
-from registry.egress_auth.service import canonical_auth_method
-from registry.egress_auth.session_vault_user import session_vault_user_id
-
-# Configure logging using shared module (RotatingFileHandler + optional MongoDB)
-from registry.exceptions import UrlValidationError
-from registry.repositories.factory import get_scope_repository, get_server_repository
-from registry.utils.logging_setup import setup_logging as _setup_logging
-from registry.utils.outbound_trace_context import outbound_trace_context_allowed
-from registry.utils.request_utils import get_client_ip
-from registry.utils.url_guard import (
+from common.url_guard import (
     PROXY_PROFILE,
     decoded_subpath_reject_reason,
     guarded_async_client,
@@ -216,22 +179,36 @@ _auth_log_file = _setup_logging(service_name="auth-server")
 logger = logging.getLogger(__name__)
 logger.info(f"Auth-server logging configured. Writing to file: {_auth_log_file}")
 
-# Import JWT constants from shared internal auth module.
-#
-# The issuer is shared (the same auth server issues both user and internal
-# tokens). The AUDIENCE is deliberately NOT shared: user tokens use
-# ``_USER_JWT_AUDIENCE`` ("mcp-registry") below, while internal service tokens
-# use ``_INTERNAL_JWT_AUDIENCE`` ("mcp-internal"). Historically this file
-# borrowed ``_INTERNAL_JWT_AUDIENCE`` for user tokens too, which collapsed the
-# trust boundary between user and internal tokens (Security Finding 1). Keep
-# these two audiences distinct.
-from registry.auth.internal import (
-    _INTERNAL_JWT_ISSUER as JWT_ISSUER,
-)
-from registry.auth.internal import validate_internal_auth
+
+async def _entra_obo_exchange(
+    provider: Any,
+    **kwargs: Any,
+) -> tuple[str, int]:
+    """Adapt auth-server OBO errors to the shared provider's bounded reasons."""
+    try:
+        return await obo_exchange(provider, **kwargs)
+    except OboConsentRequired as exc:
+        raise GraphGroupLookupError(
+            "Microsoft Graph token exchange failed", reason="consent"
+        ) from exc
+    except OboConfigError as exc:
+        raise GraphGroupLookupError(
+            "Microsoft Graph token exchange failed", reason="configuration"
+        ) from exc
+    except OboExchangeError as exc:
+        raise GraphGroupLookupError(
+            "Microsoft Graph token exchange failed", reason="token_exchange"
+        ) from exc
+
+
+configure_obo_exchange(_entra_obo_exchange)
 
 # Audience for end-user access tokens. MUST stay distinct from
-# registry.auth.internal._INTERNAL_JWT_AUDIENCE ("mcp-internal").
+# ``common.auth.internal._INTERNAL_JWT_AUDIENCE`` ("mcp-internal"): the JWT
+# issuer is shared (the same auth server issues both user and internal tokens)
+# but the audiences are not. Historically this file borrowed
+# ``_INTERNAL_JWT_AUDIENCE`` for user tokens too, which collapsed the trust
+# boundary between user and internal tokens (Security Finding 1).
 _USER_JWT_AUDIENCE: str = "mcp-registry"
 
 # Spellings accepted for ENTRA_ENABLED, matching the registry's Pydantic bool
@@ -242,7 +219,7 @@ _ENTRA_ENABLED_FALSE: frozenset[str] = frozenset({"false", "0", "no", "off", "f"
 # MCP access-token lifetimes are operator-configurable via the registry Settings
 # (MCP_TOKEN_MAX_TTL_HOURS / MCP_TOKEN_DEFAULT_TTL_HOURS), defaulting to 24h max
 # and 8h default. `settings` already clamps the max to a hardcoded 7-day absolute
-# ceiling (see registry.core.config.MCP_TOKEN_ABSOLUTE_MAX_TTL_HOURS) and floors
+# ceiling (see common.config.MCP_TOKEN_ABSOLUTE_MAX_TTL_HOURS) and floors
 # both at 1h, so no unbounded or non-positive lifetime is possible regardless of
 # config. Sourced from the settings singleton at import (same pattern as
 # MAX_TOKENS_PER_USER_PER_HOUR below). Issue #1477.
@@ -264,6 +241,11 @@ MAX_LOGOUT_URL_LENGTH: int = 2000
 # routing; a trusted registered path can itself end in one of these names.
 MCP_TRANSPORT_ENDPOINTS: frozenset[str] = frozenset({"mcp", "sse", "messages"})
 
+# Providers whose callback identity comes from a nonce-bound, verified id_token.
+_OIDC_ID_TOKEN_PROVIDERS: frozenset[str] = frozenset(
+    {"keycloak", "entra", "okta", "auth0", "pingfederate"}
+)
+
 # Rate limiting for token generation (simple in-memory counter)
 user_token_generation_counts: dict[str, int] = {}
 MAX_TOKENS_PER_USER_PER_HOUR = int(os.environ.get("MAX_TOKENS_PER_USER_PER_HOUR", "100"))
@@ -271,7 +253,7 @@ MAX_TOKENS_PER_USER_PER_HOUR = int(os.environ.get("MAX_TOKENS_PER_USER_PER_HOUR"
 
 # MCP tools/list filter configuration (Issue #1026).
 #
-# Prefer the canonical registry.core.config.settings fields when they
+# Prefer the canonical common.config.settings fields when they
 # exist; fall back to env vars so this module stays importable during
 # the rollout window in which the Settings class may not yet carry the
 # new fields (parallel agent work).
@@ -448,7 +430,7 @@ def _canonical_egress_user(validation_result: dict) -> str:
     Resolution (first hit wins):
       0. A session cookie (``method == "session_cookie"``): the key the login
          stored on the session, read through ``session_vault_user_id``
-         (``registry/egress_auth/session_vault_user.py``) and nothing else. The
+         (``common/egress_auth/session_vault_user.py``) and nothing else. The
          registry's raw cookie path (``enhanced_auth``) and the token mint read
          the session through the same function, so no other session field (its
          ``provider`` or ``username``, which each service projects on its own)
@@ -790,6 +772,28 @@ def _audit_provider(validation_result: dict) -> str | None:
     if validation_result.get("method") == AUTH_METHOD_SELF_SIGNED:
         return None
     return _claim_str(settings.auth_provider)
+
+
+def _mcp_audit_identity(
+    validation_result: dict[str, Any] | None,
+    scopes: list[str] | None = None,
+) -> Identity:
+    """Attribute MCP access records only to authenticated callers."""
+    if not validation_result or validation_result.get("valid") is not True:
+        return Identity(
+            username=AUDIT_IDENTITY_ANONYMOUS, auth_method="unknown", credential_type="none"
+        )
+    auth_method = validation_result.get("method") or "unknown"
+    return Identity(
+        username=_audit_identity_display(validation_result),
+        auth_method=auth_method,
+        provider=_audit_provider(validation_result),
+        groups=validation_result.get("groups") or [],
+        scopes=scopes or [],
+        is_admin=validation_result.get("is_admin", False),
+        credential_type="session_cookie" if _is_cookie_auth_method(auth_method) else "bearer_token",
+        **_audit_identity_claims(validation_result),
+    )
 
 
 def _audit_identity_token_claim(validation_result: dict, request_id: str) -> dict:
@@ -1198,6 +1202,8 @@ def _attach_registry_ui_token(
     auth_method: str,
     client_id: str,
     egress_user: str = "",
+    *,
+    named_api_key: bool = False,
 ) -> None:
     """Mint and attach the X-Internal-Token-Registry for the registry /api/ hop.
 
@@ -1235,6 +1241,7 @@ def _attach_registry_ui_token(
             auth_method=auth_method,
             client_id=client_id,
             egress_user=egress_user,
+            named_api_key=named_api_key,
         )
     except ValueError as exc:
         logger.error(f"/validate: could not mint registry-ui token: {exc}")
@@ -1427,6 +1434,188 @@ def _expire_other_session_cookie_variant(
         response.delete_cookie(**expiry)
 
 
+_DENIAL_AUDIT_TIMEOUT_SECONDS = 0.5
+
+
+async def _audit_access_failure(
+    request: Request,
+    *,
+    server_name: str | None,
+    request_id: str,
+    body: str | None,
+    mcp_session_id: str | None,
+    client_ip: str,
+    original_url: str | None,
+    correlation_id: str | None,
+    duration_ms: float,
+    status_code: int,
+    validation_result: dict[str, Any] | None,
+) -> None:
+    """Record an edge denial in the appropriate audit stream.
+
+    Args:
+        request: The subrequest, for the forwarded-for and user-agent headers.
+        server_name: The proxied entity derived from the URL (audit target).
+        request_id: Correlates this record with the request.
+        body: The captured request body, recorded for protocol-level detail.
+        mcp_session_id: MCP session header, when the caller sent one.
+        client_ip: Caller address as resolved from the proxy headers.
+        original_url: The URL nginx was asked to proxy.
+        correlation_id: Cross-service trace id, when present.
+        duration_ms: Time spent before the refusal.
+        status_code: The HTTP status the caller will receive.
+        validation_result: Verified identity, if authentication succeeded.
+    """
+    try:
+        marker = settings.auth_server_nginx_marker_secret
+        from_nginx = bool(marker) and secrets.compare_digest(
+            request.headers.get("X-Validate-Source-Secret", ""), marker
+        )
+        registry_path = _is_registry_api_request(original_url or "")
+        is_registry = from_nginx and (
+            request.headers.get("X-Registry-Api-Auth") == "1" or registry_path
+        )
+        async with asyncio.timeout(_DENIAL_AUDIT_TIMEOUT_SECONDS):
+            if is_registry:
+                audit_logger = get_audit_logger()
+                if audit_logger is not None:
+                    await audit_logger.log_event(
+                        audit_models.RegistryApiAccessRecord(
+                            timestamp=datetime.now(UTC),
+                            request_id=request_id,
+                            correlation_id=correlation_id,
+                            instance_id=resolve_instance_id(),
+                            identity=_mcp_audit_identity(validation_result),
+                            request=audit_models.Request(
+                                method=request.headers.get("X-Original-Method") or request.method,
+                                path=urlparse(original_url or "").path or "/",
+                                client_ip=client_ip,
+                                forwarded_for=request.headers.get("X-Forwarded-For"),
+                                user_agent=request.headers.get("User-Agent"),
+                            ),
+                            response=audit_models.Response(
+                                status_code=status_code, duration_ms=duration_ms
+                            ),
+                            authorization=audit_models.Authorization(decision="DENY"),
+                        )
+                    )
+                return
+            if not server_name or registry_path:
+                return
+            mcp_logger = get_mcp_logger()
+            if not mcp_logger:
+                return
+            await mcp_logger.log_mcp_access(
+                request_id=request_id,
+                identity=_mcp_audit_identity(validation_result),
+                mcp_server=MCPServer(
+                    name=server_name,
+                    path=f"/{server_name}",
+                    proxy_target=redact_url(original_url),
+                ),
+                request_body=body.encode("utf-8") if body else b"",
+                response_status="error",
+                duration_ms=duration_ms,
+                mcp_session_id=mcp_session_id,
+                error_code=status_code,
+                error_message="Request denied",
+                client_ip=client_ip,
+                forwarded_for=request.headers.get("X-Forwarded-For"),
+                user_agent=request.headers.get("User-Agent"),
+                correlation_id=correlation_id,
+            )
+    except TimeoutError:
+        logger.critical(
+            "AUDIT WRITE UNCONFIRMED: denial write timed out (request_id=%s)", request_id
+        )
+        _record_integrity_degradation("write_unconfirmed")
+    except Exception as exc:
+        logger.critical(
+            "AUDIT RECORD DROPPED: denial write failed (request_id=%s): %s",
+            request_id,
+            type(exc).__name__,
+        )
+        _record_integrity_degradation("record_dropped")
+
+
+def _static_identity_response(
+    request: "Request",
+    *,
+    username: str,
+    client_id: str,
+    scopes: list[str],
+    groups: list[str],
+    auth_method: str,
+    named_api_key: bool = False,
+) -> JSONResponse:
+    """Build the /validate 200 for a static-credential caller.
+
+    Both shared-secret paths (federation-static, network-trusted) synthesize an
+    identity rather than validating an IdP token, and both must hand nginx the same
+    response shape as the main path: the identity body, the X-* headers
+    auth_request_set captures, and the two hop tokens their callers need.
+
+    They mint the MCP and registry-API hop tokens but NEVER a generic-proxy token:
+    the generic hop's CSRF gate lives on the main path, downstream of here, so a
+    generic credential minted from here would skip it.
+
+    Args:
+        request: The subrequest, read for nginx's resolved-upstream markers.
+        username: Synthesized principal name.
+        client_id: Synthesized client id.
+        scopes: Scopes this credential grants.
+        groups: Groups to assert (empty for federation peers).
+        auth_method: The static method name, stamped into body, header and tokens.
+        named_api_key: Whether /validate verified a raw named key.
+
+    Returns:
+        The 200 response, with headers and hop tokens attached.
+    """
+    response = JSONResponse(
+        content={
+            "valid": True,
+            "username": username,
+            "client_id": client_id,
+            "scopes": scopes,
+            "method": auth_method,
+            "groups": groups,
+            "server_name": None,
+            "tool_name": None,
+        },
+        status_code=200,
+    )
+    response.headers["X-User"] = username
+    response.headers["X-Username"] = username
+    response.headers["X-Client-Id"] = client_id
+    response.headers["X-Scopes"] = " ".join(scopes)
+    response.headers["X-Auth-Method"] = auth_method
+    response.headers["X-Server-Name"] = ""
+    response.headers["X-Tool-Name"] = ""
+
+    _attach_mcp_proxy_token(
+        request,
+        response,
+        subject=username,
+        scopes=scopes,
+        server_name="",
+        auth_method=auth_method,
+    )
+    # Static callers have no session row: the registry reads the asserted groups
+    # (federation peers assert none, and _derive_user_context short-circuits
+    # federation-static to a no-access context). Minting keeps /api/* reachable.
+    _attach_registry_ui_token(
+        request,
+        response,
+        subject=username,
+        session_id="",
+        groups=groups,
+        auth_method=auth_method,
+        client_id=client_id,
+        named_api_key=named_api_key,
+    )
+    return _enforce_validate_header_budget(response, username)
+
+
 def _generic_write_csrf_refused(
     is_generic_request: bool,
     http_verb: str,
@@ -1481,7 +1670,7 @@ def _read_propagate_trace_context() -> bool:
     generic proxy. Off by default: a trace id tells a third-party backend that the
     call exists in the operator's tracing system. Turn it on for backends that
     export spans into the same tracing backend. Calls the registry makes by itself
-    never send trace context (see ``registry.utils.outbound_trace_context``).
+    never send trace context (see ``common.observability.outbound_trace_context``).
     """
     return bool(getattr(settings, "propagate_trace_context_to_backends", False))
 
@@ -1552,33 +1741,6 @@ def _read_mcp_proxy_timeout() -> float:
         logger.warning(f"Invalid MCP_PROXY_TIMEOUT={raw!r}; using default {default_timeout}")
         return default_timeout
     return max(candidate, minimum_timeout)
-
-
-# Global scopes configuration (will be loaded during FastAPI startup)
-SCOPES_CONFIG: dict[str, Any] = {}
-
-
-def _log_scopes_loaded(scopes_config: dict) -> None:
-    """Log the loaded scopes config, loudly when the collection is empty.
-
-    An empty scopes collection means every authenticated user falls back to
-    read-only access regardless of group membership. Scopes are not auto-seeded,
-    so an empty config is almost always a skipped post-deployment step. Emit a
-    WARNING with actionable remediation in that case (issue #1248); otherwise
-    keep the existing INFO line unchanged.
-    """
-    group_mappings = scopes_config.get("group_mappings", {})
-    if not group_mappings:
-        logger.warning(
-            "Loaded scopes configuration on startup with 0 group mappings. "
-            "The scopes collection is EMPTY — all users will be read-only. "
-            "Seed scopes via the post-deployment init (run-documentdb-init.sh) "
-            "or load-scopes.py."
-        )
-    else:
-        logger.info(
-            f"Loaded scopes configuration on startup with {len(group_mappings)} group mappings"
-        )
 
 
 # Static token auth: use static API key instead of IdP JWT for Registry API
@@ -1813,18 +1975,9 @@ async def _build_static_token_map() -> None:
         return
 
     for entry in parsed:
-        scopes = await map_groups_to_scopes(entry.groups)
-        if not scopes:
-            logging.warning(
-                "Static key '%s' has no scope mappings for groups %s. "
-                "Requests using this key will get 403 on all protected endpoints.",
-                entry.name,
-                entry.groups,
-            )
         token_map[entry.name] = {
             "key_bytes": entry.key.encode("utf-8"),
-            "groups": list(entry.groups),
-            "scopes": scopes,
+            "groups": entry.groups,
         }
 
     if REGISTRY_API_TOKEN:
@@ -2304,37 +2457,16 @@ def _mask_sensitive_dict(
     return masked
 
 
-# Substrings that mark a header name (case-insensitive) as credential-bearing.
-# Matching is fail-closed: any header whose name contains one of these markers
-# has its value masked, so a new credential header (e.g. ``X-Auth-Credential``,
-# ``X-Api-Key``) forwarded on the auth subrequest is never logged in plaintext.
-#
-# KEEP IN SYNC with ``registry.common.log_redaction.SENSITIVE_HEADER_SUBSTRINGS``
-# -- this is a duplicate because the auth server is a separate deployable and
-# cannot import the registry package. ``test_header_substrings_match_shared_redactor``
-# (tests/auth_server/unit/test_server.py) fails if the two lists drift apart.
-_SENSITIVE_HEADER_SUBSTRINGS: tuple[str, ...] = (
-    "authorization",
-    "cookie",
-    "token",
-    "secret",
-    "credential",
-    "x-mcp-connector-",
-    "password",
-    "api-key",
-    "apikey",
-    "auth",
-    "jwt",
-    "bearer",
-    "session",
-    "key",
-)
-
-
 def _is_sensitive_header_name(name: str) -> bool:
-    """Return True when a header name should be masked before logging."""
+    """Return True when a header name should be masked before logging.
+
+    The marker list is ``common.log_redaction.SENSITIVE_HEADER_SUBSTRINGS`` --
+    shared with the registry so a new credential header (``X-Auth-Credential``,
+    ``X-Api-Key``, ...) is masked on both sides of the hop at once. Matching is
+    fail-closed: any header whose name contains a marker has its value masked.
+    """
     lowered = name.lower()
-    return any(marker in lowered for marker in _SENSITIVE_HEADER_SUBSTRINGS)
+    return any(marker in lowered for marker in SENSITIVE_HEADER_SUBSTRINGS)
 
 
 def mask_headers(headers: dict) -> dict:
@@ -2405,7 +2537,10 @@ async def map_groups_to_scopes(groups: list[str]) -> list[str]:
         groups: List of group names from identity provider (Cognito, Keycloak, etc.)
 
     Returns:
-        List of MCP scopes
+        List of MCP scopes.
+
+    Raises:
+        HTTPException: The live mappings could not be read (403).
     """
     if not isinstance(groups, list) or not all(isinstance(group, str) for group in groups):
         logger.warning(
@@ -2415,36 +2550,19 @@ async def map_groups_to_scopes(groups: list[str]) -> list[str]:
         )
         return []
 
-    scopes = []
+    if not groups:
+        return []
 
-    # Resolve all groups to scopes in a single query. Issuing one query per
-    # group serialized a DB round-trip per group on every authenticated
-    # request, which dominated latency for users with many groups on a remote
-    # cluster. get_group_mappings_bulk collapses that into one $in query.
+    # Resolve all groups in a single indexed query.
     try:
         scope_repo = get_scope_repository()
         scopes = await scope_repo.get_group_mappings_bulk(groups)
-        logger.debug(f"Mapped {len(groups)} groups to scopes: {scopes}")
     except Exception as e:
         logger.error(f"Error querying group mappings from DocumentDB: {e}", exc_info=True)
-        # Fall back to in-memory config if DocumentDB query fails
-        group_mappings = SCOPES_CONFIG.get("group_mappings", {})
-        for group in groups:
-            if group in group_mappings:
-                group_scopes = group_mappings[group]
-                scopes.extend(group_scopes)
-                logger.debug(f"Mapped group '{group}' to scopes (fallback): {group_scopes}")
+        raise HTTPException(status_code=403, detail="Scope authorization unavailable") from e
 
-    # Remove duplicates while preserving order
-    seen = set()
-    unique_scopes = []
-    for scope in scopes:
-        if scope not in seen:
-            seen.add(scope)
-            unique_scopes.append(scope)
-
-    logger.info(f"Final mapped scopes: {unique_scopes}")
-    return unique_scopes
+    logger.debug("Mapped %d groups to %d scopes", len(groups), len(scopes))
+    return scopes
 
 
 async def validate_session_cookie(cookie_value: str) -> dict[str, Any]:
@@ -2488,7 +2606,7 @@ async def validate_session_cookie(cookie_value: str) -> dict[str, Any]:
         if not isinstance(payload, str):
             raise ValueError("Legacy session cookie format; please re-login")
 
-        from session_store import resolve_session
+        from common.session.store import resolve_session
 
         session_data = await resolve_session(payload)
         if not session_data or not session_data.get("username"):
@@ -2515,38 +2633,11 @@ async def validate_session_cookie(cookie_value: str) -> dict[str, Any]:
     except BadSignature:
         logger.warning("Invalid session cookie signature")
         raise ValueError("Invalid session cookie")
-    except ValueError:
+    except (HTTPException, ValueError):
         raise
     except Exception as e:
         logger.error(f"Session cookie validation error: {e}")
         raise ValueError(f"Session cookie validation failed: {e}")
-
-
-def parse_server_and_tool_from_url(original_url: str) -> tuple[str | None, str | None]:
-    """
-    Parse server name and tool name from the original URL and request payload.
-
-    Args:
-        original_url: The original URL from X-Original-URL header
-
-    Returns:
-        Tuple of (server_name, tool_name) or (None, None) if parsing fails
-    """
-    try:
-        parsed_url = urlparse(original_url)
-        path = parsed_url.path.strip("/")
-
-        # The path should be in format: /server_name/...
-        # Extract the first path component as server name
-        path_parts = path.split("/") if path else []
-        server_name = path_parts[0] if path_parts else None
-
-        logger.debug(f"Parsed server name '{server_name}' from URL path: {path}")
-        return server_name, None  # Tool name would need to be extracted from request payload
-
-    except Exception as e:
-        logger.error(f"Failed to parse server/tool from URL {original_url}: {e}")
-        return None, None
 
 
 def _classify_rate_limit_target(
@@ -2642,13 +2733,9 @@ async def _enforce_rate_limit(
     (the limiter itself already fails open per-gate); rate limiting must never
     turn into a 500 on the auth path.
     """
-    # Dual import context (matches the observability/egress_obo pattern above):
-    # the deployed container runs server.py with /app as the module root (top-level
-    # import), while the repo-root/test context sees the auth_server package.
-    try:
-        from rate_limiting_config import RATE_LIMITING_ENABLED, get_rate_limiter
-    except ImportError:
-        from auth_server.rate_limiting_config import RATE_LIMITING_ENABLED, get_rate_limiter
+    # Imported lazily: the rate-limiting stack pulls in the DocumentDB backend,
+    # so /validate stays importable and cheap when the feature is disabled.
+    from auth_server.rate_limiting_config import RATE_LIMITING_ENABLED, get_rate_limiter
 
     if not RATE_LIMITING_ENABLED:
         return
@@ -2769,7 +2856,7 @@ async def _resolve_server_path(server_name: str) -> str:
 async def _get_blocked_tools(server_name: str) -> set[str]:
     """Fresh, fail-closed read of the blocked-tool set for a server."""
     path = await _resolve_server_path(server_name)
-    return await get_server_repository().get_blocked_tools(path)
+    return await load_blocked_tools(path)
 
 
 # Synthetic per-server "connect" tool (issue #1860). While a user has not yet
@@ -3405,12 +3492,14 @@ def _build_obo_cache():
             from obo_token_cache import OboTokenCache
         except ImportError:
             from auth_server.obo_token_cache import OboTokenCache
-        from registry.egress_auth.factory import get_egress_lease_manager
-        from registry.egress_auth.service import _InProcessLeaseManager
-        from registry.secrets.factory import get_secret_store
+        from common.egress_auth.lease import (
+            InProcessLeaseManager,
+            get_egress_lease_manager,
+        )
+        from common.secrets.factory import get_secret_store
 
         lease_mgr = get_egress_lease_manager()
-        if isinstance(lease_mgr, _InProcessLeaseManager):
+        if isinstance(lease_mgr, InProcessLeaseManager):
             logger.warning(
                 "OBO token cache: cross-replica lease manager unavailable; "
                 "single-flight is per-replica only (a cold-miss herd across "
@@ -3451,15 +3540,11 @@ async def lifespan(app: FastAPI):
     global _auth_path_flush_task
     _auth_path_flush_task = asyncio.create_task(auth_path_flush_loop())
 
-    # Startup: Load scopes configuration
-    global SCOPES_CONFIG
+    # Check for missing scope data at startup without retaining a snapshot.
     try:
-        SCOPES_CONFIG = await reload_scopes_config()
-        _log_scopes_loaded(SCOPES_CONFIG)
+        await reload_scopes_config()
     except Exception as e:
         logger.error(f"Failed to load scopes configuration on startup: {e}", exc_info=True)
-        # Fall back to empty config
-        SCOPES_CONFIG = {"group_mappings": {}}
 
     # Surface the redirect-validation posture once at startup so operators can
     # tell whether the hardened exact-match allowlist is active (PR #1475).
@@ -3476,12 +3561,11 @@ async def lifespan(app: FastAPI):
     # surfacing as a certificate error on the first proxied runtime hop. The
     # auth-server needs this as much as the registry: the egress-credential-
     # injected tool call and the OBO token exchange both run here.
-    from registry.utils.url_guard import validate_forward_proxy_config
+    from common.url_guard import validate_forward_proxy_config
 
     validate_forward_proxy_config()
 
     # Build multi-key static token map (Issue #779).
-    # Runs after scopes are loaded so map_groups_to_scopes can resolve groups.
     await _build_static_token_map()
 
     # Run the legacy-scope audit. This used to be registered via the
@@ -3518,7 +3602,7 @@ async def lifespan(app: FastAPI):
 
     # Shutdown: close the pooled egress HTTP clients (built lazily on first use).
     try:
-        from registry.utils.url_guard import aclose_shared_clients
+        from common.url_guard import aclose_shared_clients
 
         await aclose_shared_clients()
     except Exception as e:  # noqa: BLE001 - best-effort teardown
@@ -3605,10 +3689,10 @@ class TokenValidationResponse(BaseModel):
 
 
 # Resource-binding enforcement helpers. Single source of truth
-# lives in ``registry.auth.resource_binding``; both the registry's pre-mint
+# lives in ``common.auth.resource_binding``; both the registry's pre-mint
 # check and the auth-server's /validate guard call the same functions so
 # they can never disagree on what is blocked or how a URL classifies.
-from registry.auth.resource_binding import (
+from common.auth.resource_binding import (
     INVALID_VERSION_SENTINEL,
     RESOURCE_ID_CLAIM,
     RESOURCE_TYPE_CLAIM,
@@ -3875,7 +3959,7 @@ class SimplifiedCognitoValidator:
                 "username": response.get("Username"),
                 "user_attributes": user_attributes,
                 "user_status": response.get("UserStatus"),
-                "token_use": "access",  # boto3 method implies access token
+                "token_use": "access",  # nosec B105 - OAuth token-use label  # nosec B105 - OAuth token-use label
                 "auth_method": "boto3",
             }
 
@@ -3960,7 +4044,7 @@ class SimplifiedCognitoValidator:
                 "expires_at": claims.get("exp"),
                 "scopes": scopes,
                 "groups": groups,
-                "token_type": "user_generated",
+                "token_type": "user_generated",  # nosec B105 - token type label
             }
 
         except jwt.ExpiredSignatureError:
@@ -4162,7 +4246,7 @@ def _get_a2a_agent_path(
 # _user_is_admin): both the "mcp-registry-admin" scope and the "registry-admins"
 # bootstrap group/scope count as admin. Sourced from the shared single source of
 # truth so this cannot drift from the other layers that gate on admin groups.
-from registry.auth.privileged_constants import ADMIN_GROUP_MARKERS as _A2A_ADMIN_MARKERS
+from common.auth.privileged_constants import ADMIN_GROUP_MARKERS as _A2A_ADMIN_MARKERS
 
 
 async def validate_a2a_agent_access(
@@ -4235,11 +4319,11 @@ async def validate_a2a_agent_access(
     return False
 
 
-def _check_registry_static_token(
+async def _check_registry_static_token(
     bearer_token: str,
 ) -> dict | None:
     """Return the identity payload if the bearer matches a configured static
-    key, else None.
+    key, else None. Named keys resolve their grants from the scope store.
 
     Each pair-wise comparison uses hmac.compare_digest so individual
     comparisons are constant-time. We iterate all configured entries without
@@ -4269,12 +4353,19 @@ def _check_registry_static_token(
 
     username = matched_entry.get("username_override", matched_name)
     client_id = matched_entry.get("client_id_override", matched_name)
+    groups = list(matched_entry["groups"])
+    scopes = (
+        list(matched_entry["scopes"])
+        if matched_name == "legacy"
+        else await map_groups_to_scopes(groups)
+    )
 
     return {
         "username": username,
         "client_id": client_id,
-        "groups": list(matched_entry["groups"]),
-        "scopes": list(matched_entry["scopes"]),
+        "groups": groups,
+        "scopes": scopes,
+        "named_api_key": matched_name != "legacy",
     }
 
 
@@ -4331,7 +4422,7 @@ def _server_advertises_per_server_prm() -> bool:
     """
     # `entra_forces_per_server_prm` is the shared source of truth mirrored by the
     # registry's `server_needs_per_server_prm` (keep the two in sync).
-    from registry.auth.oauth_metadata import entra_forces_per_server_prm
+    from common.auth.oauth_metadata import entra_forces_per_server_prm
 
     provider = os.environ.get("AUTH_PROVIDER", "") or getattr(settings, "auth_provider", "") or ""
     if entra_forces_per_server_prm(provider):
@@ -4381,7 +4472,7 @@ def _obo_extra_audiences(server_name_from_url: str | None) -> list[str]:
     if not any(base_urls):
         return []
     try:
-        from registry.auth.oauth_metadata import build_per_server_resource_url
+        from common.auth.oauth_metadata import build_per_server_resource_url
     except Exception:
         return []
     # server_name_from_url is already the registered path, not a transport URL.
@@ -4433,6 +4524,188 @@ def _virtual_parent_server_path(
 async def health_check():
     """Health check endpoint"""
     return {"status": "healthy", "service": "simplified-auth-server"}
+
+
+def _enforce_resource_binding(
+    validation_result: dict[str, Any],
+    original_url: str,
+    request: Request | None = None,
+    registration: dict[str, Any] | None = None,
+    virtual_original_url: str = "",
+) -> None:
+    """Fail closed unless a resource token matches the selected route.
+
+    The route context is server-derived: the current nginx template supplies
+    virtual route markers, and ordinary locations clear client copies.
+    """
+    token_claims = validation_result.get("data") or {}
+    token_kind = token_claims.get(TOKEN_KIND_CLAIM)
+    validation_method = validation_result.get("method")
+    if token_kind is None:
+        if validation_method == AUTH_METHOD_SELF_SIGNED:
+            logger.warning(
+                "Self-signed token without token_kind claim rejected "
+                f"for user {hash_username(validation_result.get('username') or '')} "
+                "(token_kind is required on every self-signed token)"
+            )
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Token is missing the required token_kind claim. "
+                    "Re-issue the token from the current gateway."
+                ),
+                headers={"Connection": "close"},
+            )
+        # External IdP / session / static / federation: no token_kind
+        # and never has been — treat as user token, no warning.
+    elif token_kind == TokenKind.USER:
+        # Explicit no-op branch for clarity: user-kind tokens have no
+        # resource binding and reach the same enforcement path as a
+        # legacy/external-IdP token.
+        pass
+    elif token_kind == TokenKind.RESOURCE:
+        claim_type = token_claims.get(RESOURCE_TYPE_CLAIM)
+        claim_id = token_claims.get(RESOURCE_ID_CLAIM)
+        # Strip whitespace before the truthy check so a whitespace-only
+        # claim (e.g. ``resource_id: "   "``) is reported as "missing
+        # required claims" rather than giving a misleading
+        # "does not permit this request" error downstream.
+        if (
+            not isinstance(claim_type, str)
+            or not claim_type.strip()
+            or not isinstance(claim_id, str)
+            or not claim_id.strip()
+        ):
+            logger.warning(
+                f"Resource token for {hash_username(validation_result.get('username') or '')} "
+                "missing resource_type or resource_id claim"
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="Resource-bound token is missing required claims",
+                headers={"Connection": "close"},
+            )
+
+        # Fail-closed if the edge did not forward the original URL.
+        # Without it, we cannot determine which resource was requested,
+        # so a resource-bound token must not be accepted blindly.
+        if not original_url:
+            logger.warning(
+                f"Resource token for {hash_username(validation_result.get('username') or '')} "
+                "rejected: X-Original-URL header missing from subrequest"
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="Resource-bound token cannot be validated: request URL unavailable",
+                headers={"Connection": "close"},
+            )
+
+        request_path = urlparse(original_url).path
+        if not check_resource_token_allowed(request_path, root_path=REGISTRY_ROOT_PATH):
+            logger.warning(
+                f"Resource token for {hash_username(validation_result.get('username') or '')} "
+                f"rejected at blocked endpoint: {redact_url(original_url)}"
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="Resource-bound tokens cannot access this endpoint",
+                headers={"Connection": "close"},
+            )
+
+        # Introspection endpoints on the allow-list (e.g. /api/auth/me)
+        # are reachable by every token but do not classify to any
+        # (type, id) — they are utility endpoints, not resources.
+        # Accept here, before classification, so resource-bound tokens
+        # can verify themselves without tripping the "unclassifiable"
+        # check below.
+        if is_resource_token_introspection_path(request_path, root_path=REGISTRY_ROOT_PATH):
+            logger.info(f"Resource-bound token on introspection endpoint: {request_path}")
+        else:
+            classified = classify_request_url(request_path, root_path=REGISTRY_ROOT_PATH)
+            # Only the generated internal /_vs_auth_* location can forward
+            # this header: normal nginx /validate blocks clear it. Scope
+            # authorization above still checks the REAL backend URL/body.
+            # A virtual-bound resource token may reuse its verified ingress
+            # identity at that backend hop, but only for its own parent URI.
+            if virtual_original_url:
+                # virtual_original_url is non-empty only behind a current
+                # nginx template (_nginx_registration), and only the internal
+                # virtual-backend auth location asserts route mode "virtual".
+                parent_path = urlparse(virtual_original_url).path
+                parent = classify_request_url(parent_path, root_path=REGISTRY_ROOT_PATH)
+                if (
+                    registration is None
+                    or request is None
+                    or registration.get("route_mode") != "virtual"
+                    or not request.headers.get("X-Resolved-Upstream")
+                    or parent is None
+                    or parent[0] != ResourceType.VIRTUAL_SERVER
+                    or classified is None
+                    or classified[0] != ResourceType.SERVER
+                ):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Virtual backend binding could not be validated",
+                        headers={"Connection": "close"},
+                    )
+                classified = parent
+            if classified is None:
+                logger.warning(
+                    f"Resource token for "
+                    f"{hash_username(validation_result.get('username') or '')} "
+                    f"could not classify request URL: {redact_url(original_url)}"
+                )
+                raise HTTPException(
+                    status_code=403,
+                    detail="Resource-bound token cannot be used on this endpoint",
+                    headers={"Connection": "close"},
+                )
+
+            req_type, req_id = classified
+            # Compare normalized ids so the claim "foo" matches URL
+            # "/foo". ResourceType inherits from str so req_type ==
+            # claim_type compares string values.
+            # Use the same normalizer mint-side uses, so the claim is
+            # canonicalized identically on both ends (strips leading
+            # AND trailing slashes). Mint-side normalization guarantees
+            # the claim is already canonical, but re-normalizing at
+            # the edge keeps the two paths symmetric and prevents a
+            # future claim that slips through without canonicalization
+            # from silently failing comparison.
+            normalized_claim_id = normalize_resource_id(claim_id or "")
+            if req_type.value != claim_type or req_id != normalized_claim_id:
+                # Keep the specific binding details in the server log
+                # for operational debugging, but return a generic
+                # client-facing error so a leaked token does not
+                # disclose the exact resource it was issued for.
+                logger.warning(
+                    "Resource token binding mismatch for user "
+                    f"{hash_username(validation_result.get('username') or '')}: "
+                    f"claim={claim_type}:{normalized_claim_id}, "
+                    f"request={req_type}:{req_id}"
+                )
+                raise HTTPException(
+                    status_code=403,
+                    detail="Resource-bound token does not permit this request",
+                    headers={"Connection": "close"},
+                )
+            logger.info(f"Resource-bound token match: {claim_type}:{normalized_claim_id}")
+    else:
+        # Unknown ``token_kind`` value. Only this code is supposed to
+        # mint self-signed tokens (and it emits "user" or "resource").
+        # Anything else came from a forged claim (the attacker would
+        # need SECRET_KEY) or a future feature that has not yet been
+        # taught how to enforce. Fail-closed so the failure mode of
+        # an unexpected claim is "denied", not "silently admin".
+        logger.warning(
+            f"Unknown token_kind {token_kind!r} rejected for user "
+            f"{hash_username(validation_result.get('username') or '')}"
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="Token has an unrecognized token_kind claim",
+            headers={"Connection": "close"},
+        )
 
 
 def _mcp_trace_of(
@@ -4505,13 +4778,17 @@ async def _validate_request(request: Request):
         request.headers.get("X-Correlation-ID") or request.headers.get("X-Request-ID")
     )
     mcp_session_id = request.headers.get("Mcp-Session-Id")
+    client_ip = get_client_ip(request)
     # The audit request id is signed into the hop token as ``rid``, so putting it on
     # this span too is what lets a trace backend join the /validate and /mcp-proxy traces.
     _mcp_trace_of(request).describe(request_id=request_id)
+    original_url = request.headers.get("X-Original-URL")
+    body = request.headers.get("X-Body")
+    server_name_from_url = None
+    server_name = None
+    validation_result = None
 
     try:
-        # Extract headers
-        original_url = request.headers.get("X-Original-URL")
         # Registration headers count only when a current nginx template set them.
         registration = _nginx_registration(request)
         virtual_original_url = registration["virtual_original_url"]
@@ -4545,18 +4822,10 @@ async def _validate_request(request: Request):
         # rather than silently leaking the gateway credential. Compare the extracted
         # token VALUES (strip an optional "Bearer " scheme + surrounding whitespace)
         # so a duplicate that differs only in scheme prefix or whitespace is caught.
-        def _bearer_token_value(header: str | None) -> str:
-            if not header:
-                return ""
-            value = header.strip()
-            if value.lower().startswith("bearer "):
-                value = value[len("bearer ") :].strip()
-            return value
-
         if (
             is_a2a_request
             and x_authorization
-            and _bearer_token_value(raw_authorization) == _bearer_token_value(x_authorization)
+            and _bearer_value(raw_authorization) == _bearer_value(x_authorization)
         ):
             logger.warning(
                 "A2A request for %s presents identical X-Authorization and "
@@ -4564,15 +4833,15 @@ async def _validate_request(request: Request):
                 "the agent backend.",
                 a2a_agent_path,
             )
-            return JSONResponse(
-                content={"detail": "Authorization must not duplicate the gateway credential"},
+            server_name_from_url = a2a_agent_path.lstrip("/")
+            raise HTTPException(
+                detail="Authorization must not duplicate the gateway credential",
                 status_code=401,
                 headers={"WWW-Authenticate": "Bearer", "Connection": "close"},
             )
 
         # Every Cookie field, so a cookie an HTTP/2 client sent in a later field counts.
         cookie_header = join_cookie_fields(request.headers.getlist("cookie"))
-        body = request.headers.get("X-Body")
         # capture_body.lua sets this when the request body was too large to buffer
         # in memory and spilled to a temp file, so no X-Body could be captured.
         # Without the body we cannot determine the scope-relevant method/tool, so
@@ -4607,7 +4876,6 @@ async def _validate_request(request: Request):
         is_generic_request = bool(generic_proxy_kind)
 
         # Extract server_name and endpoint from original_url early for logging
-        server_name_from_url = None
         endpoint_from_url = None
         if original_url:
             try:
@@ -4645,12 +4913,10 @@ async def _validate_request(request: Request):
                     "Extracted server_name '%s' and endpoint '%s' from original_url: %s",
                     server_name_from_url,
                     endpoint_from_url,
-                    original_url,
+                    redact_url(original_url),
                 )
-            except Exception as e:
-                logger.warning(
-                    f"Failed to extract server_name from original_url {original_url}: {e}"
-                )
+            except ValueError:
+                logger.warning("Failed to extract server name from an invalid original URL")
         registered_path = registration["registered_path"]
         route_mode = registration["route_mode"]
         if registered_path or route_mode:
@@ -4710,23 +4976,15 @@ async def _validate_request(request: Request):
             body_parse_failed = True
 
         # Log request for debugging with anonymized IP
-        client_ip = get_client_ip(request)
         logger.debug("Validation request from %s", anonymize_ip(client_ip))
         logger.debug("Request Method: %s", request.method)
 
-        # Log masked HTTP headers for GDPR/SOX compliance
-        all_headers = dict(request.headers)
-        masked_headers = mask_headers(all_headers)
-        if logger.isEnabledFor(logging.DEBUG):
-            logger.debug("HTTP Headers (masked): %s", json.dumps(masked_headers))
-
-        # Log specific headers for debugging with masked sensitive data
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(
                 "Key Headers: Authorization=%s, Cookie=%s, Original-URL=%s",
                 bool(authorization),
                 bool(cookie_header),
-                original_url,
+                redact_url(original_url),
             )
 
         logger.debug("Server Name from URL: %s", server_name_from_url)
@@ -4751,8 +5009,8 @@ async def _validate_request(request: Request):
                     "Federation static token: Authorization header missing. "
                     "Hint: Use 'Authorization: Bearer <FEDERATION_STATIC_TOKEN>'."
                 )
-                return JSONResponse(
-                    content={"detail": "Authorization header required"},
+                raise HTTPException(
+                    detail="Authorization header required",
                     status_code=401,
                     headers={"WWW-Authenticate": "Bearer", "Connection": "close"},
                 )
@@ -4761,17 +5019,19 @@ async def _validate_request(request: Request):
                 logger.warning(
                     "Federation static token: Authorization header must use Bearer scheme"
                 )
-                return JSONResponse(
-                    content={"detail": "Authorization header must use Bearer scheme"},
+                raise HTTPException(
+                    detail="Authorization header must use Bearer scheme",
                     status_code=401,
                     headers={"WWW-Authenticate": "Bearer", "Connection": "close"},
                 )
 
-            bearer_token = authorization[len("Bearer ") :].strip()
+            bearer_token = _bearer_value(authorization)
 
             # Check federation token first, then fall through to admin token check
             if hmac.compare_digest(bearer_token, FEDERATION_STATIC_TOKEN):
-                logger.info(f"Federation static token: Authenticated for {original_url}")
+                logger.info(
+                    "Federation static token: Authenticated for %s", redact_url(original_url)
+                )
 
                 # The federation static token is a long-lived, non-expiring
                 # credential intended for federation DATA SYNC. It is therefore
@@ -4780,52 +5040,14 @@ async def _validate_request(request: Request):
                 # privileged operation and must be driven by a real admin
                 # credential, not this static token, so "federation/peers" is
                 # deliberately NOT granted here.
-                federation_scopes = [
-                    "federation/read",
-                ]
-                response_data: dict[str, Any] = {
-                    "valid": True,
-                    "username": "federation-peer",
-                    "client_id": "federation-static",
-                    "scopes": federation_scopes,
-                    "method": "federation-static",
-                    "groups": [],
-                    "server_name": None,
-                    "tool_name": None,
-                }
-
-                response = JSONResponse(content=response_data, status_code=200)
-                response.headers["X-User"] = "federation-peer"
-                response.headers["X-Username"] = "federation-peer"
-                response.headers["X-Client-Id"] = "federation-static"
-                response.headers["X-Scopes"] = " ".join(federation_scopes)
-                response.headers["X-Auth-Method"] = "federation-static"
-                response.headers["X-Server-Name"] = ""
-                response.headers["X-Tool-Name"] = ""
-
-                _attach_mcp_proxy_token(
+                return _static_identity_response(
                     request,
-                    response,
-                    subject="federation-peer",
-                    scopes=federation_scopes,
-                    server_name="",
-                    auth_method="federation-static",
-                )
-                # Federation peers have no session row; the registry resolves
-                # nothing server-side (no groups), and _derive_user_context
-                # short-circuits auth_method == "federation-static" to a
-                # no-access context. Minting here keeps /api/federation reachable.
-                _attach_registry_ui_token(
-                    request,
-                    response,
-                    subject="federation-peer",
-                    session_id="",
+                    username="federation-peer",
+                    client_id="federation-static",
+                    scopes=["federation/read"],
                     groups=[],
                     auth_method="federation-static",
-                    client_id="federation-static",
                 )
-
-                return _enforce_validate_header_budget(response, "federation-peer")
 
             # If federation token didn't match, DON'T return 403 here.
             # Fall through to the admin static token check below (if enabled).
@@ -4836,66 +5058,32 @@ async def _validate_request(request: Request):
         # credential on Registry API paths. A missing or mismatched bearer falls
         # through to JWT/session validation so Okta tokens and UI-issued self-
         # signed JWTs remain accepted. See issue #871.
-        #
-        # Extension point for #779 (multi-key static tokens) is the helper
-        # _check_registry_static_token; the control flow here does not change.
         if (
             REGISTRY_STATIC_TOKEN_AUTH_ENABLED
             and _is_registry_api_request(original_url)
             and not has_session_cookie
         ):
             if authorization and authorization.startswith("Bearer "):
-                bearer_token = authorization[len("Bearer ") :].strip()
-                identity = _check_registry_static_token(bearer_token)
+                bearer_token = _bearer_value(authorization)
+                identity = await _check_registry_static_token(bearer_token)
                 if identity is not None:
+                    if not identity["scopes"]:
+                        raise HTTPException(status_code=403, detail="API key has no scopes")
                     logger.info(
                         "Network-trusted mode: key='%s' for %s",
                         identity["username"],
-                        original_url,
+                        redact_url(original_url),
                     )
 
-                    response_data = {
-                        "valid": True,
-                        "username": identity["username"],
-                        "client_id": identity["client_id"],
-                        "scopes": identity["scopes"],
-                        "method": "network-trusted",
-                        "groups": identity["groups"],
-                        "server_name": None,
-                        "tool_name": None,
-                    }
-
-                    response = JSONResponse(content=response_data, status_code=200)
-                    response.headers["X-User"] = identity["username"]
-                    response.headers["X-Username"] = identity["username"]
-                    response.headers["X-Client-Id"] = identity["client_id"]
-                    response.headers["X-Scopes"] = " ".join(identity["scopes"])
-                    response.headers["X-Auth-Method"] = "network-trusted"
-                    response.headers["X-Server-Name"] = ""
-                    response.headers["X-Tool-Name"] = ""
-
-                    _attach_mcp_proxy_token(
+                    return _static_identity_response(
                         request,
-                        response,
-                        subject=identity["username"],
+                        username=identity["username"],
+                        client_id=identity["client_id"],
                         scopes=identity["scopes"],
-                        server_name="",
-                        auth_method="network-trusted",
-                    )
-                    # Network-trusted static-token callers have no session row;
-                    # the registry uses the claim's groups directly. Minting here
-                    # keeps REGISTRY_API_KEYS access to /api/* working.
-                    _attach_registry_ui_token(
-                        request,
-                        response,
-                        subject=identity["username"],
-                        session_id="",
                         groups=identity["groups"],
                         auth_method="network-trusted",
-                        client_id=identity["client_id"],
+                        named_api_key=identity["named_api_key"],
                     )
-
-                    return _enforce_validate_header_budget(response, identity["username"])
 
                 # Bearer present but does not match any static token. Fall
                 # through to JWT validation below (Okta RS256 / self-signed
@@ -4909,8 +5097,6 @@ async def _validate_request(request: Request):
                     "falling through to session/JWT validation"
                 )
 
-        # Initialize validation result
-        validation_result = None
         auth_provider = None
         delegated_provider_user = False
         # A successful Graph lookup (including zero memberships) is authoritative;
@@ -4973,8 +5159,10 @@ async def _validate_request(request: Request):
                     headers={"WWW-Authenticate": "Bearer", "Connection": "close"},
                 )
 
-            # Extract token
-            access_token = authorization.split(" ")[1]
+            # Extract token with the same helper every other credential path
+            # uses, so a header with repeated or trailing whitespace resolves to
+            # the same token value here as it does on the static-token paths.
+            access_token = _bearer_value(authorization)
 
             # Get authentication provider based on AUTH_PROVIDER environment variable
             try:
@@ -4996,44 +5184,26 @@ async def _validate_request(request: Request):
                         f"Using authentication provider: {auth_provider.__class__.__name__}"
                     )
 
-                    # Provider-specific validation
-                    if hasattr(auth_provider, "validate_token"):
-                        # For an OBO ingress token, the aud is the per-server
-                        # resource URL (RFC 8707, e.g. https://gw/<server>/mcp).
-                        # Pass the expected per-server audience for the server being
-                        # accessed so Entra validation accepts it without a static
-                        # env allowlist (registry-derived, still a closed set).
-                        # Pass defensively: providers/mocks whose validate_token
-                        # does not accept the kwarg still work (fall back to the
-                        # bare call).
-                        extra_audiences = _obo_extra_audiences(server_name_from_url)
-                        virtual_parent = _virtual_parent_server_path(
-                            route_mode, virtual_original_url
+                    # Every configured provider implements validate_token;
+                    # fail closed instead of falling back to request-selected
+                    # provider metadata when a provider cannot validate.
+                    extra_audiences = _obo_extra_audiences(server_name_from_url)
+                    virtual_parent = _virtual_parent_server_path(route_mode, virtual_original_url)
+                    if virtual_parent:
+                        for audience in _obo_extra_audiences(virtual_parent):
+                            if audience not in extra_audiences:
+                                extra_audiences.append(audience)
+                    try:
+                        validation_result = auth_provider.validate_token(
+                            access_token,
+                            extra_audiences=extra_audiences,
                         )
-                        if virtual_parent:
-                            for audience in _obo_extra_audiences(virtual_parent):
-                                if audience not in extra_audiences:
-                                    extra_audiences.append(audience)
-                        try:
-                            validation_result = auth_provider.validate_token(
-                                access_token, extra_audiences=extra_audiences
-                            )
-                        except TypeError:
-                            validation_result = auth_provider.validate_token(access_token)
-                        # Every supported provider implements the optional
-                        # recovery contract; the default leaves claims unchanged.
-                        logger.info(
-                            f"Token validation successful using {auth_provider.__class__.__name__}"
-                        )
-                    else:
-                        # Every provider in providers/factory.py implements
-                        # validate_token. One that does not cannot validate the
-                        # bearer, so refuse it rather than trusting anything the
-                        # request says about how to validate it.
-                        raise RuntimeError(
-                            f"authentication provider {auth_provider.__class__.__name__} "
-                            "has no validate_token; refusing the bearer token"
-                        )
+                    except TypeError:
+                        validation_result = auth_provider.validate_token(access_token)
+                    logger.info(
+                        "Token validation successful using %s",
+                        auth_provider.__class__.__name__,
+                    )
 
             except ValueError as e:
                 # ValueError from a provider's validate_token() indicates the
@@ -5066,7 +5236,7 @@ async def _validate_request(request: Request):
         # Ask the provider that verified the bearer whether it needs delegated
         # group recovery before machine-client enrichment runs.
         if auth_provider is not None:
-            from providers.entra import GraphGroupLookupError
+            from common.providers.entra import GraphGroupLookupError
 
             try:
                 recovered_groups = await auth_provider.recover_bearer_groups(
@@ -5088,7 +5258,10 @@ async def _validate_request(request: Request):
                     headers={"Connection": "close", "X-Entra-Group-Lookup-Unavailable": "1"},
                 ) from e
             if recovered_groups is not None:
-                from group_filter import ScopeGroupMappingsUnavailable, filter_session_groups
+                from auth_server.group_filter import (
+                    ScopeGroupMappingsUnavailable,
+                    filter_session_groups,
+                )
 
                 try:
                     filtered_groups = await filter_session_groups(
@@ -5110,7 +5283,7 @@ async def _validate_request(request: Request):
                 # registry token that encodes these groups, into a finite nginx
                 # buffer. Refuse oversized unfiltered membership sets rather than
                 # dropping arbitrary group grants.
-                from providers.entra import GRAPH_GROUP_MAX_BYTES, graph_group_bytes
+                from common.providers.entra import GRAPH_GROUP_MAX_BYTES, graph_group_bytes
 
                 if graph_group_bytes(filtered_groups) > GRAPH_GROUP_MAX_BYTES:
                     logger.warning("Entra recovered group set exceeds the safe token size")
@@ -5122,13 +5295,13 @@ async def _validate_request(request: Request):
                 validation_result["groups"] = filtered_groups
                 # recover_bearer_groups also returns [] when recovery is disabled;
                 # only an enabled delegated lookup establishes Graph membership.
-                from providers.entra import _group_recovery_enabled
+                from common.providers.entra import _group_recovery_enabled
 
                 entra_graph_groups_resolved = delegated_provider_user and _group_recovery_enabled()
 
         # Enrich groups from MongoDB if empty (for M2M clients)
         try:
-            from mongodb_groups_enrichment import (
+            from auth_server.mongodb_groups_enrichment import (
                 enrich_groups_from_mongodb,
                 should_enrich_groups,
             )
@@ -5164,7 +5337,7 @@ async def _validate_request(request: Request):
         # IDP_USER_GROUP_FALLBACK_ENABLED_PROVIDERS so unrelated IdPs are not
         # affected.
         try:
-            from mongodb_groups_enrichment import (
+            from auth_server.mongodb_groups_enrichment import (
                 enrich_user_groups_from_mongodb,
                 should_enrich_user_groups,
             )
@@ -5216,40 +5389,37 @@ async def _validate_request(request: Request):
             logger.warning(f"Failed to enrich user groups from MongoDB: {e}")
             # Don't fail validation if enrichment fails
 
-        # Parse server and tool information from original URL if available
+        # The authorized tool comes from the request payload, never from the URL:
+        # an MCP call names its tool in the JSON-RPC body, and letting a URL
+        # segment supply it would let a caller aim the scope check at a different
+        # tool than the one the upstream will execute.
         server_name = server_name_from_url  # Use the server_name we extracted earlier
         tool_name = None
 
-        if original_url and request_payload:
-            # We already extracted server_name above, now just get tool_name from URL parsing
-            _, tool_name = parse_server_and_tool_from_url(original_url)
-            logger.debug(f"Parsed from original URL: server='{server_name}', tool='{tool_name}'")
+        if original_url and request_payload and server_name:
+            try:
+                # Look for tool name in JSON-RPC 2.0 format and other MCP patterns
+                if isinstance(request_payload, dict):
+                    # JSON-RPC 2.0 format: method field contains the tool name
+                    tool_name = request_payload.get("method")
 
-            # Try to extract tool name from request payload if not found in URL
-            if server_name and not tool_name and request_payload:
-                try:
-                    # Look for tool name in JSON-RPC 2.0 format and other MCP patterns
-                    if isinstance(request_payload, dict):
-                        # JSON-RPC 2.0 format: method field contains the tool name
-                        tool_name = request_payload.get("method")
+                    # If not found in method, check other common patterns
+                    if not tool_name:
+                        tool_name = request_payload.get("tool") or request_payload.get("name")
 
-                        # If not found in method, check other common patterns
-                        if not tool_name:
-                            tool_name = request_payload.get("tool") or request_payload.get("name")
+                    # Check for nested tool reference in params
+                    if not tool_name and "params" in request_payload:
+                        params = request_payload["params"]
+                        if isinstance(params, dict):
+                            tool_name = (
+                                params.get("name") or params.get("tool") or params.get("method")
+                            )
 
-                        # Check for nested tool reference in params
-                        if not tool_name and "params" in request_payload:
-                            params = request_payload["params"]
-                            if isinstance(params, dict):
-                                tool_name = (
-                                    params.get("name") or params.get("tool") or params.get("method")
-                                )
-
-                        logger.info(f"Extracted tool name from JSON-RPC payload: '{tool_name}'")
-                    else:
-                        logger.warning(f"Payload is not a dictionary: {type(request_payload)}")
-                except Exception as e:
-                    logger.error(f"Error processing request payload for tool extraction: {e}")
+                    logger.info(f"Extracted tool name from JSON-RPC payload: '{tool_name}'")
+                else:
+                    logger.warning(f"Payload is not a dictionary: {type(request_payload)}")
+            except Exception as e:
+                logger.error(f"Error processing request payload for tool extraction: {e}")
 
         # Validate scope-based access if we have server/tool information
         # Map verified IdP memberships, including PingFederate, to registry grants.
@@ -5540,195 +5710,15 @@ async def _validate_request(request: Request):
         else:
             logger.debug("No server information available, skipping scope validation")
 
-        # --- Resource-bound token enforcement ---
-        # Resource-bound tokens carry the claims `token_kind: "resource"`,
-        # `resource_type`, and `resource_id`. At the edge we:
-        #   1. Refuse to let a resource-bound token reach endpoints that
-        #      could escalate or bypass the binding
-        #      (/api/tokens/generate, /api/admin/*, /api/search/*).
-        #   2. Require the claims to match the (resource_type, resource_id)
-        #      parsed from the request URL. Mismatch = 403.
-        #
-        # Every self-signed token this server mints since carries
-        # a ``token_kind`` claim. Self-signed tokens WITHOUT the claim are
-        # either artifacts that outlived their deployment or forged
-        # attempts — neither is acceptable, so we reject hard.
-        #
-        # External IdP tokens (Cognito, Keycloak, Entra, Okta, Auth0) and
-        # session-cookie authentication do NOT produce a self-signed JWT;
-        # their ``validation_result["data"]`` does not contain
-        # ``token_kind`` by design, and they flow through the
-        # ``token_kind is None`` branch as unrestricted user tokens. The
-        # rejection therefore gates on ``validation_method`` being the
-        # self-signed method specifically — an external-IdP request without
-        # a ``token_kind`` claim is the normal, permanent behavior, not a
-        # legacy state.
-        token_claims = validation_result.get("data") or {}
-        token_kind = token_claims.get(TOKEN_KIND_CLAIM)
-        validation_method = validation_result.get("method")
-        if token_kind is None:
-            if validation_method == AUTH_METHOD_SELF_SIGNED:
-                logger.warning(
-                    "Self-signed token without token_kind claim rejected "
-                    f"for user {hash_username(validation_result.get('username') or '')} "
-                    "(token_kind is required on every self-signed token)"
-                )
-                raise HTTPException(
-                    status_code=403,
-                    detail=(
-                        "Token is missing the required token_kind claim. "
-                        "Re-issue the token from the current gateway."
-                    ),
-                    headers={"Connection": "close"},
-                )
-            # External IdP / session / static / federation: no token_kind
-            # and never has been — treat as user token, no warning.
-        elif token_kind == TokenKind.USER:
-            # Explicit no-op branch for clarity: user-kind tokens have no
-            # resource binding and reach the same enforcement path as a
-            # legacy/external-IdP token.
-            pass
-        elif token_kind == TokenKind.RESOURCE:
-            claim_type = token_claims.get(RESOURCE_TYPE_CLAIM)
-            claim_id = token_claims.get(RESOURCE_ID_CLAIM)
-            # Strip whitespace before the truthy check so a whitespace-only
-            # claim (e.g. ``resource_id: "   "``) is reported as "missing
-            # required claims" rather than giving a misleading
-            # "does not permit this request" error downstream.
-            if (
-                not isinstance(claim_type, str)
-                or not claim_type.strip()
-                or not isinstance(claim_id, str)
-                or not claim_id.strip()
-            ):
-                logger.warning(
-                    f"Resource token for {hash_username(validation_result.get('username') or '')} "
-                    "missing resource_type or resource_id claim"
-                )
-                raise HTTPException(
-                    status_code=403,
-                    detail="Resource-bound token is missing required claims",
-                    headers={"Connection": "close"},
-                )
-
-            # Fail-closed if the edge did not forward the original URL.
-            # Without it, we cannot determine which resource was requested,
-            # so a resource-bound token must not be accepted blindly.
-            if not original_url:
-                logger.warning(
-                    f"Resource token for {hash_username(validation_result.get('username') or '')} "
-                    "rejected: X-Original-URL header missing from subrequest"
-                )
-                raise HTTPException(
-                    status_code=403,
-                    detail="Resource-bound token cannot be validated: request URL unavailable",
-                    headers={"Connection": "close"},
-                )
-
-            request_path = urlparse(original_url).path
-            if not check_resource_token_allowed(request_path, root_path=REGISTRY_ROOT_PATH):
-                logger.warning(
-                    f"Resource token for {hash_username(validation_result.get('username') or '')} "
-                    f"rejected at blocked endpoint: {original_url}"
-                )
-                raise HTTPException(
-                    status_code=403,
-                    detail="Resource-bound tokens cannot access this endpoint",
-                    headers={"Connection": "close"},
-                )
-
-            # Introspection endpoints on the allow-list (e.g. /api/auth/me)
-            # are reachable by every token but do not classify to any
-            # (type, id) — they are utility endpoints, not resources.
-            # Accept here, before classification, so resource-bound tokens
-            # can verify themselves without tripping the "unclassifiable"
-            # check below.
-            if is_resource_token_introspection_path(request_path, root_path=REGISTRY_ROOT_PATH):
-                logger.info(f"Resource-bound token on introspection endpoint: {request_path}")
-            else:
-                classified = classify_request_url(request_path, root_path=REGISTRY_ROOT_PATH)
-                # Only the generated internal /_vs_auth_* location can forward
-                # this header: normal nginx /validate blocks clear it. Scope
-                # authorization above still checks the REAL backend URL/body.
-                # A virtual-bound resource token may reuse its verified ingress
-                # identity at that backend hop, but only for its own parent URI.
-                if virtual_original_url:
-                    # virtual_original_url is non-empty only behind a current
-                    # nginx template (_nginx_registration), and only the internal
-                    # virtual-backend auth location asserts route mode "virtual".
-                    parent_path = urlparse(virtual_original_url).path
-                    parent = classify_request_url(parent_path, root_path=REGISTRY_ROOT_PATH)
-                    if (
-                        registration["route_mode"] != "virtual"
-                        or not request.headers.get("X-Resolved-Upstream")
-                        or parent is None
-                        or parent[0] != ResourceType.VIRTUAL_SERVER
-                        or classified is None
-                        or classified[0] != ResourceType.SERVER
-                    ):
-                        raise HTTPException(
-                            status_code=403,
-                            detail="Virtual backend binding could not be validated",
-                            headers={"Connection": "close"},
-                        )
-                    classified = parent
-                if classified is None:
-                    logger.warning(
-                        f"Resource token for "
-                        f"{hash_username(validation_result.get('username') or '')} "
-                        f"could not classify request URL: {original_url}"
-                    )
-                    raise HTTPException(
-                        status_code=403,
-                        detail="Resource-bound token cannot be used on this endpoint",
-                        headers={"Connection": "close"},
-                    )
-
-                req_type, req_id = classified
-                # Compare normalized ids so the claim "foo" matches URL
-                # "/foo". ResourceType inherits from str so req_type ==
-                # claim_type compares string values.
-                # Use the same normalizer mint-side uses, so the claim is
-                # canonicalized identically on both ends (strips leading
-                # AND trailing slashes). Mint-side normalization guarantees
-                # the claim is already canonical, but re-normalizing at
-                # the edge keeps the two paths symmetric and prevents a
-                # future claim that slips through without canonicalization
-                # from silently failing comparison.
-                normalized_claim_id = normalize_resource_id(claim_id or "")
-                if req_type.value != claim_type or req_id != normalized_claim_id:
-                    # Keep the specific binding details in the server log
-                    # for operational debugging, but return a generic
-                    # client-facing error so a leaked token does not
-                    # disclose the exact resource it was issued for.
-                    logger.warning(
-                        "Resource token binding mismatch for user "
-                        f"{hash_username(validation_result.get('username') or '')}: "
-                        f"claim={claim_type}:{normalized_claim_id}, "
-                        f"request={req_type}:{req_id}"
-                    )
-                    raise HTTPException(
-                        status_code=403,
-                        detail="Resource-bound token does not permit this request",
-                        headers={"Connection": "close"},
-                    )
-                logger.info(f"Resource-bound token match: {claim_type}:{normalized_claim_id}")
-        else:
-            # Unknown ``token_kind`` value. Only this code is supposed to
-            # mint self-signed tokens (and it emits "user" or "resource").
-            # Anything else came from a forged claim (the attacker would
-            # need SECRET_KEY) or a future feature that has not yet been
-            # taught how to enforce. Fail-closed so the failure mode of
-            # an unexpected claim is "denied", not "silently admin".
-            logger.warning(
-                f"Unknown token_kind {token_kind!r} rejected for user "
-                f"{hash_username(validation_result.get('username') or '')}"
-            )
-            raise HTTPException(
-                status_code=403,
-                detail="Token has an unrecognized token_kind claim",
-                headers={"Connection": "close"},
-            )
+        # Enforce resource binding only after the selected route and scopes
+        # have been authenticated.
+        _enforce_resource_binding(
+            validation_result,
+            original_url,
+            request,
+            registration,
+            virtual_original_url,
+        )
 
         # Rate limiting (issue #295): enforced AFTER authorization, keyed on the
         # validated-token identity. No-op unless RATE_LIMITING_ENABLED. Raises 429
@@ -5775,37 +5765,13 @@ async def _validate_request(request: Request):
             mcp_logger = get_mcp_logger()
             if mcp_logger:
                 try:
-                    # Build identity from validation result
-                    mcp_identity = Identity(
-                        # Human-readable identity for the audit record
-                        # (email -> preferred_username -> upn -> sub). The
-                        # resolved claims are surfaced under
-                        # validation_result["data"]; the auth/vault/OBO plumbing
-                        # continues to key on `sub` via `username`, which this
-                        # does not change.
-                        username=_audit_identity_display(validation_result),
-                        auth_method=validation_result.get("method") or "unknown",
-                        # Most validators return `method`, not `provider`, so this
-                        # falls back to the session's provider and then the
-                        # configured IdP; see _audit_provider.
-                        provider=_audit_provider(validation_result),
-                        groups=validation_result.get("groups", []),
-                        scopes=user_scopes,
-                        is_admin=validation_result.get("is_admin", False),
-                        credential_type="bearer_token" if authorization else "session_cookie",
-                        # Durable + IdP claims (sub, oid+tid canonical id, upn,
-                        # appid/azp) for correlation without an IdP reverse
-                        # lookup. The `name` claim is deliberately excluded --
-                        # see _audit_identity_claims. Optional; None for IdPs
-                        # that omit them.
-                        **_audit_identity_claims(validation_result),
-                    )
+                    mcp_identity = _mcp_audit_identity(validation_result, user_scopes)
 
                     # Build MCP server info
                     mcp_server = MCPServer(
                         name=server_name,
                         path=f"/{server_name}" if server_name else "/",
-                        proxy_target=original_url or "",
+                        proxy_target=redact_url(original_url),
                     )
 
                     # Log the MCP access event
@@ -5818,7 +5784,7 @@ async def _validate_request(request: Request):
                         duration_ms=duration_ms,
                         mcp_session_id=mcp_session_id,
                         transport="streamable-http",  # Default, could be extracted from request
-                        client_ip=get_client_ip(request),
+                        client_ip=client_ip,
                         forwarded_for=request.headers.get("X-Forwarded-For"),
                         user_agent=request.headers.get("User-Agent"),
                         correlation_id=audit_correlation_id,
@@ -5924,56 +5890,46 @@ async def _validate_request(request: Request):
         )
 
     except ValueError as e:
-        logger.warning(f"Token validation failed: {e}")
-        # Log failed MCP access attempt
-        if server_name_from_url:
-            duration_ms = (time.perf_counter() - start_time) * 1000
-            mcp_logger = get_mcp_logger()
-            if mcp_logger:
-                try:
-                    mcp_identity = Identity(
-                        username="anonymous",
-                        auth_method="unknown",
-                        credential_type="none",
-                    )
-                    mcp_server = MCPServer(
-                        name=server_name_from_url,
-                        path=f"/{server_name_from_url}",
-                        proxy_target=original_url or "",
-                    )
-                    await mcp_logger.log_mcp_access(
-                        request_id=request_id,
-                        identity=mcp_identity,
-                        mcp_server=mcp_server,
-                        request_body=body.encode("utf-8") if body else b"",
-                        response_status="error",
-                        duration_ms=duration_ms,
-                        mcp_session_id=mcp_session_id,
-                        error_code=401,
-                        error_message=str(e),
-                        client_ip=get_client_ip(request),
-                        forwarded_for=request.headers.get("X-Forwarded-For"),
-                        user_agent=request.headers.get("User-Agent"),
-                        correlation_id=audit_correlation_id,
-                    )
-                except Exception as log_err:
-                    logger.warning(f"Failed to log MCP access error: {log_err}")
+        logger.warning("Token validation failed: %s", type(e).__name__)
+        await _audit_access_failure(
+            request,
+            server_name=server_name or server_name_from_url,
+            request_id=request_id,
+            body=body,
+            mcp_session_id=mcp_session_id,
+            client_ip=client_ip,
+            original_url=original_url,
+            correlation_id=audit_correlation_id,
+            duration_ms=(time.perf_counter() - start_time) * 1000,
+            status_code=401,
+            validation_result=validation_result,
+        )
         raise HTTPException(
             status_code=401,
-            # Generic detail: the ValueError can reveal token/IdP internals; it is
-            # logged above.
             detail="Authentication failed",
             headers={"WWW-Authenticate": "Bearer", "Connection": "close"},
-        )
+        ) from e
     except HTTPException as e:
-        # Keep the Graph-unavailable result distinct from invalid credentials
-        # and an empty, successful membership lookup.
+        # Keep the Graph-unavailable result distinct from invalid credentials.
         if e.status_code == 503 and e.detail in {
             "Entra group lookup unavailable",
             "Entra group mappings unavailable",
         }:
             raise
         if 400 <= e.status_code < 500:
+            await _audit_access_failure(
+                request,
+                server_name=server_name or server_name_from_url,
+                request_id=request_id,
+                body=body,
+                mcp_session_id=mcp_session_id,
+                client_ip=client_ip,
+                original_url=original_url,
+                correlation_id=audit_correlation_id,
+                duration_ms=(time.perf_counter() - start_time) * 1000,
+                status_code=e.status_code,
+                validation_result=validation_result,
+            )
             raise
         # Already logged by _token_too_large; keep its detail and log it once.
         if e.status_code == 500 and e.detail == _TOKEN_TOO_LARGE_DETAIL:
@@ -5992,8 +5948,6 @@ async def _validate_request(request: Request):
             detail="Internal validation error",
             headers={"Connection": "close"},
         )
-    finally:
-        pass
 
 
 @app.get("/config")
@@ -6127,7 +6081,7 @@ async def manage_federation_token(request: Request):
             status_code=401,
         )
 
-    bearer_token = authorization[len("Bearer ") :].strip()
+    bearer_token = _bearer_value(authorization)
     if not REGISTRY_API_TOKEN or not hmac.compare_digest(bearer_token, REGISTRY_API_TOKEN):
         await _audit_federation_token_admin(request, started, "unknown", 403, "invalid_admin_token")
         return JSONResponse(
@@ -6379,7 +6333,7 @@ async def _reconcile_context_against_session(
             body_subject = ""
         return body_groups, body_scopes, body_subject, False
 
-    from session_store import resolve_session
+    from common.session.store import resolve_session
 
     session_data = await resolve_session(session_id)
     if not session_data:
@@ -6445,7 +6399,7 @@ async def generate_user_token(
 
     Authentication is enforced at the router level: every route on
     ``internal_router`` requires a Bearer JWT signed with the shared
-    ``SECRET_KEY`` (see ``registry.auth.internal.generate_internal_token``).
+    ``SECRET_KEY`` (see ``common.auth.internal.generate_internal_token``).
     The ``caller`` parameter re-declares the same dependency so the
     identity is available for audit logging and the Authorization
     header appears in OpenAPI. FastAPI caches per-request dependencies,
@@ -6605,7 +6559,7 @@ async def generate_user_token(
                 "email": user_email,
                 "groups": user_groups,
                 "scope": " ".join(requested_scopes) if requested_scopes else "",
-                "token_use": "access",
+                "token_use": "access",  # nosec B105 - OAuth token-use label
                 "auth_method": auth_method,
                 "provider": provider,
                 "iat": current_time,
@@ -6802,7 +6756,7 @@ async def generate_user_token(
 @internal_router.post("/reload-scopes")
 async def reload_scopes(caller_identity: str = Depends(validate_internal_auth)):
     """
-    Reload the scopes configuration.
+    Read the current scopes configuration without changing authorization state.
 
     Authentication is enforced at the router level (see
     ``internal_router``): the caller must present a Bearer JWT signed
@@ -6812,22 +6766,18 @@ async def reload_scopes(caller_identity: str = Depends(validate_internal_auth)):
     """
     logger.info(f"Reload-scopes authorized via JWT for: {caller_identity}")
 
-    # Reload the scopes configuration
-    global SCOPES_CONFIG
     try:
-        SCOPES_CONFIG = await reload_scopes_config()
+        # Stay within the registry caller's request budget.
+        async with asyncio.timeout(8):
+            config = await reload_scopes_config()
         logger.info(f"Successfully reloaded scopes configuration by '{caller_identity}'")
-
-        # Rebuild static token map so per-key scopes pick up any
-        # group-to-scope mapping changes that triggered this reload.
-        await _build_static_token_map()
 
         return JSONResponse(
             status_code=200,
             content={
                 "message": "Scopes configuration reloaded successfully",
                 "timestamp": datetime.utcnow().isoformat(),
-                "group_mappings_count": len(SCOPES_CONFIG.get("group_mappings", {})),
+                "group_mappings_count": len(config.get("group_mappings", {})),
             },
         )
     except Exception as e:
@@ -6937,7 +6887,7 @@ def _resolve_okta_endpoints(
     okta_domain = os.environ.get("OKTA_DOMAIN", "")
     if not okta or not okta_domain:
         return
-    from providers.okta import okta_oauth2_base_url
+    from common.providers.okta import okta_oauth2_base_url
 
     base = okta_oauth2_base_url(okta_domain, os.environ.get("OKTA_AUTH_SERVER_ID", ""))
     for field in ("auth_url", "token_url", "user_info_url", "logout_url"):
@@ -7014,7 +6964,7 @@ def load_oauth2_config():
     entra = config.get("providers", {}).get("entra")
     entra_on = _entra_enabled()
     if entra and entra_on:
-        from providers.entra import (
+        from common.providers.entra import (
             _entra_login_base,
             _group_cache_ttl_seconds,
             _group_recovery_enabled,
@@ -7056,6 +7006,12 @@ def load_oauth2_config():
 
     _resolve_okta_endpoints(config)
     resolved = substitute_env_vars(config)
+    from common.providers.factory import _resolve_groups_claim
+
+    for provider in ("auth0", "pingfederate"):
+        template = f"${{{provider.upper()}_GROUPS_CLAIM}}"
+        if config.get("providers", {}).get(provider, {}).get("groups_claim") == template:
+            resolved["providers"][provider]["groups_claim"] = _resolve_groups_claim(provider)
     # substitute_env_vars turns only "true"/"false" into booleans, so a value
     # such as "0" would stay a truthy string and enable Entra. Use the parsed
     # value so the provider flag always matches the resolution above.
@@ -7141,7 +7097,7 @@ def get_mcp_logger() -> MCPLogger | None:
                 mongodb_enabled = getattr(settings, "audit_log_mongodb_enabled", False)
                 if mongodb_enabled:
                     try:
-                        from registry.repositories.audit_repository import DocumentDBAuditRepository
+                        from common.audit.repository import DocumentDBAuditRepository
 
                         _mcp_audit_repository = DocumentDBAuditRepository()
                         audit_repository = _mcp_audit_repository
@@ -7652,377 +7608,97 @@ async def oauth2_callback(
         logger.info(f"Token data keys: {list(token_data.keys())}")
         entra_graph_groups_resolved = False
 
-        # For Cognito and Keycloak, try to extract user info from JWT tokens
-        if provider in ["cognito", "keycloak"]:
-            try:
-                if provider == "cognito":
-                    # Extract Cognito configuration from environment
-                    user_pool_id = os.environ.get("COGNITO_USER_POOL_ID")
-                    client_id = provider_config["client_id"]
-                    region = os.environ.get("AWS_REGION", "us-east-1")
-
-                    if user_pool_id and client_id:
-                        # Use our existing token validation to get groups from JWT
-                        validator = SimplifiedCognitoValidator(region)
-                        token_validation = validator.validate_token(
-                            token_data["access_token"], user_pool_id, client_id, region
-                        )
-
-                        logger.debug(
-                            "Cognito token validation succeeded (groups=%d)",
-                            len(token_validation.get("groups", []) or []),
-                        )
-
-                        # Extract user info from token validation
-                        mapped_user = {
-                            "username": token_validation.get("username"),
-                            "email": token_validation.get(
-                                "username"
-                            ),  # Cognito username is usually email
-                            "name": token_validation.get("username"),
-                            # The immutable Cognito sub. Never the username:
-                            # Cognito frees a username for reuse when its user
-                            # is deleted, and the egress vault keys on this.
-                            "subject": token_validation.get("sub"),
-                            "groups": token_validation.get("groups", []),
-                        }
-                        logger.info(
-                            "User extracted from Cognito JWT token: %s",
-                            safe_identity_summary(mapped_user),
-                        )
-                    else:
-                        logger.warning(
-                            "Missing Cognito configuration for JWT validation, falling back to userInfo"
-                        )
-                        raise ValueError("Missing Cognito config")
-                elif provider == "keycloak":
-                    # For Keycloak, verify the ID token and extract user info.
-                    if "id_token" in token_data:
-                        # Verify signature/issuer/audience/expiry against the
-                        # realm JWKS before trusting any claim. A present but
-                        # unverifiable id_token denies the login (fail closed);
-                        # we never fall back to unverified claims.
-                        id_token_claims = _verify_id_token_or_deny(
-                            "keycloak", token_data["id_token"], expected_nonce=expected_nonce
-                        )
-                        logger.info(
-                            "Keycloak ID token verified: %s",
-                            safe_identity_summary(id_token_claims),
-                        )
-
-                        keycloak_claims = id_token_claims
-                        # Extract user info from ID token claims
-                        mapped_user = {
-                            "username": id_token_claims.get("preferred_username")
-                            or id_token_claims.get("sub"),
-                            "email": id_token_claims.get("email"),
-                            "name": id_token_claims.get("name")
-                            or id_token_claims.get("given_name"),
-                            "subject": id_token_claims.get("sub"),
-                        }
-                        logger.info(
-                            "User extracted from Keycloak ID token: %s",
-                            safe_identity_summary(mapped_user),
-                        )
-                    else:
-                        logger.warning(
-                            "No ID token found in Keycloak response, falling back to userInfo"
-                        )
-                        raise ValueError("Missing ID token")
-
-            except HTTPException:
-                # A denied login (e.g. id_token verification failure) must not
-                # be swallowed by the userInfo fallback below. Fail closed.
-                raise
-            except Exception as e:
-                logger.warning(
-                    f"JWT token validation failed: {e}, falling back to userInfo endpoint"
+        # Verify provider tokens once, then let the adapter map only VERIFIED
+        # claims onto the session identity. A present but invalid id_token never
+        # falls back to userInfo.
+        adapter = None
+        try:
+            if provider == "cognito":
+                adapter = get_auth_provider(provider)
+                user_pool_id = os.environ.get("COGNITO_USER_POOL_ID")
+                client_id = provider_config["client_id"]
+                region = os.environ.get("AWS_REGION", "us-east-1")
+                if not (user_pool_id and client_id):
+                    raise ValueError("Missing Cognito config")
+                validator = SimplifiedCognitoValidator(region)
+                verified_claims = validator.validate_token(
+                    token_data["access_token"],
+                    user_pool_id,
+                    client_id,
+                    region,
                 )
-                # Fallback to userInfo endpoint (only reached when there is no
-                # id_token to verify, or for non-verification config errors).
-                user_info = await get_user_info(token_data["access_token"], provider_config)
-                logger.info(
-                    "User info fetched from %s userInfo: %s",
-                    provider,
-                    safe_identity_summary(user_info),
-                )
-                mapped_user = map_user_info(user_info, provider_config)
-                if provider == "keycloak":
-                    # Keep the authenticated source intact: generic mapping can
-                    # coerce malformed claims and cannot identify path provenance.
-                    keycloak_claims = user_info
-                logger.info(
-                    "User mapped from %s userInfo: %s",
-                    provider,
-                    safe_identity_summary(mapped_user),
-                )
-        elif provider == "entra":
-            # Entra login requires an ID token; a userinfo-only response cannot
-            # supply this flow's verified nonce and group claims.
-            try:
-                if "id_token" in token_data:
-                    from providers.entra import EntraIdProvider, GraphGroupLookupError
-
-                    # Verify signature/issuer/audience/expiry against the tenant
-                    # JWKS before trusting any claim. A present but unverifiable
-                    # id_token denies the login (fail closed).
-                    id_token_claims = _verify_id_token_or_deny(
-                        "entra", token_data["id_token"], expected_nonce=expected_nonce
-                    )
-                    logger.info(
-                        "Entra ID token verified: %s",
-                        safe_identity_summary(id_token_claims),
-                    )
-
-                    # Inline claims remain authoritative unless the token signals
-                    # overage. Recover absent claims, including nested memberships.
-                    try:
-                        requested_scopes = temp_session_data.get("requested_scopes")
-                        graph_requested = (
-                            isinstance(requested_scopes, str)
-                            and "User.Read" in requested_scopes.split()
-                        )
-                        groups = await EntraIdProvider.resolve_groups(
-                            id_token_claims,
-                            token_data["access_token"],
-                            graph_requested=graph_requested,
-                        )
-                        # resolve_groups returns only a list. Distinguish a Graph
-                        # result from an inline claim or disabled recovery before
-                        # allowing the local user-group fallback below.
-                        from providers.entra import _group_recovery_enabled
-
-                        entra_graph_groups_resolved = (
-                            graph_requested
-                            and _group_recovery_enabled()
-                            and (
-                                EntraIdProvider.has_group_overage(id_token_claims)
-                                or not (
-                                    id_token_claims.get("groups") or id_token_claims.get("roles")
-                                )
-                            )
-                        )
-                    except GraphGroupLookupError as e:
-                        logger.warning("Entra login group recovery failed; reason=%s", e.reason)
-                        raise HTTPException(
-                            status_code=503, detail="Entra group lookup unavailable"
-                        ) from e
-                    except ValueError as e:
-                        raise HTTPException(
-                            status_code=401, detail="Invalid Entra group claims"
-                        ) from e
-
-                    mapped_user = {
-                        "username": id_token_claims.get("preferred_username")
-                        or id_token_claims.get("email")
-                        or id_token_claims.get("upn")
-                        or id_token_claims.get("sub"),
-                        "email": id_token_claims.get("email")
-                        or id_token_claims.get("preferred_username"),
-                        "name": id_token_claims.get("name") or id_token_claims.get("given_name"),
-                        "subject": id_token_claims.get("sub"),
-                        "groups": groups,
-                    }
-                    logger.info(
-                        "User extracted from Entra ID token: %s",
-                        safe_identity_summary(mapped_user),
-                    )
-                else:
-                    raise HTTPException(status_code=401, detail="Missing Entra ID token")
-
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.warning("Entra ID token processing failed; type=%s", type(e).__name__)
-                raise HTTPException(status_code=401, detail="Invalid Entra ID token") from e
-
-        elif provider == "okta":
-            # For Okta, verify the ID token to get groups (userinfo doesn't include groups)
-            try:
-                if "id_token" in token_data:
-                    # Verify signature/issuer/audience/expiry against the Okta
-                    # JWKS before trusting any claim. A present but unverifiable
-                    # id_token denies the login (fail closed).
-                    id_token_claims = _verify_id_token_or_deny(
-                        "okta", token_data["id_token"], expected_nonce=expected_nonce
-                    )
-                    logger.info(
-                        "Okta ID token verified: %s",
-                        safe_identity_summary(id_token_claims),
-                    )
-
-                    mapped_user = {
-                        "username": id_token_claims.get("preferred_username")
-                        or id_token_claims.get("email")
-                        or id_token_claims.get("sub"),
-                        "email": id_token_claims.get("email"),
-                        "name": id_token_claims.get("name") or id_token_claims.get("given_name"),
-                        "subject": id_token_claims.get("sub"),
-                        "groups": id_token_claims.get("groups", []),
-                    }
-                    logger.info(
-                        "User extracted from Okta ID token: %s",
-                        safe_identity_summary(mapped_user),
-                    )
-                else:
-                    logger.warning("No ID token found in Okta response, falling back to userInfo")
+            elif provider in _OIDC_ID_TOKEN_PROVIDERS:
+                adapter = get_auth_provider(provider)
+                if "id_token" not in token_data:
+                    if provider == "entra":
+                        raise HTTPException(status_code=401, detail="Missing Entra ID token")
                     raise ValueError("Missing ID token")
+                verified_claims = _verify_id_token_or_deny(
+                    provider,
+                    token_data["id_token"],
+                    expected_nonce=expected_nonce,
+                )
+                if provider == "entra":
+                    from common.providers.entra import EntraIdProvider, _group_recovery_enabled
 
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.warning(
-                    f"Okta ID token parsing failed: {e}, falling back to userInfo endpoint"
-                )
-                user_info = await get_user_info(token_data["access_token"], provider_config)
-                logger.info(
-                    "User info fetched from %s userInfo: %s",
-                    provider,
-                    safe_identity_summary(user_info),
-                )
-                mapped_user = map_user_info(user_info, provider_config)
-                logger.info(
-                    "User mapped from %s userInfo: %s",
-                    provider,
-                    safe_identity_summary(mapped_user),
-                )
-        elif provider == "auth0":
-            # For Auth0, delegate ID token parsing to the Auth0Provider
-            # which verifies signature/issuer/audience against the Auth0 JWKS
-            # and extracts groups from a custom namespaced claim configured via
-            # Auth0 Actions/Rules.
-            try:
-                if "id_token" in token_data:
-                    # A present id_token must verify; extraction internally calls
-                    # the JWKS-backed verifier and denies on failure (fail closed).
-                    auth0_provider = get_auth_provider("auth0")
-                    try:
-                        mapped_user = auth0_provider.extract_user_from_tokens(
-                            token_data, expected_nonce=expected_nonce
+                    requested_scopes = temp_session_data.get("requested_scopes")
+                    graph_requested = (
+                        isinstance(requested_scopes, str)
+                        and "User.Read" in requested_scopes.split()
+                    )
+                    groups = await EntraIdProvider.resolve_groups(
+                        verified_claims,
+                        token_data["access_token"],
+                        graph_requested=graph_requested,
+                    )
+                    entra_graph_groups_resolved = (
+                        graph_requested
+                        and _group_recovery_enabled()
+                        and (
+                            EntraIdProvider.has_group_overage(verified_claims)
+                            or not (verified_claims.get("groups") or verified_claims.get("roles"))
                         )
-                    except HTTPException:
-                        raise
-                    except Exception as e:
-                        # Any failure extracting/verifying a present id_token is a
-                        # tampering/config signal: deny, never fall back.
-                        logger.warning(f"ID token verification failed for {provider}: {e}")
-                        raise HTTPException(
-                            status_code=401, detail="ID token verification failed"
-                        ) from e
-                    logger.info(
-                        "User extracted from Auth0 ID token: %s",
-                        safe_identity_summary(mapped_user),
                     )
-                else:
-                    logger.warning("No ID token found in Auth0 response, falling back to userInfo")
-                    raise ValueError("Missing ID token")
+                    verified_claims = {**verified_claims, "groups": groups}
+            else:
+                raise ValueError(f"{provider} has no id_token flow")
 
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.warning(
-                    f"Auth0 ID token parsing failed: {e}, falling back to userInfo endpoint"
-                )
-                # Fallback to userInfo endpoint (only when no id_token present).
-                user_info = await get_user_info(token_data["access_token"], provider_config)
-                logger.info(
-                    "User info fetched from %s userInfo: %s",
-                    provider,
-                    safe_identity_summary(user_info),
-                )
-                mapped_user = map_user_info(user_info, provider_config)
-                logger.info(
-                    "User mapped from %s userInfo: %s",
-                    provider,
-                    safe_identity_summary(mapped_user),
-                )
-        elif provider == "pingfederate":
-            # For PingFederate, verify the ID token to get groups
-            try:
-                if "id_token" in token_data:
-                    # Verify signature/issuer/audience/expiry against the
-                    # discovered JWKS before trusting any claim. A present but
-                    # unverifiable id_token denies the login (fail closed).
-                    id_token_claims = _verify_id_token_or_deny(
-                        "pingfederate", token_data["id_token"], expected_nonce=expected_nonce
-                    )
-                    logger.info(
-                        "PingFederate ID token verified: %s",
-                        safe_identity_summary(id_token_claims),
-                    )
-
-                    groups_claim_name = os.getenv("PINGFEDERATE_GROUPS_CLAIM", "groups")
-                    mapped_user = {
-                        "username": id_token_claims.get("preferred_username")
-                        or id_token_claims.get("email")
-                        or id_token_claims.get("sub"),
-                        "email": id_token_claims.get("email"),
-                        "name": id_token_claims.get("name") or id_token_claims.get("given_name"),
-                        "subject": id_token_claims.get("sub"),
-                        "groups": id_token_claims.get(groups_claim_name, []),
-                    }
-                    logger.info(
-                        "User extracted from PingFederate ID token: %s",
-                        safe_identity_summary(mapped_user),
-                    )
-                else:
-                    logger.warning(
-                        "No ID token found in PingFederate response, falling back to userInfo"
-                    )
-                    raise ValueError("Missing ID token")
-
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.warning(
-                    f"PingFederate ID token parsing failed: {e}, falling back to userInfo endpoint"
-                )
-                user_info = await get_user_info(token_data["access_token"], provider_config)
-                logger.info(
-                    "User info fetched from %s userInfo: %s",
-                    provider,
-                    safe_identity_summary(user_info),
-                )
-                mapped_user = map_user_info(user_info, provider_config)
-                logger.info(
-                    "User mapped from %s userInfo: %s",
-                    provider,
-                    safe_identity_summary(mapped_user),
-                )
-        else:
-            # For other providers (e.g. GitHub, which is OAuth2, not OIDC, and
-            # never returns an id_token), use the userInfo endpoint: the
-            # access_token is authenticated by the IdP at its userInfo endpoint
-            # over TLS, and identity comes from that authenticated response.
-            #
-            # NOTE: any NEW OpenID Connect provider that returns an id_token
-            # MUST be given its own explicit branch above that routes through
-            # `_verify_id_token_or_deny(..., expected_nonce=expected_nonce)`.
-            # This userInfo path performs neither id_token signature
-            # verification nor nonce binding and must not be used to trust
-            # claims lifted from an unverified id_token.
-            user_info = await get_user_info(token_data["access_token"], provider_config)
-            logger.info(
-                "User info fetched from %s userInfo: %s",
-                provider,
-                safe_identity_summary(user_info),
+            if adapter is None:
+                raise RuntimeError(f"No session mapper for OIDC provider {provider}")
+            mapped_user = await adapter.map_session_user(
+                verified_claims,
+                access_token=token_data.get("access_token"),
             )
-            mapped_user = map_user_info(user_info, provider_config)
+            logger.info(
+                "User extracted from %s token: %s",
+                provider,
+                safe_identity_summary(mapped_user),
+            )
+        except GraphGroupLookupError as exc:
+            logger.warning("Entra login group recovery failed; reason=%s", exc.reason)
+            raise HTTPException(status_code=503, detail="Entra group lookup unavailable") from exc
+        except HTTPException:
+            raise
+        except Exception as exc:
+            if provider in _OIDC_ID_TOKEN_PROVIDERS and "id_token" in token_data:
+                logger.warning("%s verified-claim mapping failed", provider)
+                raise HTTPException(status_code=401, detail="Invalid ID token claims") from exc
+            logger.warning(
+                "%s token identity mapping unavailable; using userInfo endpoint",
+                provider,
+            )
+            user_info = await get_user_info(token_data["access_token"], provider_config)
+            try:
+                mapped_user = map_user_info(user_info, provider_config, provider=provider)
+            except ValueError as mapping_error:
+                raise HTTPException(
+                    status_code=401, detail="Invalid userInfo claims"
+                ) from mapping_error
             logger.info(
                 "User mapped from %s userInfo: %s",
                 provider,
                 safe_identity_summary(mapped_user),
             )
-
-        if provider == "keycloak":
-            # Select from the same verified ID token or authenticated userInfo
-            # response before storing normalized groups in the session.
-            try:
-                mapped_user["groups"] = _extract_keycloak_groups(
-                    keycloak_claims, source="keycloak login groups"
-                )
-            except ValueError as e:
-                raise HTTPException(status_code=401, detail="Invalid Keycloak groups claim") from e
 
         _require_login_subject(provider, mapped_user, token_data)
 
@@ -8036,7 +7712,7 @@ async def oauth2_callback(
         # sessions remain consistent.
         session_groups = mapped_user.get("groups", []) or []
         try:
-            from mongodb_groups_enrichment import (
+            from auth_server.mongodb_groups_enrichment import (
                 enrich_user_groups_from_mongodb,
                 should_enrich_user_groups,
             )
@@ -8070,12 +7746,12 @@ async def oauth2_callback(
 
         # Filter the (possibly enriched) group list down to the scope-relevant
         # subset BEFORE persisting it. IdPs such as Entra ID can return hundreds
-        # or thousands of groups, and every session-backed request resolves the
-        # stored list. The filter never changes the user's scopes, but it does drop
-        # groups that only group-restricted visibility (allowed_groups) would match;
-        # see the group_filter module docstring. Runs after enrichment so the final
-        # set is filtered.
-        from group_filter import filter_session_groups
+        # or thousands of groups; storing them all bloats the X-Groups header
+        # (nginx buffer overflow -> 500s) and makes the per-request groups->scopes
+        # lookup do one DB query per group. Filtering here is lossless for
+        # authorization because unmapped groups never produce scopes. Runs after
+        # enrichment so the final set is filtered.
+        from auth_server.group_filter import filter_session_groups
 
         session_groups = await filter_session_groups(
             session_groups,
@@ -8083,7 +7759,7 @@ async def oauth2_callback(
         )
 
         if provider == "entra":
-            from providers.entra import GRAPH_GROUP_MAX_BYTES, graph_group_bytes
+            from common.providers.entra import GRAPH_GROUP_MAX_BYTES, graph_group_bytes
 
             if graph_group_bytes(session_groups) > GRAPH_GROUP_MAX_BYTES:
                 logger.warning("Entra session group set exceeds the safe membership size")
@@ -8096,7 +7772,7 @@ async def oauth2_callback(
         session_max_age = settings.session_max_age_seconds
         # id_token is encrypted at rest server-side and required for OIDC SSO
         # logout (id_token_hint).
-        from session_store import create_session
+        from common.session.store import create_session
 
         session_id = await create_session(
             username=mapped_user["username"],
@@ -8201,7 +7877,7 @@ async def exchange_code_for_token(
     # Entra sends a client secret and code to an HTTPS token endpoint. Use the
     # credentialed OAuth guard to pin its public DNS answer or an explicitly
     # trusted IdP proxy host. In-cluster IdPs keep their existing plain client.
-    from registry.utils.url_guard import (
+    from common.url_guard import (
         CREDENTIALED_OAUTH_PROFILE,
         shared_guarded_async_client,
         shared_plain_async_client,
@@ -8239,7 +7915,7 @@ async def get_user_info(access_token: str, provider_config: dict) -> dict:
     """Get user information from OAuth2 provider"""
     # Same operator-configured IdP as exchange_code_for_token (userinfo endpoint), so
     # the pooled PLAIN client is used here too (5s timeout preserved).
-    from registry.utils.url_guard import shared_plain_async_client
+    from common.url_guard import shared_plain_async_client
 
     client = shared_plain_async_client()
     headers = {"Authorization": f"Bearer {access_token}"}
@@ -8250,57 +7926,61 @@ async def get_user_info(access_token: str, provider_config: dict) -> dict:
     return response.json()
 
 
-def map_user_info(user_info: dict, provider_config: dict) -> dict:
-    """Map provider-specific user info to our standard format"""
-    # Stable subject: stored on the session as its egress vault key (see
-    # _login_vault_user_id). OIDC userinfo names it "sub";
-    # userinfo endpoints that are not OIDC (GitHub /user, Google oauth2/v2) expose
-    # the stable account id under another name, configured via subject_claim. A
-    # provider that yields none leaves the session without a subject, and every
-    # bearer token minted from it is refused at the per-user egress vend.
-    subject = user_info.get(provider_config.get("subject_claim") or "sub")
+def map_user_info(
+    user_info: dict[str, Any],
+    provider_config: dict[str, Any],
+    *,
+    provider: str = "",
+) -> dict[str, Any]:
+    """Map authenticated UserInfo without applying ID-token claim fallbacks.
+
+    Args:
+        user_info: Claims returned by the configured UserInfo endpoint.
+        provider_config: Configured names for the identity and group fields.
+        provider: Provider name, used for Keycloak's group-path claim.
+
+    Returns:
+        Identity fields for the login session.
+
+    Raises:
+        ValueError: The response or its subject or group claim has an invalid type.
+    """
+    if not isinstance(user_info, dict):
+        raise ValueError("Invalid userInfo response")
+    subject_claim = provider_config.get("subject_claim") or "sub"
+    subject = user_info.get(subject_claim)
+    if type(subject) is int and subject_claim != "sub":
+        subject = str(subject)
+    if subject is not None and not isinstance(subject, str):
+        raise ValueError("Invalid userInfo subject")
+    username = user_info.get(provider_config["username_claim"])
+    if username is None or username == "":
+        username = subject
+    if not isinstance(username, str) or not username.strip():
+        raise ValueError("Invalid userInfo username")
     mapped = {
-        "username": user_info.get(provider_config["username_claim"]),
+        "username": username,
         "email": user_info.get(provider_config["email_claim"]),
         "name": user_info.get(provider_config["name_claim"]),
-        # GitHub's id is an integer; the vault key is a string.
-        "subject": str(subject) if subject not in (None, "") else None,
-        "groups": [],
+        "subject": subject or None,
     }
 
-    # Handle groups if provider supports them
-    groups_claim = provider_config.get("groups_claim")
-    logger.info(f"Looking for groups claim (configured={'yes' if groups_claim else 'no'})")
-    # Log claim NAMES only, never their values (userInfo carries email/name/PII).
-    logger.debug(f"Available claim names in user_info: {sorted(user_info.keys())}")
-
-    if groups_claim and groups_claim in user_info:
-        groups = user_info[groups_claim]
-        if isinstance(groups, list):
-            mapped["groups"] = groups
-        elif isinstance(groups, str):
-            mapped["groups"] = [groups]
-        logger.info(f"Found {len(mapped['groups'])} group(s) via claim '{groups_claim}'")
+    if provider == "keycloak":
+        mapped["groups"] = _extract_keycloak_groups(user_info, source="keycloak userinfo groups")
     else:
-        # Try alternative group claims for Cognito
-        for possible_group_claim in ["cognito:groups", "groups", "custom:groups"]:
-            if possible_group_claim in user_info:
-                groups = user_info[possible_group_claim]
-                if isinstance(groups, list):
-                    mapped["groups"] = groups
-                elif isinstance(groups, str):
-                    mapped["groups"] = [groups]
-                logger.info(
-                    f"Found {len(mapped['groups'])} group(s) via "
-                    f"alternative claim '{possible_group_claim}'"
-                )
-                break
-
-        if not mapped["groups"]:
-            logger.warning(
-                f"No groups found in user_info. Available claim names: {sorted(user_info.keys())}"
+        groups_claim = provider_config.get("groups_claim")
+        if provider == "cognito" and groups_claim not in user_info:
+            groups_claim = next(
+                (
+                    name
+                    for name in ("cognito:groups", "groups", "custom:groups")
+                    if name in user_info
+                ),
+                None,
             )
-
+        mapped["groups"] = normalize_groups_claim(
+            user_info.get(groups_claim) if groups_claim else None, source="userinfo groups"
+        )
     return mapped
 
 
@@ -8625,7 +8305,7 @@ def _unsupported_content_encodings(
     unsupported: list[str] = []
     for raw_token in content_encoding.split(","):
         token = raw_token.strip().lower()
-        if not token or token == "identity":
+        if not token or token == "identity":  # nosec B105 - HTTP coding, not a credential
             continue
         if token not in supported:
             unsupported.append(token)
@@ -8878,9 +8558,10 @@ def _forward_headers(
 def _bearer_value(header: str | None) -> str:
     """Return a header's bearer token value (scheme + whitespace stripped).
 
-    Module-level twin of the nested helper in the /validate handler, reused by the
-    generic hop's equal-token guard so a duplicate that differs only by the
-    ``Bearer `` prefix or surrounding whitespace is still caught.
+    The single extraction used by every credential path -- /validate's JWT and
+    static-token branches, the A2A and generic equal-token guards, and the admin
+    API-key check -- so one header value cannot resolve to two different tokens
+    depending on which path reads it.
     """
     if not header:
         return ""
@@ -9067,8 +8748,8 @@ class EgressVendUnavailable(Exception):
 
 # The vend hop's HTTP timeout is coupled to the registry's transient-retry
 # budget: the registry rides out a Vault/OpenBao leader election with a bounded
-# backoff (registry.secrets.openbao.store.transient_retry_budget_seconds, ~7.5s
-# of sleeps today) before answering. If our timeout were shorter we would abandon
+# backoff (``common.vault_retry.transient_retry_budget_seconds``, ~7.5s of
+# sleeps today) before answering. If our timeout were shorter we would abandon
 # the call -- and fail the vend -- while the registry is still legitimately
 # retrying. Derive the timeout from that budget (single source of truth) plus
 # headroom for the per-attempt request time, so the two cannot silently drift
@@ -9082,7 +8763,7 @@ def _egress_vend_timeout_seconds() -> float:
     registry's transient Vault-retry budget (+ headroom). See the module note on
     ``_EGRESS_VEND_TIMEOUT_HEADROOM_SECONDS``."""
     try:
-        from registry.secrets.openbao.store import transient_retry_budget_seconds
+        from common.vault_retry import transient_retry_budget_seconds
 
         return transient_retry_budget_seconds() + _EGRESS_VEND_TIMEOUT_HEADROOM_SECONDS
     except Exception as exc:  # defensive; keep a sane coupled default
@@ -9177,7 +8858,7 @@ async def _vend_egress_token(
     tokenless. Returns None only for a terminal, non-retryable error (e.g. the
     feature is off or the internal token was rejected).
     """
-    from registry.auth.internal import generate_internal_token
+    from common.auth.internal import generate_internal_token
 
     base = settings.egress_registry_internal_url.rstrip("/")
     try:
@@ -9195,11 +8876,11 @@ async def _vend_egress_token(
         # Flat-first import: the container flattens auth_server/* into /app, so
         # the packaged form resolves only when running from the repo root (tests).
         try:
-            from observability.meters import record_egress_conn_reset
+            from auth_server.observability.meters import record_egress_conn_reset
         except ImportError:
             from auth_server.observability.meters import record_egress_conn_reset
 
-        from registry.utils.url_guard import post_with_reconnect, shared_plain_async_client
+        from common.url_guard import post_with_reconnect, shared_plain_async_client
 
         client = shared_plain_async_client()
         resp = await post_with_reconnect(
@@ -9256,7 +8937,7 @@ async def _vend_generic_upstream_headers(
     must not forward the request unauthenticated when the entity was flagged as
     having upstream auth but the vend failed.
     """
-    from registry.auth.internal import generate_internal_token
+    from common.auth.internal import generate_internal_token
 
     base = settings.egress_registry_internal_url.rstrip("/")
     try:
@@ -9284,11 +8965,11 @@ async def _vend_generic_upstream_headers(
         # Flat-first import: the container flattens auth_server/* into /app, so
         # the packaged form resolves only when running from the repo root (tests).
         try:
-            from observability.meters import record_egress_conn_reset
+            from auth_server.observability.meters import record_egress_conn_reset
         except ImportError:
             from auth_server.observability.meters import record_egress_conn_reset
 
-        from registry.utils.url_guard import post_with_reconnect, shared_plain_async_client
+        from common.url_guard import post_with_reconnect, shared_plain_async_client
 
         client = shared_plain_async_client()
         resp = await post_with_reconnect(
@@ -10324,7 +10005,7 @@ def _egress_upstream_profile(
     /s/<slug>/mcp path there (issue #2022). Every other upstream keeps the
     egress-upstream profile.
     """
-    from registry.utils.url_guard import (
+    from common.url_guard import (
         BUILTIN_OPENAPI_MCP_PROFILE,
         is_builtin_openapi_mcp_target,
     )
@@ -10901,8 +10582,8 @@ async def _mcp_proxy_hop(
     # health check therefore passes here, and nothing else does. The
     # egress-injected hop carries a third-party credential and keeps the
     # credential-bearing egress profile.
-    from registry.exceptions import UrlValidationError
-    from registry.utils.url_guard import (
+    from common.exceptions import UrlValidationError
+    from common.url_guard import (
         EGRESS_UPSTREAM_PROFILE,
         proxy_profile_for_mcp_hop,
         shared_guarded_async_client,
@@ -11877,9 +11558,9 @@ async def initialize_generic_proxy_feature() -> None:
 def _set_egress_unverified_metric(value: int) -> None:
     """Best-effort emit of the gateway_egress_policy_unverified gauge."""
     try:
-        from registry.core.metrics import GATEWAY_EGRESS_POLICY_UNVERIFIED
+        from common.observability.meters import gateway_egress_policy_unverified
 
-        GATEWAY_EGRESS_POLICY_UNVERIFIED.set(value)
+        gateway_egress_policy_unverified.set(value)
     except Exception as exc:  # noqa: BLE001 - metric emission must never break startup
         logger.debug("could not set gateway_egress_policy_unverified: %s", exc)
 
@@ -12358,83 +12039,17 @@ async def _audit_legacy_scopes_on_startup() -> int:
     """Emit one WARN per legacy scope row with a missing or invalid tools
     allowlist.
 
-    Prefers the canonical helper from registry.auth.access_resolver when
-    it is importable; falls back to a local shim that uses the same
-    scope_repo auth_server already talks to. Never raises; returns the
+    Delegates to the shared helper in ``common.scopes.access`` (the registry
+    runs the same audit against the same collection). Never raises; returns the
     number of warnings emitted so tests / startup logs can assert.
     """
-    try:
-        from registry.auth.access_resolver import (
-            audit_legacy_scopes_on_startup as _canonical_audit,
-        )
-    except Exception:
-        _canonical_audit = None
+    from common.scopes.access import audit_legacy_scopes_on_startup
 
-    if _canonical_audit is not None:
-        try:
-            return await _canonical_audit()
-        except Exception as exc:
-            logger.error(
-                f"Legacy scope audit (canonical) failed: {exc}",
-                exc_info=True,
-            )
-            return 0
-
-    # Local shim: same shape as the LLD helper, using list_groups to
-    # enumerate scope names.
-    warnings_emitted = 0
     try:
-        scope_repo = get_scope_repository()
+        return await audit_legacy_scopes_on_startup()
     except Exception as exc:
-        logger.error(f"Legacy scope audit: cannot obtain scope repo: {exc}")
+        logger.error(f"Legacy scope audit failed: {exc}", exc_info=True)
         return 0
-
-    try:
-        groups = await scope_repo.list_groups()
-    except Exception as exc:
-        logger.error(f"Legacy scope audit: list_groups failed: {exc}")
-        return 0
-
-    for scope_name in groups.keys():
-        try:
-            rules = await scope_repo.get_server_scopes(scope_name)
-        except Exception as exc:
-            logger.warning(f"Legacy scope audit: get_server_scopes({scope_name}) failed: {exc}")
-            continue
-        for rule in rules or []:
-            if not isinstance(rule, dict) or "server" not in rule:
-                continue
-            server_name = rule.get("server")
-            tools = rule.get("tools")
-            methods = rule.get("methods") or []
-            if tools is None:
-                logger.warning(
-                    f"legacy_scope_missing_tools scope={scope_name} "
-                    f"server={server_name} methods={methods} "
-                    "(post-upgrade this will deny all tools/list and "
-                    "tools/call; migrate to tools: ['all'] if wildcard "
-                    "was intended)"
-                )
-                warnings_emitted += 1
-            elif (
-                isinstance(tools, list)
-                and not tools
-                and ("tools/call" in methods or "all" in methods or "*" in methods)
-            ):
-                logger.warning(
-                    f"empty_tools_list_with_call_method scope={scope_name} server={server_name}"
-                )
-                warnings_emitted += 1
-
-    if warnings_emitted:
-        logger.warning(
-            f"Legacy scope audit: {warnings_emitted} warnings. See log lines "
-            "above for specific scope/server pairs. Update the mcp-scopes "
-            "collection before upgrading."
-        )
-    else:
-        logger.info("Legacy scope audit: no issues found.")
-    return warnings_emitted
 
 
 # Startup work is owned by ``lifespan`` above. Do not add

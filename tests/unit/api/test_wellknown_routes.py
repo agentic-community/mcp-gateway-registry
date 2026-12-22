@@ -47,7 +47,7 @@ def fake_as_metadata():
 @pytest.fixture
 def fake_provider(fake_as_metadata):
     """A MagicMock auth provider that returns the canned AS metadata."""
-    from auth_server.providers.base import AuthProvider
+    from common.providers.base import AuthProvider
 
     provider = MagicMock(spec=AuthProvider)
     provider.authorization_server_metadata.return_value = fake_as_metadata
@@ -78,7 +78,7 @@ class TestOAuthProtectedResourceEndpoint:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", mock_settings),
+            patch("common.auth.oauth_metadata.settings", mock_settings),
             patch("registry.api.wellknown_routes.settings", mock_settings),
         ):
             app = _make_oauth_discovery_app(fake_provider)
@@ -106,7 +106,7 @@ class TestOAuthProtectedResourceEndpoint:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", mock_settings),
+            patch("common.auth.oauth_metadata.settings", mock_settings),
             patch("registry.api.wellknown_routes.settings", mock_settings),
         ):
             app = _make_oauth_discovery_app(fake_provider)
@@ -146,7 +146,7 @@ class TestOAuthProtectedResourceEndpoint:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", mock_settings),
+            patch("common.auth.oauth_metadata.settings", mock_settings),
             patch("registry.api.wellknown_routes.settings", mock_settings),
         ):
             app = _make_oauth_discovery_app(fake_provider)
@@ -167,7 +167,7 @@ class TestOAuthProtectedResourceEndpoint:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", mock_settings),
+            patch("common.auth.oauth_metadata.settings", mock_settings),
             patch("registry.api.wellknown_routes.settings", mock_settings),
         ):
             app = _make_oauth_discovery_app(fake_provider)
@@ -181,7 +181,7 @@ class TestOAuthProtectedResourceEndpoint:
 
     def test_provider_not_implemented_returns_501(self, mock_settings):
         """A provider whose authorization_server_metadata() raises NotImplementedError surfaces as 501."""
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         mock_settings.registry_url = "https://gw.example.com"
         mock_settings.mcp_https_required = True
@@ -197,7 +197,7 @@ class TestOAuthProtectedResourceEndpoint:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", mock_settings),
+            patch("common.auth.oauth_metadata.settings", mock_settings),
             patch("registry.api.wellknown_routes.settings", mock_settings),
         ):
             app = _make_oauth_discovery_app(provider)
@@ -208,7 +208,7 @@ class TestOAuthProtectedResourceEndpoint:
 
     def test_upstream_idp_failure_returns_502(self, mock_settings):
         """If the provider can't fetch upstream metadata, surface as 502."""
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         mock_settings.registry_url = "https://gw.example.com"
         mock_settings.mcp_https_required = True
@@ -224,7 +224,7 @@ class TestOAuthProtectedResourceEndpoint:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", mock_settings),
+            patch("common.auth.oauth_metadata.settings", mock_settings),
             patch("registry.api.wellknown_routes.settings", mock_settings),
         ):
             app = _make_oauth_discovery_app(provider)
@@ -250,7 +250,7 @@ class TestGlobalPrmEntraScopeFormat:
             "ENTRA_APPLICATION_ID_URI",
         ):
             monkeypatch.delenv(var, raising=False)
-        from auth_server.providers.entra import EntraIdProvider
+        from common.providers.entra import EntraIdProvider
 
         return EntraIdProvider(
             tenant_id="tenant-abc",
@@ -270,7 +270,7 @@ class TestGlobalPrmEntraScopeFormat:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", mock_settings),
+            patch("common.auth.oauth_metadata.settings", mock_settings),
             patch("registry.api.wellknown_routes.settings", mock_settings),
         ):
             client = TestClient(_make_oauth_discovery_app(provider))
@@ -315,7 +315,7 @@ class TestGlobalPrmNonEntraUnchanged:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", mock_settings),
+            patch("common.auth.oauth_metadata.settings", mock_settings),
             patch("registry.api.wellknown_routes.settings", mock_settings),
         ):
             client = TestClient(_make_oauth_discovery_app(fake_provider))
@@ -439,7 +439,7 @@ class TestPerServerPrmAllProvidersRoute:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", s),
+            patch("common.auth.oauth_metadata.settings", s),
             patch("registry.api.wellknown_routes.settings", s),
             patch(
                 "registry.api.wellknown_routes.server_service.get_server_info",
@@ -499,7 +499,7 @@ class TestPerServerPrmAllProvidersRoute:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", s),
+            patch("common.auth.oauth_metadata.settings", s),
             patch("registry.api.wellknown_routes.settings", s),
         ):
             client = TestClient(_make_oauth_discovery_app(fake_provider))
@@ -671,7 +671,7 @@ class TestOAuthAuthorizationServerEndpoint:
 
     def test_provider_not_implemented_returns_501(self, mock_settings):
         """A stub provider returns 501 cleanly rather than 500."""
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         provider = MagicMock(spec=AuthProvider)
         provider.authorization_server_metadata.side_effect = NotImplementedError("stub")
@@ -688,7 +688,7 @@ class TestOAuthAuthorizationServerEndpoint:
 
     def test_upstream_failure_returns_502(self, mock_settings):
         """Network failures fetching IdP metadata surface as 502."""
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         provider = MagicMock(spec=AuthProvider)
         provider.authorization_server_metadata.side_effect = ValueError(
@@ -712,7 +712,7 @@ class TestPrmAndResourceMetadataMatchByteForByte:
     pins the contract."""
 
     def test_resource_field_equals_resource_metadata_url(self, mock_settings, fake_provider):
-        from registry.auth.oauth_metadata import (
+        from common.auth.oauth_metadata import (
             build_canonical_resource_url,
             build_resource_metadata_url,
         )
@@ -726,7 +726,7 @@ class TestPrmAndResourceMetadataMatchByteForByte:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", mock_settings),
+            patch("common.auth.oauth_metadata.settings", mock_settings),
             patch("registry.api.wellknown_routes.settings", mock_settings),
         ):
             app = _make_oauth_discovery_app(fake_provider)
@@ -778,7 +778,7 @@ class TestPerServerOAuthProtectedResource:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", s),
+            patch("common.auth.oauth_metadata.settings", s),
             patch("registry.api.wellknown_routes.settings", s),
             patch(
                 "registry.api.wellknown_routes.server_service.get_server_info",
@@ -809,7 +809,7 @@ class TestPerServerOAuthProtectedResource:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", s),
+            patch("common.auth.oauth_metadata.settings", s),
             patch("registry.api.wellknown_routes.settings", s),
             patch(
                 "registry.api.wellknown_routes.server_service.get_server_info",
@@ -831,7 +831,7 @@ class TestPerServerOAuthProtectedResource:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", s),
+            patch("common.auth.oauth_metadata.settings", s),
             patch("registry.api.wellknown_routes.settings", s),
             patch(
                 "registry.api.wellknown_routes.server_service.get_server_info",
@@ -859,7 +859,7 @@ class TestPerServerOAuthProtectedResource:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", s),
+            patch("common.auth.oauth_metadata.settings", s),
             patch("registry.api.wellknown_routes.settings", s),
             patch(
                 "registry.api.wellknown_routes.server_service.get_server_info",
@@ -880,7 +880,7 @@ class TestPerServerOAuthProtectedResource:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", s),
+            patch("common.auth.oauth_metadata.settings", s),
             patch("registry.api.wellknown_routes.settings", s),
             patch(
                 "registry.api.wellknown_routes.server_service.get_server_info",
@@ -903,7 +903,7 @@ class TestPerServerOAuthProtectedResource:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", s),
+            patch("common.auth.oauth_metadata.settings", s),
             patch("registry.api.wellknown_routes.settings", s),
             patch(
                 "registry.api.wellknown_routes.server_service.get_server_info",
@@ -926,7 +926,7 @@ class TestPerServerOAuthProtectedResource:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", s),
+            patch("common.auth.oauth_metadata.settings", s),
             patch("registry.api.wellknown_routes.settings", s),
             patch(
                 "registry.api.wellknown_routes.server_service.get_server_info",
@@ -942,7 +942,7 @@ class TestPerServerOAuthProtectedResource:
         an unknown `<resource>/user_impersonation` scope with invalid_scope at the
         authorize endpoint, so the per-server PRM must advertise the same
         IdP-universal list as the global PRM. The resource stays per-server."""
-        from registry.auth.oauth_metadata import DEFAULT_ADVERTISED_SCOPES
+        from common.auth.oauth_metadata import DEFAULT_ADVERTISED_SCOPES
 
         resp = self._get_obo_prm(fake_provider, self._settings(auth_provider=provider))
         assert resp.status_code == 200
@@ -974,7 +974,7 @@ class TestPerServerOAuthProtectedResource:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", s),
+            patch("common.auth.oauth_metadata.settings", s),
             patch("registry.api.wellknown_routes.settings", s),
         ):
             client = TestClient(_make_oauth_discovery_app(fake_provider))
@@ -999,7 +999,7 @@ class TestPerServerOAuthProtectedResource:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", s),
+            patch("common.auth.oauth_metadata.settings", s),
             patch("registry.api.wellknown_routes.settings", s),
             patch(
                 "registry.api.wellknown_routes.server_service.get_server_info",
@@ -1020,7 +1020,7 @@ class TestPerServerOAuthProtectedResource:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", s),
+            patch("common.auth.oauth_metadata.settings", s),
             patch("registry.api.wellknown_routes.settings", s),
             patch(
                 "registry.api.wellknown_routes.server_service.get_server_info",
@@ -1049,7 +1049,7 @@ class TestPerServerOAuthProtectedResource:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", s),
+            patch("common.auth.oauth_metadata.settings", s),
             patch("registry.api.wellknown_routes.settings", s),
             patch("registry.api.wellknown_routes.server_service.get_server_info", new=_capture),
         ):
@@ -1103,7 +1103,7 @@ class TestVirtualServerPerServerPrm:
                 "registry.api.wellknown_routes._get_active_auth_provider",
                 return_value=fake_provider,
             ),
-            patch("registry.auth.oauth_metadata.settings", settings_obj),
+            patch("common.auth.oauth_metadata.settings", settings_obj),
             patch("registry.api.wellknown_routes.settings", settings_obj),
             patch(
                 "registry.services.virtual_server_service.get_virtual_server_service",
@@ -1166,7 +1166,7 @@ class TestVirtualServerPerServerPrm:
         """Issue #1971: a virtual server pulled onto a per-server PRM by an
         obo_exchange backend on Keycloak advertises the IdP-universal scopes, not
         the Entra-only `<resource>/user_impersonation` that Keycloak rejects."""
-        from registry.auth.oauth_metadata import DEFAULT_ADVERTISED_SCOPES
+        from common.auth.oauth_metadata import DEFAULT_ADVERTISED_SCOPES
 
         resp = self._get(
             fake_provider,

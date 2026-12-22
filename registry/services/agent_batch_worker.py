@@ -14,7 +14,8 @@ import socket
 import uuid
 from datetime import UTC, datetime
 
-from ..core.config import settings
+from common.config import settings
+
 from ..schemas.agent_models import AgentBatchJob, AgentBatchJobState
 from .agent_batch_item_processor import process_item
 from .agent_batch_service import agent_batch_service

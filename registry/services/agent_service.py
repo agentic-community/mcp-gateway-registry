@@ -11,8 +11,10 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from ..core.metrics import ASSET_ID_CONFLICT_TOTAL
-from ..exceptions import AssetIdConflictError
+from common.exceptions import AssetIdConflictError
+from common.url_guard import validate_agent_url
+
+from ..observability.meters import registry_asset_id_conflict_total
 from ..repositories.factory import get_agent_repository, get_search_repository
 from ..repositories.interfaces import AgentRepositoryBase, SearchRepositoryBase
 from ..schemas.agent_models import AgentCard
@@ -21,7 +23,6 @@ from ..schemas.proxy_mixin import (
     effective_proxy_target,
     validate_and_pin_proxy_target,
 )
-from ..utils.url_guard import validate_agent_url
 from .visibility import gateway_routable_agent_interfaces
 
 logger = logging.getLogger(__name__)
@@ -125,7 +126,7 @@ class AgentService:
         # collide with an existing agent. Raise -> route maps to 409.
         if agent_card.id and await self._repo.find_by_id(agent_card.id):
             logger.warning(f"Agent registration rejected: id '{agent_card.id}' already exists")
-            ASSET_ID_CONFLICT_TOTAL.labels(asset_type="agent").inc()
+            registry_asset_id_conflict_total.labels(asset_type="agent").inc()
             raise AssetIdConflictError(asset_type="agent", asset_id=agent_card.id)
 
         agent_card = await self._repo.create(agent_card)
@@ -500,47 +501,23 @@ class AgentService:
         """
         return await self._repo.get_all_states()
 
-    async def index_agent(
-        self,
-        agent_card: AgentCard,
-    ) -> None:
-        """
-        Add agent to search index.
-
-        Args:
-            agent_card: Agent card to index
-        """
-        try:
-            agent_data = agent_card.model_dump(mode="json")
-            is_enabled = await self.is_agent_enabled(agent_card.path)
-            # NOTE: `index_entity` is not defined on any SearchRepository backend;
-            # this unused method's body is a latent bug (the call raises
-            # AttributeError at runtime, swallowed by the surrounding except).
-            # Preserving existing behavior; ignore the attr-defined error here.
-            await self._search_repo.index_entity(  # type: ignore[attr-defined]
-                entity_path=agent_card.path,
-                entity_data=agent_data,
-                entity_type="a2a_agent",
-                is_enabled=is_enabled,
-            )
-            logger.info(f"Indexed agent '{agent_card.name}' in search")
-        except Exception as e:
-            logger.error(f"Failed to index agent: {e}", exc_info=True)
-
     async def get_agent_info(
         self,
         path: str,
+        *,
+        raise_on_error: bool = False,
     ) -> AgentCard | None:
         """
         Get agent by path - queries repository directly (returns None if not found).
 
         Args:
             path: Agent path
+            raise_on_error: Propagate lookup errors instead of treating them as missing.
 
         Returns:
             Agent card or None if not found
         """
-        return await self._repo.get(path)
+        return await self._repo.get(path, raise_on_error=raise_on_error)
 
     async def get_all_agents(self) -> list[AgentCard]:
         """

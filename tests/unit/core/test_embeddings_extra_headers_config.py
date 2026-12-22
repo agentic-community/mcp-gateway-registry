@@ -9,11 +9,11 @@ import logging
 
 import pytest
 
-from registry.core.config import (
+from common.config import (
     Settings,
     print_embeddings_extra_headers_inert_banner,
 )
-from registry.utils.header_validation import validate_header_name
+from common.header_validation import validate_header_name
 
 SLOT_COUNT: int = 5
 

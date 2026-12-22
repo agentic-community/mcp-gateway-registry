@@ -14,7 +14,7 @@ import httpx
 import pytest
 import uvicorn
 
-from registry.utils.logging_setup import (
+from common.logging_setup import (
     ACCESS_LOG_PATH_ARG_INDEX,
     ACCESS_LOGGER_NAME,
     HTTPX_LOGGER_NAME,
@@ -173,7 +173,7 @@ class TestSetupLoggingWiring:
         for name in (HTTPX_LOGGER_NAME, ACCESS_LOGGER_NAME):
             logging.getLogger(name).filters = []
 
-        with patch("registry.core.config.settings") as mock_settings:
+        with patch("common.config.settings") as mock_settings:
             mock_settings.app_log_level = "INFO"
             mock_settings.app_log_max_bytes = 50 * 1024 * 1024
             mock_settings.app_log_backup_count = 5

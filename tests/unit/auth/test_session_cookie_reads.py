@@ -35,12 +35,12 @@ from fastapi.routing import (
 from fastapi.testclient import TestClient
 from starlette.requests import HTTPConnection
 
-from registry.audit import AuditLogger
+from common.audit.service import AuditLogger
+from common.config import settings
 from registry.auth.session_cookie import (
     request_session_cookie,
     session_cookie_refused,
 )
-from registry.core.config import settings
 
 pytestmark = [pytest.mark.unit, pytest.mark.auth]
 

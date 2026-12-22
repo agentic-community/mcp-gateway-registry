@@ -2,8 +2,8 @@
 
 import pytest
 
+from common.config import Settings
 from registry.core import nginx_service
-from registry.core.config import Settings
 
 
 @pytest.mark.unit

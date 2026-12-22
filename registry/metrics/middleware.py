@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from registry.observability.label_bounding import bool_label
+from common.observability.label_bounding import bool_label
 from registry.observability.meters import (
     record_emission_path,
     registry_operation_duration_ms,

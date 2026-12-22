@@ -1,7 +1,7 @@
 """An httpx2 transport that sends every backend call through the registry's SSRF guard.
 
 FastMCP's OpenAPI provider wants an ``httpx2.AsyncClient``. The registry's guard
-(``registry/utils/url_guard.py``) is an ``httpx`` transport. This adapter copies
+(``common/url_guard.py``) is an ``httpx`` transport. This adapter copies
 each httpx2 request into an httpx request, hands it to ``GuardedAsyncTransport``
 under ``PROXY_PROFILE``, and copies the response back, reading at most
 ``max_response_bytes``. It makes no trust decision of its own: validation, IP
@@ -15,12 +15,12 @@ import httpx
 import httpx2
 from fastmcp.server.dependencies import get_http_request
 
-from registry.common.response_redaction import (
+from common import url_guard
+from common.exceptions import UrlValidationError
+from common.response_redaction import (
     redact,
     secret_forms,
 )
-from registry.exceptions import UrlValidationError
-from registry.utils import url_guard
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +44,7 @@ class MissingUserCredentialError(httpx2.RequestError):
 # Some APIs echo the caller's credential back (api.nasa.gov puts api_key=<key>
 # into every "links" URL, even when the key arrived in a header). A credential
 # must never reach the agent, so every echo of it is replaced in the response.
-# The helpers live in registry/common/response_redaction.py, which the auth
+# The helpers live in common/response_redaction.py, which the auth
 # server's generic proxy uses too.
 
 _DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}

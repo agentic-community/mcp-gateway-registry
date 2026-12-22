@@ -37,8 +37,9 @@ async def revoke_discovery_credential(server_path: str, prior_disc: dict) -> Non
     if not (auth_method and user_id and provider):
         return
     try:
+        from common.secrets import keys
+
         from ..egress_auth.factory import get_egress_auth_service
-        from ..secrets import keys
 
         await get_egress_auth_service().disconnect(
             auth_method=auth_method,

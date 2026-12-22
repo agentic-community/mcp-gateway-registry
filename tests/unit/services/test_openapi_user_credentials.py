@@ -231,7 +231,7 @@ def _vend_guard_settings() -> SimpleNamespace:
 class TestVendHook:
     @pytest.fixture(autouse=True)
     def _guard_settings(self):
-        from registry.utils import url_guard
+        from common import url_guard
 
         with patch.object(url_guard, "settings", _vend_guard_settings()):
             yield

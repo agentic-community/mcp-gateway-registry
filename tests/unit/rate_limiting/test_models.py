@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from registry.rate_limiting.models import RateLimitDecision, RateLimitDefinition
+from common.rate_limiting.models import RateLimitDecision, RateLimitDefinition
 
 
 class TestRateLimitDefinition:
@@ -262,7 +262,7 @@ class TestCallerTargetAndQuarantineModels:
 
     def test_caller_target_definition_id(self):
         """A caller_target group definition validates and builds its composite id."""
-        from registry.rate_limiting.models import RateLimitDefinition
+        from common.rate_limiting.models import RateLimitDefinition
 
         d = RateLimitDefinition(
             axis="caller_target",
@@ -274,13 +274,13 @@ class TestCallerTargetAndQuarantineModels:
         assert d.build_id() == "caller_target:group:per-server-cap:60"
 
     def test_caller_target_requires_a_per_type_limit(self):
-        from registry.rate_limiting.models import RateLimitDefinition
+        from common.rate_limiting.models import RateLimitDefinition
 
         with pytest.raises(ValidationError):
             RateLimitDefinition(axis="caller_target", entity_type="group", name="x")
 
     def test_quarantine_sentinel_valid(self):
-        from registry.rate_limiting.models import RateLimitDefinition
+        from common.rate_limiting.models import RateLimitDefinition
 
         d = RateLimitDefinition(
             axis="quarantine",
@@ -292,7 +292,7 @@ class TestCallerTargetAndQuarantineModels:
         assert d.build_id() == "quarantine:group:quarantine-callers:1"
 
     def test_quarantine_rejects_rate(self):
-        from registry.rate_limiting.models import RateLimitDefinition
+        from common.rate_limiting.models import RateLimitDefinition
 
         with pytest.raises(ValidationError):
             RateLimitDefinition(
@@ -305,7 +305,7 @@ class TestCallerTargetAndQuarantineModels:
             )
 
     def test_quarantine_requires_reserved_name(self):
-        from registry.rate_limiting.models import RateLimitDefinition
+        from common.rate_limiting.models import RateLimitDefinition
 
         with pytest.raises(ValidationError):
             RateLimitDefinition(
@@ -314,7 +314,7 @@ class TestCallerTargetAndQuarantineModels:
 
     def test_reserved_name_rejected_on_rate_axis(self):
         """An operator cannot shadow a kill-switch group with a rate definition."""
-        from registry.rate_limiting.models import RateLimitDefinition
+        from common.rate_limiting.models import RateLimitDefinition
 
         with pytest.raises(ValidationError):
             RateLimitDefinition(
@@ -325,7 +325,7 @@ class TestCallerTargetAndQuarantineModels:
             )
 
     def test_target_subject_membership(self):
-        from registry.rate_limiting.models import QUARANTINE_TARGET_GROUP, RateLimitMembership
+        from common.rate_limiting.models import QUARANTINE_TARGET_GROUP, RateLimitMembership
 
         m = RateLimitMembership(
             subject_type="server", subject="mcpgw", groups=[QUARANTINE_TARGET_GROUP]
@@ -333,13 +333,13 @@ class TestCallerTargetAndQuarantineModels:
         assert m.build_id() == "server:mcpgw"
 
     def test_target_subject_only_quarantine_group(self):
-        from registry.rate_limiting.models import RateLimitMembership
+        from common.rate_limiting.models import RateLimitMembership
 
         with pytest.raises(ValidationError):
             RateLimitMembership(subject_type="server", subject="mcpgw", groups=["some-rate-group"])
 
     def test_caller_cannot_join_target_quarantine(self):
-        from registry.rate_limiting.models import QUARANTINE_TARGET_GROUP, RateLimitMembership
+        from common.rate_limiting.models import QUARANTINE_TARGET_GROUP, RateLimitMembership
 
         with pytest.raises(ValidationError):
             RateLimitMembership(
@@ -347,7 +347,7 @@ class TestCallerTargetAndQuarantineModels:
             )
 
     def test_quarantine_deny_decision(self):
-        from registry.rate_limiting.models import RateLimitDecision
+        from common.rate_limiting.models import RateLimitDecision
 
         d = RateLimitDecision.quarantine_deny("clr", "group")
         assert d.allowed is False
@@ -358,7 +358,7 @@ class TestTargetSubjectNormalization:
     """Tests for the target-name normalizers (match the request classifier's forms)."""
 
     def test_normalize_server_name_strips_slashes(self):
-        from registry.rate_limiting.models import normalize_server_name
+        from common.rate_limiting.models import normalize_server_name
 
         assert normalize_server_name("aws-kb") == "aws-kb"
         assert normalize_server_name("/aws-kb") == "aws-kb"
@@ -368,7 +368,7 @@ class TestTargetSubjectNormalization:
         assert normalize_server_name("") == ""
 
     def test_normalize_agent_path_ensures_leading_slash(self):
-        from registry.rate_limiting.models import normalize_agent_path
+        from common.rate_limiting.models import normalize_agent_path
 
         assert normalize_agent_path("/flight-booking-agent") == "/flight-booking-agent"
         assert normalize_agent_path("flight-booking-agent") == "/flight-booking-agent"
@@ -378,7 +378,7 @@ class TestTargetSubjectNormalization:
         assert normalize_agent_path("") == ""
 
     def test_normalize_target_subject_by_type(self):
-        from registry.rate_limiting.models import normalize_target_subject
+        from common.rate_limiting.models import normalize_target_subject
 
         assert normalize_target_subject("server", "/aws-kb") == "aws-kb"
         assert normalize_target_subject("agent", "booking") == "/booking"

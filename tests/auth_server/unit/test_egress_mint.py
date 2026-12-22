@@ -585,7 +585,7 @@ class TestAuditIdentityClaims:
         # The enrichment dict must be accepted verbatim by BOTH record shapes:
         # nested on Identity (registry_api / mcp_access) and flat on the
         # token_mint record, which has no identity block.
-        from registry.audit.models import Identity, TokenMintAuditRecord
+        from common.audit.models import Identity, TokenMintAuditRecord
 
         vr = {"data": {"sub": "s", "oid": "o", "tid": "t", "upn": "u@x.com"}}
         claims = server._audit_identity_claims(vr)
@@ -629,7 +629,7 @@ class TestAuditIdentityClaims:
         # from the hop claim, which _audit_identity_from_token re-caps). An
         # uncapped composition landed full-length on the first and TRUNCATED on
         # the second -- two different keys for one human, no join.
-        from registry.audit.models import Identity, TokenMintAuditRecord
+        from common.audit.models import Identity, TokenMintAuditRecord
 
         vr = {"data": {"sub": "s", "oid": "o" * 200, "tid": "t" * 200}}
         claims = server._audit_identity_claims(vr)
@@ -1130,7 +1130,7 @@ _MARKER = "verified-marker-for-test"
 
 def _provider_returning(method: str):
     """A provider whose validate_token accepts any bearer as the given IdP method."""
-    from auth_server.providers.base import AuthProvider
+    from common.providers.base import AuthProvider
 
     class _Provider:
         recover_bearer_groups = AuthProvider.recover_bearer_groups

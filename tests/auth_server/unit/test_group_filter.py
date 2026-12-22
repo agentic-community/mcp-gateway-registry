@@ -48,7 +48,7 @@ class TestFilterSessionGroups:
         groups = ["registry-admins", "noise-1", "registry-readonly"] + [f"g{i}" for i in range(500)]
         with patch.object(group_filter, "ALLOWED_IDP_GROUPS", []):
             with patch(
-                "registry.repositories.factory.get_scope_repository",
+                "common.scopes.factory.get_scope_repository",
                 return_value=repo,
             ):
                 result = await group_filter.filter_session_groups(groups, username_hash="h")
@@ -60,7 +60,7 @@ class TestFilterSessionGroups:
         repo = _make_scope_repo({"should-not-be-used"})
         with patch.object(group_filter, "ALLOWED_IDP_GROUPS", ["keep-a", "keep-b"]):
             with patch(
-                "registry.repositories.factory.get_scope_repository",
+                "common.scopes.factory.get_scope_repository",
                 return_value=repo,
             ) as mock_get_repo:
                 result = await group_filter.filter_session_groups(
@@ -76,7 +76,7 @@ class TestFilterSessionGroups:
         repo = _make_scope_repo(set())
         with patch.object(group_filter, "ALLOWED_IDP_GROUPS", []):
             with patch(
-                "registry.repositories.factory.get_scope_repository",
+                "common.scopes.factory.get_scope_repository",
                 return_value=repo,
             ):
                 result = await group_filter.filter_session_groups(
@@ -90,7 +90,7 @@ class TestFilterSessionGroups:
         """Repository error -> fail open (login must not break)."""
         with patch.object(group_filter, "ALLOWED_IDP_GROUPS", []):
             with patch(
-                "registry.repositories.factory.get_scope_repository",
+                "common.scopes.factory.get_scope_repository",
                 side_effect=RuntimeError("db down"),
             ):
                 result = await group_filter.filter_session_groups(
@@ -109,7 +109,7 @@ class TestFilterSessionGroups:
         repo = _make_scope_repo({"registry-admins"})
         with patch.object(group_filter, "ALLOWED_IDP_GROUPS", []):
             with patch(
-                "registry.repositories.factory.get_scope_repository",
+                "common.scopes.factory.get_scope_repository",
                 return_value=repo,
             ):
                 result = await group_filter.filter_session_groups(
@@ -136,7 +136,7 @@ class TestScopeMappedGroupCache:
         repo.get_all_mapped_group_names.side_effect = read_mappings
         with (
             patch.object(group_filter, "ALLOWED_IDP_GROUPS", []),
-            patch("registry.repositories.factory.get_scope_repository", return_value=repo),
+            patch("common.scopes.factory.get_scope_repository", return_value=repo),
         ):
             first = asyncio.create_task(
                 group_filter.filter_session_groups(["reader", "admin"], "a")
@@ -170,7 +170,7 @@ class TestScopeMappedGroupCache:
         repo.get_all_mapped_group_names.side_effect = unavailable_mappings
         with (
             patch.object(group_filter, "ALLOWED_IDP_GROUPS", []),
-            patch("registry.repositories.factory.get_scope_repository", return_value=repo),
+            patch("common.scopes.factory.get_scope_repository", return_value=repo),
         ):
             login = asyncio.create_task(group_filter.filter_session_groups(["reader"], "login"))
             bearer = asyncio.create_task(
@@ -205,7 +205,7 @@ class TestScopeMappedGroupCache:
         repo.get_all_mapped_group_names.side_effect = read_mappings
         with (
             patch.object(group_filter, "ALLOWED_IDP_GROUPS", []),
-            patch("registry.repositories.factory.get_scope_repository", return_value=repo),
+            patch("common.scopes.factory.get_scope_repository", return_value=repo),
         ):
             cancelled = asyncio.create_task(group_filter.filter_session_groups(["reader"], "a"))
             await started.wait()
@@ -236,7 +236,7 @@ class TestScopeMappedGroupCache:
         repo.get_all_mapped_group_names.side_effect = read_mappings
         with (
             patch.object(group_filter, "ALLOWED_IDP_GROUPS", []),
-            patch("registry.repositories.factory.get_scope_repository", return_value=repo),
+            patch("common.scopes.factory.get_scope_repository", return_value=repo),
         ):
             old_waiter = asyncio.create_task(group_filter.filter_session_groups(["old"], "old"))
             await started.wait()
@@ -253,7 +253,7 @@ class TestScopeMappedGroupCache:
         repo = _make_scope_repo({"reader"})
         with (
             patch.object(group_filter, "ALLOWED_IDP_GROUPS", []),
-            patch("registry.repositories.factory.get_scope_repository", return_value=repo),
+            patch("common.scopes.factory.get_scope_repository", return_value=repo),
             patch.object(group_filter.time, "monotonic", return_value=100),
         ):
             first = await group_filter.filter_session_groups(["reader", "admin"], "first")
@@ -268,7 +268,7 @@ class TestScopeMappedGroupCache:
         repo = _make_scope_repo({"reader"})
         with (
             patch.object(group_filter, "ALLOWED_IDP_GROUPS", []),
-            patch("registry.repositories.factory.get_scope_repository", return_value=repo),
+            patch("common.scopes.factory.get_scope_repository", return_value=repo),
             patch.object(group_filter.time, "monotonic", return_value=100) as clock,
         ):
             assert await group_filter.filter_session_groups(["reader", "admin"], "h") == ["reader"]
@@ -284,7 +284,7 @@ class TestScopeMappedGroupCache:
         repo = _make_scope_repo({"reader"})
         with (
             patch.object(group_filter, "ALLOWED_IDP_GROUPS", []),
-            patch("registry.repositories.factory.get_scope_repository", return_value=repo),
+            patch("common.scopes.factory.get_scope_repository", return_value=repo),
             patch.object(group_filter.time, "monotonic", return_value=100) as clock,
         ):
             assert await group_filter.filter_session_groups(["reader"], "h") == ["reader"]
@@ -306,7 +306,7 @@ class TestScopeMappedGroupCache:
         repo = _make_scope_repo(set())
         with (
             patch.object(group_filter, "ALLOWED_IDP_GROUPS", []),
-            patch("registry.repositories.factory.get_scope_repository", return_value=repo),
+            patch("common.scopes.factory.get_scope_repository", return_value=repo),
             patch.object(group_filter.time, "monotonic", return_value=100),
         ):
             with pytest.raises(group_filter.ScopeGroupMappingsUnavailable):
@@ -323,7 +323,7 @@ class TestScopeMappedGroupCache:
         repo = _make_scope_repo(mapped)
         with (
             patch.object(group_filter, "ALLOWED_IDP_GROUPS", []),
-            patch("registry.repositories.factory.get_scope_repository", return_value=repo),
+            patch("common.scopes.factory.get_scope_repository", return_value=repo),
             patch.object(group_filter.time, "monotonic", return_value=100),
         ):
             assert await group_filter.filter_session_groups(["reader", "admin"], "h") == ["reader"]
@@ -342,7 +342,7 @@ class TestScopeMappedGroupCache:
         repo = _make_scope_repo({"admin"})
         with (
             patch.object(group_filter, "ALLOWED_IDP_GROUPS", []),
-            patch("registry.repositories.factory.get_scope_repository", return_value=repo),
+            patch("common.scopes.factory.get_scope_repository", return_value=repo),
             patch.object(group_filter.time, "monotonic", return_value=100),
         ):
             await group_filter.filter_session_groups(["admin"], "h")

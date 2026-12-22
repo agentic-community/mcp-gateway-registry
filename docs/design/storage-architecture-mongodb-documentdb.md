@@ -864,7 +864,7 @@ documentdb/
 
 ### Client Management
 
-**File:** `registry/repositories/documentdb/client.py`
+**File:** `common/storage/client.py`
 
 ```python
 async def get_documentdb_client() -> AsyncIOMotorDatabase:

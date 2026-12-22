@@ -133,7 +133,7 @@ export class RegistrySecrets extends Construct {
     // Generated, not operator supplied: the registry and the auth-server only
     // have to agree with each other, and nothing outside the stack needs the
     // value. 64 characters of letters and digits clear all three checks in
-    // registry/core/config.py: non-empty, at least 32 bytes, and every
+    // common/config.py: non-empty, at least 32 bytes, and every
     // character printable ASCII other than `$` (nginx renders it into a config
     // file and sends it as a header).
     this.nginxMarkerSecret = _createSecret(this, 'NginxMarkerSecret', {
@@ -223,7 +223,7 @@ export class RegistrySecrets extends Construct {
       );
       // Only when a SEPARATE M2M secret is configured. The provider falls back
       // to the web client secret otherwise
-      // (auth_server/providers/pingfederate.py), so creating an empty secret
+      // (common/providers/pingfederate.py), so creating an empty secret
       // here would both be rejected by CloudFormation (SecretString has a
       // minimum length of 1) and override a working fallback.
       if (config.pingfederate.m2mClientSecretArn !== '') {

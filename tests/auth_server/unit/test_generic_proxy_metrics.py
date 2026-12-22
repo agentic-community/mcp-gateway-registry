@@ -23,7 +23,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from auth_server.metrics_middleware import AuthMetricsMiddleware
-from registry.observability.label_bounding import LabelCardinalityLimiter
+from common.observability.label_bounding import LabelCardinalityLimiter
 
 pytestmark = pytest.mark.unit
 

@@ -5,10 +5,10 @@ import gzip
 import httpx
 import pytest
 
-from registry.core.config import settings
+from common import url_guard
+from common.config import settings
 from registry.services import openapi_spec_checks
 from registry.services.openapi_errors import OpenApiServerError
-from registry.utils import url_guard
 
 VALID_YAML: bytes = b"""
 openapi: 3.0.4

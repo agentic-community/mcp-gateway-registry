@@ -1,4 +1,4 @@
-"""Unit tests for the hardened SSRF URL guard (registry.utils.url_guard).
+"""Unit tests for the hardened SSRF URL guard (common.url_guard).
 
 Covers, for both validation profiles:
 - scheme rejection (only http/https, optional https-only),
@@ -17,8 +17,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from registry.exceptions import UrlValidationError
-from registry.utils import url_guard
+from common import url_guard
+from common.exceptions import UrlValidationError
 
 
 def _reset_caches() -> None:

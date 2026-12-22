@@ -881,7 +881,7 @@ class AgentCoreFederationClient:
         agent_path = f"/agents/agentcore-custom-{path_segment}"
 
         # Use our own agent detail endpoint as the URL
-        from registry.core.config import settings
+        from common.config import settings
 
         agent_url = f"{settings.registry_url}/api{agent_path}"
         original_url = (
@@ -987,7 +987,7 @@ class AgentCoreFederationClient:
         skill_path = f"/skills/agentcore-{path_segment}"
 
         # Build self-referencing URL for skill_md_url
-        from registry.core.config import settings
+        from common.config import settings
 
         skill_md_url = f"{settings.registry_url}/api/skills/agentcore-{path_segment}/content"
 

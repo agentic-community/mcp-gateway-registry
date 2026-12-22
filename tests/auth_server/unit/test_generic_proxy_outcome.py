@@ -36,7 +36,7 @@ from starlette.responses import StreamingResponse  # noqa: E402
 
 import auth_server.server as server  # noqa: E402
 from auth_server.observability.meters import HOP_ENTITY_TYPES, HOP_OUTCOMES  # noqa: E402
-from registry.exceptions import UrlValidationError  # noqa: E402
+from common.exceptions import UrlValidationError  # noqa: E402
 
 pytestmark = pytest.mark.unit
 

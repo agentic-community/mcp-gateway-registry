@@ -1,4 +1,4 @@
-"""Unit tests for registry/utils/mongodb_log_handler.py - MongoDB log handler."""
+"""Unit tests for common/storage/log_handler.py - MongoDB log handler."""
 
 import logging
 import threading
@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from registry.utils.mongodb_log_handler import EXCLUDED_LOGGERS_DEFAULT, MongoDBLogHandler
+from common.storage.log_handler import EXCLUDED_LOGGERS_DEFAULT, MongoDBLogHandler
 
 
 @pytest.fixture
@@ -21,10 +21,10 @@ def mock_settings():
 @pytest.fixture
 def handler(mock_settings):
     with (
-        patch("registry.utils.mongodb_log_handler.build_connection_string"),
-        patch("registry.utils.mongodb_log_handler.build_client_options", return_value={}),
-        patch("registry.utils.mongodb_log_handler.build_tls_kwargs", return_value={}),
-        patch("registry.core.config.settings", mock_settings),
+        patch("common.storage.log_handler.build_connection_string"),
+        patch("common.storage.log_handler.build_client_options", return_value={}),
+        patch("common.storage.log_handler.build_tls_kwargs", return_value={}),
+        patch("common.config.settings", mock_settings),
     ):
         h = MongoDBLogHandler.__new__(MongoDBLogHandler)
         logging.Handler.__init__(h)
@@ -67,7 +67,7 @@ class TestExcludedLoggers:
         assert "motor" in EXCLUDED_LOGGERS_DEFAULT
         assert "uvicorn.access" in EXCLUDED_LOGGERS_DEFAULT
         assert "httpx" in EXCLUDED_LOGGERS_DEFAULT
-        assert "registry.utils.mongodb_log_handler" in EXCLUDED_LOGGERS_DEFAULT
+        assert "common.storage.log_handler" in EXCLUDED_LOGGERS_DEFAULT
 
     def test_custom_exclusions(self, handler):
         handler._excluded_loggers = frozenset({"myapp"})
@@ -167,7 +167,7 @@ class TestFlush:
         handler._collection = mock_collection
         handler._buffer = [{"message": "test"}]
 
-        with patch("registry.core.metrics.APP_LOG_FLUSH_FAILURES") as mock_metric:
+        with patch("common.observability.meters.app_log_flush_failures_total") as mock_metric:
             handler._flush()
 
         assert handler._flush_failure_count == 1

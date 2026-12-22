@@ -78,7 +78,7 @@ local SUPPORTED_PROTOCOL_VERSIONS = {
 }
 local LATEST_PROTOCOL_VERSION = "2025-11-25"
 
--- MCP 2026-07-28 protocol constants. These mirror registry/common/mcp_protocol.py
+-- MCP 2026-07-28 protocol constants. These mirror common/mcp_protocol.py
 -- (nginx Lua cannot import Python); tests/unit/test_mcp_protocol_parity.py fails
 -- if the two copies disagree.
 local MODERN_PROTOCOL_VERSION = "2026-07-28"
@@ -1456,7 +1456,7 @@ end
 -- resultType "complete", and for a cacheable method cacheScope "private" (what
 -- the router returns is per user) and ttlMs. The one place the router applies
 -- these rules, for the lists it builds and the results it forwards.
--- Mirrors shape_result() in registry/common/mcp_protocol.py.
+-- Mirrors shape_result() in common/mcp_protocol.py.
 local function _shape_modern_result(result, method, ttl_ms)
     if result.resultType == nil then
         result.resultType = "complete"

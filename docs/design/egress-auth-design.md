@@ -3,7 +3,7 @@
 How the MCP Gateway lets a user reach an authentication-protected ("auth-based") third-party MCP server — GitHub, Slack, Atlassian, etc. — **as themselves**, without the coding assistant ever handling the third-party token.
 
 - Status of the modes: **`none` (no egress auth), `vault-oauth` (3LO), `token-exchange` (OBO), and `vault-pat` (PAT) are implemented today** (OBO via Microsoft Entra `jwt-bearer` and Keycloak RFC 8693 token exchange). Keycloak OBO needs operator setup on every shipped deployment surface before it works; see [the Keycloak prerequisites](#keycloak-self-hosted-as-the-obo-identity-provider). The **static operator upstream auth headers** capability that the old `custom-header` placeholder anticipated is now **implemented** for the generic proxy: values are encrypted at rest and vended registry -> auth-server (see the modes table and the [gateway generic proxy design](gateway-generic-proxy.md)).
-- Authoritative implementation references: `registry/egress_auth/`, `registry/secrets/`, `registry/api/egress_auth_routes.py`, `auth_server/server.py` (`mcp_proxy`, `_vend_egress_token`, `_forward_headers`, `_merge_generic_upstream_headers`, `_assert_generic_authorization_not_gateway_cred`).
+- Authoritative implementation references: `registry/egress_auth/`, `common/secrets/`, `registry/api/egress_auth_routes.py`, `auth_server/server.py` (`mcp_proxy`, `_vend_egress_token`, `_forward_headers`, `_merge_generic_upstream_headers`, `_assert_generic_authorization_not_gateway_cred`).
 
 ---
 
@@ -70,7 +70,7 @@ Key properties visible in the diagram:
 
 ## The vault key: a 4-tuple
 
-Every stored third-party token is addressed by `(auth_method, user_id, provider, server_path)` (`registry/egress_auth/schemas.py`, `registry/secrets/openbao/store.py`). In the OpenBao KV v2 backend the path is (each segment base64url-encoded so it is path-safe):
+Every stored third-party token is addressed by `(auth_method, user_id, provider, server_path)` (`common/egress_auth/schemas.py`, `common/secrets/openbao/store.py`). In the OpenBao KV v2 backend the path is (each segment base64url-encoded so it is path-safe):
 
 ```
 {mount}/data/{prefix}/{enc(auth_method)}/{enc(user_id)}/{enc(provider)}/{enc(server_path)}
@@ -239,7 +239,7 @@ What this shows:
 
 ### Operational note: SSRF guard and internal MCP hosts
 
-The registry's outbound SSRF guard (`registry/utils/url_guard.py`, `PROXY_PROFILE`) fails closed on any `proxy_pass_url` that resolves to a **private/internal IP** — which every in-cluster MCP server does (Docker Compose service names, ECS Service Connect aliases, Kubernetes service names all resolve to private addresses). Without an allowlist entry the server's **health check** returns `UNHEALTHY_URL_BLOCKED`, even though the server itself is fine.
+The registry's outbound SSRF guard (`common/url_guard.py`, `PROXY_PROFILE`) fails closed on any `proxy_pass_url` that resolves to a **private/internal IP** — which every in-cluster MCP server does (Docker Compose service names, ECS Service Connect aliases, Kubernetes service names all resolve to private addresses). Without an allowlist entry the server's **health check** returns `UNHEALTHY_URL_BLOCKED`, even though the server itself is fine.
 
 `mcpgw-server` (the backend for the built-in `airegistry-tools`) is trusted by default via a small hardcoded set (`_BUILTIN_PROXY_ALLOWED_HOSTS` in `url_guard.py`), so the bundled registry-tools server stays healthy with no configuration.
 
@@ -365,4 +365,4 @@ On egress `_merge_generic_upstream_headers` re-admits a caller-supplied header *
 - [Per-User Egress Credential Vault](../egress-credential-vault.md) — operational guide
 - [Registering third-party MCP servers (FAQ)](../faq/registering-third-party-mcp-servers.md)
 - [Internal-hop authentication](internal-hop-authentication.md) — the signed `X-Internal-Token` this relies on
-- Code: `registry/egress_auth/`, `registry/secrets/`, `registry/api/egress_auth_routes.py`, `auth_server/server.py`
+- Code: `registry/egress_auth/`, `common/secrets/`, `registry/api/egress_auth_routes.py`, `auth_server/server.py`

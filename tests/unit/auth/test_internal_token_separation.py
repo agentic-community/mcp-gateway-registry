@@ -27,7 +27,7 @@ import jwt as pyjwt
 import pytest
 from fastapi import HTTPException
 
-from registry.auth.internal import (
+from common.auth.internal import (
     _INTERNAL_JWT_AUDIENCE,
     _INTERNAL_JWT_ISSUER,
     _INTERNAL_TOKEN_KIND,

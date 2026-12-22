@@ -9,13 +9,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from registry.audit import (
-    AuditLogger,
+from common.audit.models import (
     Identity,
     RegistryApiAccessRecord,
     Request,
     Response,
 )
+from common.audit.service import AuditLogger
 
 
 def make_test_record(request_id: str = "test-123") -> RegistryApiAccessRecord:
@@ -138,7 +138,7 @@ class TestLogEvent:
             audit_repository=mock_repo,
         )
 
-        with caplog.at_level(logging.CRITICAL, logger="registry.audit.service"):
+        with caplog.at_level(logging.CRITICAL, logger="common.audit.service"):
             await logger.log_event(make_test_record("req-dropped"))
 
         dropped = [r for r in caplog.records if r.levelno == logging.CRITICAL]
@@ -159,8 +159,18 @@ class TestLogEvent:
             audit_repository=mock_repo,
         )
 
-        with patch("registry.observability.meters.audit_integrity_degraded_total") as counter:
+        with patch("common.observability.meters.audit_integrity_degraded_total") as counter:
             await logger.log_event(make_test_record("req-dropped"))
+
+        counter.add.assert_called_once_with(1, {"reason": "record_dropped"})
+
+    async def test_repository_failure_result_increments_the_integrity_counter(self):
+        repo = AsyncMock()
+        repo.insert.return_value = False
+        logger = AuditLogger(mongodb_enabled=True, audit_repository=repo)
+
+        with patch("common.observability.meters.audit_integrity_degraded_total") as counter:
+            await logger.log_event(make_test_record("req-write-failed"))
 
         counter.add.assert_called_once_with(1, {"reason": "record_dropped"})
 
@@ -173,7 +183,7 @@ class TestLogEvent:
             audit_repository=mock_repo,
         )
 
-        with patch("registry.observability.meters.audit_integrity_degraded_total") as counter:
+        with patch("common.observability.meters.audit_integrity_degraded_total") as counter:
             await logger.log_event(make_test_record("req-ok"))
 
         counter.add.assert_not_called()
@@ -189,7 +199,7 @@ class TestLogEvent:
             audit_repository=mock_repo,
         )
 
-        with patch("registry.observability.meters.audit_integrity_degraded_total") as counter:
+        with patch("common.observability.meters.audit_integrity_degraded_total") as counter:
             await logger.log_event(make_test_record("req-unbounded"))
 
         attributes = counter.add.call_args.args[1]
@@ -206,7 +216,7 @@ class TestLogEvent:
             audit_repository=mock_repo,
         )
 
-        with patch("registry.observability.meters.audit_integrity_degraded_total") as counter:
+        with patch("common.observability.meters.audit_integrity_degraded_total") as counter:
             counter.add.side_effect = RuntimeError("meter exploded")
 
             await logger.log_event(make_test_record("req-meter-down"))
@@ -286,7 +296,7 @@ class TestEnforceDurableAuditSink:
 
     def test_durable_available_is_a_noop(self) -> None:
         """When a durable sink is available, the guard does nothing (no raise)."""
-        from registry.audit.service import enforce_durable_audit_sink
+        from common.audit.service import enforce_durable_audit_sink
 
         # Must not raise regardless of the require_durable setting.
         enforce_durable_audit_sink(durable_sink_available=True, require_durable=True)
@@ -298,14 +308,14 @@ class TestEnforceDurableAuditSink:
         This is the property the vulnerable default lacked: audit silently
         degraded to non-durable log lines instead of failing closed.
         """
-        from registry.audit.service import NonDurableAuditError, enforce_durable_audit_sink
+        from common.audit.service import NonDurableAuditError, enforce_durable_audit_sink
 
         with pytest.raises(NonDurableAuditError):
             enforce_durable_audit_sink(durable_sink_available=False, require_durable=True)
 
     def test_no_durable_sink_allowed_on_explicit_optout(self) -> None:
         """No durable sink + require_durable False => allowed, with a warning."""
-        from registry.audit.service import enforce_durable_audit_sink
+        from common.audit.service import enforce_durable_audit_sink
 
         # Explicit dev opt-out: must not raise.
         enforce_durable_audit_sink(durable_sink_available=False, require_durable=False)
@@ -314,9 +324,9 @@ class TestEnforceDurableAuditSink:
         """The non-durable opt-out path must warn loudly so it is never silent."""
         import logging
 
-        from registry.audit.service import enforce_durable_audit_sink
+        from common.audit.service import enforce_durable_audit_sink
 
-        with caplog.at_level(logging.WARNING, logger="registry.audit.service"):
+        with caplog.at_level(logging.WARNING, logger="common.audit.service"):
             enforce_durable_audit_sink(durable_sink_available=False, require_durable=False)
 
         assert any("WITHOUT a durable sink" in record.message for record in caplog.records), (

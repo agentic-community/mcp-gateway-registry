@@ -26,7 +26,8 @@ from typing import Any
 
 import httpx
 
-from registry.core.config import settings
+from common.auth_paths import KNOWN_AUTH_PATHS
+from common.config import settings
 from registry.version import __version__
 
 logger = logging.getLogger(__name__)
@@ -79,28 +80,6 @@ _OPERATOR_DECLARED_HINTS: frozenset[str] = frozenset(
 # Worst-case probe budget: three providers x 300ms each = 900ms once per process.
 _IMDS_PROBE_TIMEOUT_SECONDS = 0.3
 
-# The closed set of auth paths the auth-server reports. Keep in sync with
-# KNOWN_AUTH_PATHS in auth_server/auth_path_stats.py and with the key allowlist
-# in terraform/telemetry-collector/lambda/collector/schemas.py. Allowlisting on
-# the way out keeps the share dict from turning into a free-text channel if a
-# stray key ever lands in the stats document.
-_KNOWN_AUTH_PATHS: frozenset[str] = frozenset(
-    {
-        "session_cookie",
-        "self_signed",
-        "jwt",
-        "boto3",
-        "federation-static",
-        "network-trusted",
-        "cognito",
-        "keycloak",
-        "entra",
-        "okta",
-        "auth0",
-        "pingfederate",
-        "unknown",
-    }
-)
 
 # The daily window is reset lazily on write, so a registry that goes quiet can
 # carry one well past 24h. Clamped to the collector's `le` bound: reporting a
@@ -361,9 +340,9 @@ def _log_detection_result(cloud: str, method: str) -> None:
         "(see docs/TELEMETRY.md to improve classification)"
     )
     try:
-        from registry.core.metrics import CLOUD_DETECTION_TOTAL
+        from registry.observability.meters import cloud_detection_total
 
-        CLOUD_DETECTION_TOTAL.labels(cloud=cloud, method=method).inc()
+        cloud_detection_total.labels(cloud=cloud, method=method).inc()
     except Exception as e:  # noqa: BLE001
         logger.debug(f"[telemetry] cloud_detection counter inc failed: {type(e).__name__}")
 
@@ -623,7 +602,7 @@ async def _get_or_create_instance_id() -> str:
     Returns:
         UUID v4 string (e.g., "a1b2c3d4-e5f6-7890-abcd-ef1234567890")
     """
-    from registry.repositories.documentdb.client import get_documentdb_client
+    from common.storage.client import get_documentdb_client
 
     try:
         db = await get_documentdb_client()
@@ -683,7 +662,7 @@ async def _acquire_telemetry_lock(event_type: str, interval_seconds: int) -> boo
         True if lock acquired (caller should send), False if already sent recently
     """
     try:
-        from registry.repositories.documentdb.client import get_documentdb_client
+        from common.storage.client import get_documentdb_client
 
         db = await get_documentdb_client()
         collection = db["_telemetry_state"]
@@ -760,14 +739,14 @@ def _auth_path_fields(counts: dict[str, int], window_hours: float) -> dict[str, 
 
     Args:
         counts: Auth path -> request count over the window. Keys outside
-            _KNOWN_AUTH_PATHS are dropped rather than passed through.
+            KNOWN_AUTH_PATHS are dropped rather than passed through.
         window_hours: Hours the counts accumulated over.
 
     Returns:
         Dict with keys auth_path_share_24h, auth_path_volume_bucket_24h and
         auth_path_window_hours.
     """
-    known = {path: n for path, n in counts.items() if path in _KNOWN_AUTH_PATHS and n > 0}
+    known = {path: n for path, n in counts.items() if path in KNOWN_AUTH_PATHS and n > 0}
     total = sum(known.values())
     if total == 0:
         return {
@@ -794,7 +773,7 @@ def _auth_path_fields(counts: dict[str, int], window_hours: float) -> dict[str, 
 
 async def _build_startup_payload() -> dict:
     """Build the anonymous startup event payload."""
-    from registry.repositories.stats_repository import get_search_counts
+    from common.storage.stats_repository import get_search_counts
 
     counts = await get_search_counts()
     registry_id = await _get_registry_id()
@@ -833,6 +812,7 @@ async def _build_startup_payload() -> dict:
 
 async def _build_heartbeat_payload() -> dict:
     """Build the richer opt-in heartbeat payload with aggregate counts."""
+    from common.storage.stats_repository import get_auth_path_counts, get_search_counts
     from registry.api.system_routes import get_server_start_time
     from registry.repositories.factory import (
         get_agent_repository,
@@ -840,7 +820,6 @@ async def _build_heartbeat_payload() -> dict:
         get_server_repository,
         get_skill_repository,
     )
-    from registry.repositories.stats_repository import get_auth_path_counts, get_search_counts
 
     # Calculate uptime
     uptime_hours = 0
@@ -975,7 +954,7 @@ async def _send_telemetry(payload: dict) -> None:
                     logger.info(f"[telemetry] {payload['event']} event sent successfully")
 
                     # Track success in Datadog
-                    from registry.core.metrics import telemetry_sends_total
+                    from registry.observability.meters import telemetry_sends_total
 
                     telemetry_sends_total.labels(event=payload["event"], status="success").inc()
 
@@ -987,7 +966,7 @@ async def _send_telemetry(payload: dict) -> None:
                     )
 
                     # Track failure in Datadog
-                    from registry.core.metrics import telemetry_sends_total
+                    from registry.observability.meters import telemetry_sends_total
 
                     status_category = f"{response.status_code // 100}xx"
                     telemetry_sends_total.labels(
@@ -998,7 +977,7 @@ async def _send_telemetry(payload: dict) -> None:
             logger.info(f"[telemetry] Request timed out (attempt {attempt + 1}/{max_retries + 1})")
 
             # Track timeout in Datadog
-            from registry.core.metrics import telemetry_sends_total
+            from registry.observability.meters import telemetry_sends_total
 
             telemetry_sends_total.labels(
                 event=payload.get("event", "unknown"), status="timeout"
@@ -1010,7 +989,7 @@ async def _send_telemetry(payload: dict) -> None:
             )
 
             # Track error in Datadog
-            from registry.core.metrics import telemetry_sends_total
+            from registry.observability.meters import telemetry_sends_total
 
             telemetry_sends_total.labels(
                 event=payload.get("event", "unknown"), status="error"
@@ -1029,7 +1008,7 @@ async def _initialize_telemetry_collection() -> None:
     and avoid silent failures on first telemetry send.
     """
     try:
-        from registry.repositories.documentdb.client import get_documentdb_client
+        from common.storage.client import get_documentdb_client
 
         db = await get_documentdb_client()
 

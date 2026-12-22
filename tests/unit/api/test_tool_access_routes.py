@@ -112,7 +112,7 @@ def _paths(
 @pytest.fixture
 def owner_view_owned(monkeypatch):
     """Turn on the owner view (TOOL_ACCESS_OWNER_VIEW=owned)."""
-    from registry.core.config import settings
+    from common.config import settings
 
     monkeypatch.setattr(settings, "tool_access_owner_view", "owned")
 
@@ -296,13 +296,13 @@ class TestOwnerViewSetting:
         [("", "none"), ("none", "none"), ("owned", "owned"), (" OWNED ", "owned")],
     )
     def test_values(self, monkeypatch, raw, expected):
-        from registry.core.config import Settings
+        from common.config import Settings
 
         monkeypatch.setenv("TOOL_ACCESS_OWNER_VIEW", raw)
         assert Settings(_env_file=None).tool_access_owner_view == expected
 
     def test_default_is_none(self, monkeypatch):
-        from registry.core.config import Settings
+        from common.config import Settings
 
         monkeypatch.delenv("TOOL_ACCESS_OWNER_VIEW", raising=False)
         assert Settings(_env_file=None).tool_access_owner_view == "none"
@@ -310,7 +310,7 @@ class TestOwnerViewSetting:
     def test_unknown_value_stops_startup(self, monkeypatch):
         from pydantic import ValidationError
 
-        from registry.core.config import Settings
+        from common.config import Settings
 
         monkeypatch.setenv("TOOL_ACCESS_OWNER_VIEW", "everyone")
         with pytest.raises(ValidationError, match="tool_access_owner_view"):

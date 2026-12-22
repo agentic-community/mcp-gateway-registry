@@ -4,15 +4,16 @@ ARD ingestion adds two policies to the repository-wide URL/IP classifier:
 HTTPS is mandatory, and nested catalogs may be restricted to the root publisher
 host or its subdomains. DNS resolution, literal normalization, cloud/workload
 metadata denial, and embedded-IPv4 handling are delegated to
-:mod:`registry.utils.url_guard`; actual fetches use its pinned guarded transport.
+:mod:`common.url_guard`; actual fetches use its pinned guarded transport.
 """
 
 from __future__ import annotations
 
 from urllib.parse import urlparse
 
-from ..exceptions import UrlValidationError
-from ..utils.url_guard import SKILL_PROFILE, validate_url
+from common.exceptions import UrlValidationError
+from common.url_guard import SKILL_PROFILE, validate_url
+
 from .ard_search_service import ArdValidationError
 
 

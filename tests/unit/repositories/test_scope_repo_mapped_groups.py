@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from registry.repositories.documentdb.scope_repository import DocumentDBScopeRepository
+from common.scopes.documentdb import DocumentDBScopeRepository
 
 
 def _make_cursor(items: list[dict]) -> MagicMock:
@@ -45,7 +45,6 @@ def doc_repo(mock_collection):
     r = DocumentDBScopeRepository.__new__(DocumentDBScopeRepository)
     r._collection = mock_collection
     r._collection_name = "mcp_scopes_test"
-    r._scopes_cache = {}
     return r
 
 

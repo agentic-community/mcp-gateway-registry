@@ -216,6 +216,10 @@ build_and_push_component() {
         local server_path="${SERVER_PATH_MAP[$name]:-servers/$name}"
         build_args="--build-arg SERVER_DIR=$server_path"
         print_color "$YELLOW" "   Adding build arg: SERVER_DIR=$server_path"
+        if [ "$name" = "mcpgw-server" ]; then
+            build_args="$build_args --build-arg FINAL_STAGE=mcpgw"
+            print_color "$YELLOW" "   Adding build arg: FINAL_STAGE=mcpgw"
+        fi
     fi
 
     # Pass BUILD_VERSION to the Dockerfile ARG so docker/Dockerfile.registry bakes

@@ -34,17 +34,8 @@ from fastapi import (
 )
 from pydantic import BaseModel
 
-from ..audit.context import set_audit_action
-from ..auth.asset_permissions import (
-    VIEW_ALL_SKILL_CONTENT_DENIED,
-    can_view_all,
-    user_has_asset_permission,
-)
-from ..auth.csrf import verify_csrf_token_flexible
-from ..auth.dependencies import nginx_proxied_auth
-from ..core.config import settings
-from ..core.metrics import ASSET_ID_SUPPLIED_TOTAL
-from ..exceptions import (
+from common.config import settings
+from common.exceptions import (
     AssetIdConflictError,
     SkillAlreadyExistsError,
     SkillContentDriftError,
@@ -56,10 +47,21 @@ from ..exceptions import (
     SkillUrlValidationError,
     SkillValidationError,
 )
+
+from ..audit.context import set_audit_action
+from ..auth.asset_permissions import (
+    VIEW_ALL_SKILL_CONTENT_DENIED,
+    can_view_all,
+    user_has_asset_permission,
+)
+from ..auth.csrf import verify_csrf_token_flexible
+from ..auth.dependencies import nginx_proxied_auth
+from ..observability.meters import registry_asset_id_supplied_total
 from ..schemas.duplicate_check_models import (
     DuplicateCheckResult,
     SkillDuplicateCheckRequest,
 )
+from ..schemas.rating import RatingRequest
 from ..schemas.skill_models import (
     DiscoveryResponse,
     SkillCard,
@@ -103,6 +105,7 @@ from ..services.skill_service import (
     _discover_skill_resources,
     _fetch_authenticated_content,
     get_skill_service,
+    skill_to_info,
     verify_served_bytes,
 )
 from ..services.tool_validation_service import get_tool_validation_service
@@ -126,12 +129,6 @@ logging.basicConfig(
     format="%(asctime)s,p%(process)s,{%(filename)s:%(lineno)d},%(levelname)s,%(message)s",
 )
 logger = logging.getLogger(__name__)
-
-
-class RatingRequest(BaseModel):
-    """Request model for rating a skill."""
-
-    rating: int
 
 
 class UpstreamHeadersUpdateRequest(BaseModel):
@@ -326,43 +323,7 @@ async def list_skills(
             skip=offset,
             limit=limit,
         )
-        skills = [
-            SkillInfo(
-                id=s.id,
-                path=s.path,
-                name=s.name,
-                description=s.description,
-                skill_md_url=str(s.skill_md_url),
-                skill_md_raw_url=str(s.skill_md_raw_url) if s.skill_md_raw_url else None,
-                repository_url=s.repository_url,
-                tags=s.tags,
-                author=s.metadata.author if s.metadata else None,
-                version=s.metadata.version if s.metadata else None,
-                metadata=s.metadata,
-                compatibility=s.compatibility,
-                target_agents=s.target_agents,
-                is_enabled=s.is_enabled,
-                visibility=s.visibility,
-                allowed_groups=s.allowed_groups,
-                registry_name=s.registry_name,
-                owner=s.owner,
-                auth_scheme=s.auth_scheme,
-                auth_header_name=s.auth_header_name,
-                num_stars=s.num_stars,
-                rating_details=s.rating_details,
-                health_status=s.health_status,
-                last_checked_time=s.last_checked_time,
-                created_at=s.created_at,
-                updated_at=s.updated_at,
-                status=s.status,
-                # Gateway-proxy opt-in: carry through so the card badge + edit
-                # modal reflect stored state (proxy_client_url is server-derived).
-                is_proxied=s.is_proxied,
-                proxy_target_url=s.proxy_target_url,
-                proxy_client_url=s.proxy_client_url,
-            )
-            for s in skill_cards
-        ]
+        skills = [skill_to_info(skill) for skill in skill_cards]
         total_count = db_total
         page_skills = skills
     else:
@@ -1666,7 +1627,7 @@ async def register_skill(
         )
         logger.info(f"Registered skill: {skill.name} by {owner}")
         if request.id is not None:
-            ASSET_ID_SUPPLIED_TOTAL.labels(asset_type="skill").inc()
+            registry_asset_id_supplied_total.labels(asset_type="skill").inc()
 
         # Security scan in the background. With a fetched baseline, the scanner
         # checks exactly the fingerprinted bytes and the content is withheld until

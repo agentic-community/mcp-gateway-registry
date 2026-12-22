@@ -1,4 +1,4 @@
-"""Unit tests for registry.common.session_cookie.
+"""Unit tests for common.session_cookie.
 
 A configured ``SESSION_COOKIE_NAME`` must be a name a browser stores and sends
 back unchanged, and must not carry a cookie prefix the browser gives special
@@ -21,7 +21,7 @@ from hypothesis import (
 )
 from hypothesis import strategies as st
 
-from registry.common.session_cookie import (
+from common.session_cookie import (
     check_session_cookie_name,
     effective_session_cookie_name,
     single_session_cookie,
@@ -173,10 +173,10 @@ def test_single_session_cookie_is_the_value_iff_the_name_occurs_once(
 )
 def test_refusal_logs_one_warning_with_the_count_and_no_value(caplog, cookie_header, warnings):
     """A refused header logs one WARNING naming how many there were, and no cookie value."""
-    with caplog.at_level(logging.WARNING, logger="registry.common.session_cookie"):
+    with caplog.at_level(logging.WARNING, logger="common.session_cookie"):
         single_session_cookie(cookie_header, _DEFAULT_NAME)
 
-    records = [r for r in caplog.records if r.name == "registry.common.session_cookie"]
+    records = [r for r in caplog.records if r.name == "common.session_cookie"]
     assert [r.levelno for r in records] == [logging.WARNING] * len(warnings)
     for record, count in zip(records, warnings, strict=True):
         assert count in record.getMessage()

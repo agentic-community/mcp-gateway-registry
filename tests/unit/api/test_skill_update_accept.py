@@ -13,8 +13,8 @@ import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
+from common.exceptions import SkillRefreshInProgressError, SkillValidationError
 from registry.api import skill_routes
-from registry.exceptions import SkillRefreshInProgressError, SkillValidationError
 from registry.schemas.skill_models import (
     ContentIntegrity,
     FileHash,

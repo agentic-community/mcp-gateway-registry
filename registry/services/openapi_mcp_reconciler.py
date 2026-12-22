@@ -16,7 +16,8 @@ import logging
 import time
 from dataclasses import dataclass
 
-from ..core.config import settings
+from common.config import settings
+
 from ..repositories.factory import get_openapi_server_repository
 from . import (
     openapi_mcp_client,

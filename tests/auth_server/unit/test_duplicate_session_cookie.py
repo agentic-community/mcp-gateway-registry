@@ -38,10 +38,8 @@ from starlette.websockets import WebSocketDisconnect
 import registry.api.egress_auth_routes as egress_routes
 import registry.auth.dependencies as registry_dependencies
 import registry.auth.routes as registry_routes
-from registry.audit import (
-    AuditLogger,
-    AuditMiddleware,
-)
+from common.audit.service import AuditLogger
+from registry.audit.middleware import AuditMiddleware
 from registry.auth.csrf import generate_csrf_token
 from tests.auth_server.unit.test_egress_vault_identity_properties import (
     _COLLIDING_PROFILE,
@@ -99,7 +97,9 @@ def _no_database(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Keep /validate's M2M group enrichment and the registry's audit sink off MongoDB."""
-    monkeypatch.setattr("mongodb_groups_enrichment.should_enrich_groups", lambda result: False)
+    monkeypatch.setattr(
+        "auth_server.mongodb_groups_enrichment.should_enrich_groups", lambda result: False
+    )
     monkeypatch.setattr(AuditLogger, "log_event", AsyncMock(return_value=None))
 
 
@@ -233,7 +233,7 @@ def registry_app(
 
     monkeypatch.setattr(registry_dependencies, "signer", server_module.signer)
     monkeypatch.setattr(
-        "registry.auth.session_store._get_collection", AsyncMock(return_value=sessions.store)
+        "common.session.store._get_collection", AsyncMock(return_value=sessions.store)
     )
     monkeypatch.setattr(
         registry_dependencies, "map_cognito_groups_to_scopes", AsyncMock(return_value=[])
@@ -357,7 +357,7 @@ def _logout(
     """
     delete_session = AsyncMock(return_value=True)
     with (
-        patch("registry.auth.session_store.delete_session", delete_session),
+        patch("common.session.store.delete_session", delete_session),
         patch.object(registry_routes, "httpx", SimpleNamespace(AsyncClient=_no_auth_server)),
     ):
         response = _registry_get(app, "/api/auth/logout", cookie_header)
@@ -396,7 +396,7 @@ def test_logout_post_refuses_a_duplicated_cookie_and_expires_it(registry_app, du
     out; the GET logout ends the sessions.
     """
     delete_session = AsyncMock(return_value=True)
-    with patch("registry.auth.session_store.delete_session", delete_session):
+    with patch("common.session.store.delete_session", delete_session):
         response = TestClient(registry_app).post(
             "/api/auth/logout", headers={"Cookie": duplicated}, follow_redirects=False
         )

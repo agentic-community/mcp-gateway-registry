@@ -20,7 +20,7 @@ Migration shape (issue #1122):
   semantics, exposed via the OTel exporter pipeline.
 
 The legacy compatibility shim ``_CounterAdapter`` lives in
-``registry.observability._compat``. Existing call sites that use
+``common.observability._compat``. Existing call sites that use
 ``METRIC.labels(...).inc()`` continue to work unchanged via the adapter.
 New code should call the OTel instruments directly via
 ``counter.add(value, attributes)``.
@@ -34,95 +34,37 @@ from typing import Any
 
 from opentelemetry import metrics
 
-from registry.observability._compat import (
+from common.observability._compat import (
     _CounterAdapter,
     _HistogramAdapter,
 )
+from common.observability.meters import (
+    audit_integrity_degraded_total as audit_integrity_degraded_total,
+)
+from common.observability.meters import (
+    egress_forward_proxy_requests_total as egress_forward_proxy_requests_total,
+)
+from common.observability.meters import (
+    rate_limit_backend_duration_ms as rate_limit_backend_duration_ms,
+)
+from common.observability.meters import (
+    rate_limit_checks_total as rate_limit_checks_total,
+)
+from common.observability.meters import (
+    rate_limit_errors_total as rate_limit_errors_total,
+)
+from common.observability.meters import (
+    rate_limit_quarantine_denied_total as rate_limit_quarantine_denied_total,
+)
+from common.observability.meters import (
+    rate_limit_throttled_total as rate_limit_throttled_total,
+)
+from common.observability.otel import get_meter
 
 logger = logging.getLogger(__name__)
 
 
-def _init_meter_provider_if_needed() -> None:
-    """Bootstrap the OTel SDK when ``opentelemetry-instrument`` did not.
-
-    Why this exists: when ``OTEL_EXPORTER_OTLP_ENDPOINT`` is unset, the
-    docker entrypoint does NOT prefix uvicorn with ``opentelemetry-instrument``,
-    so the SDK is never auto-bootstrapped. Without a bootstrap, ``metrics.
-    get_meter_provider()`` returns a ``_ProxyMeterProvider`` and no exporter
-    runs. The Prometheus exporter env vars (``OTEL_EXPORTER_PROMETHEUS_HOST``
-    / ``_PORT``) are read by the SDK only when it initializes.
-
-    This helper covers the OTLP-disabled-but-Prometheus-pull-enabled case:
-    if the user has set ``OTEL_EXPORTER_PROMETHEUS_HOST``, install a
-    ``MeterProvider`` with a ``PrometheusMetricReader`` so the
-    :9464/metrics listener actually starts and the in-process counters
-    become scrape-able.
-
-    No-op when:
-    - ``OTEL_EXPORTER_PROMETHEUS_HOST`` is unset (operator hasn't opted in).
-    - A real ``MeterProvider`` is already installed (auto-instrumentation
-      did its job).
-    """
-    prom_host = os.getenv("OTEL_EXPORTER_PROMETHEUS_HOST", "").strip()
-    if not prom_host:
-        return
-
-    current = metrics.get_meter_provider()
-    current_name = type(current).__name__
-    # If a real SDK MeterProvider is already installed (e.g., by
-    # opentelemetry-instrument), don't fight it.
-    if "ProxyMeterProvider" not in current_name and "NoOp" not in current_name:
-        return
-
-    try:
-        from opentelemetry.exporter.prometheus import PrometheusMetricReader
-        from opentelemetry.sdk.metrics import MeterProvider
-        from prometheus_client import start_http_server
-    except ImportError as exc:
-        logger.warning(
-            "Cannot start Prometheus exporter: %s. Install "
-            "opentelemetry-exporter-prometheus and prometheus-client.",
-            exc,
-        )
-        return
-
-    _port_str = os.getenv("OTEL_EXPORTER_PROMETHEUS_PORT", "9464")
-    try:
-        prom_port = int(_port_str)
-    except ValueError:
-        logger.warning(
-            "Invalid OTEL_EXPORTER_PROMETHEUS_PORT=%r, falling back to 9464",
-            _port_str,
-        )
-        prom_port = 9464
-    try:
-        # The exporter relies on prometheus_client's default REGISTRY.
-        # Start the HTTP server first so that the listener is bound by the
-        # time the reader registers.
-        start_http_server(port=prom_port, addr=prom_host)
-        reader = PrometheusMetricReader()
-        provider = MeterProvider(metric_readers=[reader])
-        metrics.set_meter_provider(provider)
-        logger.info(
-            "Started OTel Prometheus exporter on %s:%d (provider=MeterProvider)",
-            prom_host,
-            prom_port,
-        )
-    except OSError as exc:
-        # Most likely cause: port already in use (e.g., a re-import in tests
-        # or a second process binding). Don't crash the app.
-        logger.warning(
-            "Could not start Prometheus exporter on %s:%d: %s",
-            prom_host,
-            prom_port,
-            exc,
-        )
-    except Exception as exc:  # pragma: no cover - defensive
-        logger.warning("OTel Prometheus exporter init failed: %s", exc)
-
-
-_init_meter_provider_if_needed()
-_meter = metrics.get_meter("mcp-gateway-registry")
+_meter = get_meter("mcp-gateway-registry")
 
 
 # =============================================================================
@@ -193,102 +135,10 @@ health_check_total = _meter.create_counter(
 
 
 # =============================================================================
-# Forward-proxy egress routing (issue #1832)
-#
-# Bounded labels only: profile (the small fixed set of _Profile names in
-# registry/utils/url_guard.py), route (proxied/direct), outcome (ok/denied/
-# proxy_error). Never the target host, which is unbounded.
-#
-# route="direct" dominating on a deployment that has EGRESS_FORWARD_PROXY_ENABLED
-# on is the signal that NO_PROXY is too broad, or that targets are resolving to
-# internal addresses and keeping their pin.
-# =============================================================================
-
-egress_forward_proxy_requests_total = _meter.create_counter(
-    name="mcpgw_egress_forward_proxy_requests_total",
-    description="Guarded egress requests by routing decision (forward proxy vs direct)",
-    unit="1",
-)
-
-
-# =============================================================================
-# Rate limiting (issue #295)
-#
-# Bounded labels only: axis (caller/target), entity_type (small allowlist),
-# window_seconds (distinct configured windows), backend/op. NEVER the subject
-# name (user/client/server/tool) -- that is unbounded. Per-entity-name
-# attribution lives in the WARNING log and the /api/rate-limits/status endpoint.
-# =============================================================================
-
-rate_limit_throttled_total = _meter.create_counter(
-    name="mcpgw_rate_limit_throttled_total",
-    description="Times an axis entity was throttled (a gate denied a request)",
-    unit="1",
-)
-
-rate_limit_checks_total = _meter.create_counter(
-    name="mcpgw_rate_limit_checks_total",
-    description="Total rate-limit gate checks (denominator for a throttle rate)",
-    unit="1",
-)
-
-rate_limit_errors_total = _meter.create_counter(
-    name="mcpgw_rate_limit_errors_total",
-    description="Rate-limit backend errors (fail-open events)",
-    unit="1",
-)
-
-rate_limit_backend_duration_ms = _meter.create_histogram(
-    name="mcpgw_rate_limit_backend_duration",
-    description="Per-op latency of the rate-limit counter-store round trip",
-    unit="ms",
-)
-
-rate_limit_quarantine_denied_total = _meter.create_counter(
-    name="mcpgw_rate_limit_quarantine_denied_total",
-    description="Requests dropped because a caller or target is quarantined (kill-switch)",
-    unit="1",
-)
-
-
-def _quarantine_members_callback(options: Any) -> Any:
-    """ObservableGauge: current member count of each reserved quarantine group.
-
-    Runs on the metrics-export cycle (NOT the request path). Each replica reports
-    the same DB-backed ``count_documents`` per reserved group, so the gauge is
-    correct across replicas. Bounded labels (only the fixed group name).
-    """
-    try:
-        from registry.rate_limiting.memberships_repository import (
-            get_shared_memberships_repo,
-        )
-        from registry.rate_limiting.models import (
-            QUARANTINE_CALLER_GROUP,
-            QUARANTINE_TARGET_GROUP,
-        )
-
-        repo = get_shared_memberships_repo()
-        for group in (QUARANTINE_CALLER_GROUP, QUARANTINE_TARGET_GROUP):
-            count = repo.count_group_members_cached(group)
-            yield metrics.Observation(count, {"group": group})
-    except Exception as exc:  # pragma: no cover - defensive; never break export
-        logger.debug(f"quarantine_members callback failed: {exc}")
-        return
-
-
-_meter.create_observable_gauge(
-    name="mcpgw_rate_limit_quarantine_members",
-    callbacks=[_quarantine_members_callback],
-    description="Current members in each rate-limit quarantine (kill-switch) group",
-    unit="1",
-)
-
-
-# =============================================================================
 # Path-3 in-process metrics
 #
 # Migrated from ``prometheus_client.Counter`` / ``Gauge`` declarations across
-# registry/core/metrics.py, registry/auth/routes.py, registry/auth/session_store.py,
+# registry/core/metrics.py, registry/auth/routes.py, common/session/store.py,
 # registry/api/m2m_management_routes.py.
 #
 # Names are preserved verbatim so existing Grafana dashboards and PromQL alerts
@@ -379,7 +229,7 @@ registry_asset_id_index_build_failed_total = _CounterAdapter(_asset_id_index_bui
 def _deployment_mode_callback(options: Any) -> Any:
     """ObservableGauge callback: emit a value of 1 with current deployment-mode attributes."""
     try:
-        from registry.core.config import settings
+        from common.config import settings
 
         yield metrics.Observation(
             1,
@@ -428,41 +278,6 @@ _gateway_generic_blocks_dropped_counter = _meter.create_counter(
 gateway_generic_blocks_dropped_total = _CounterAdapter(_gateway_generic_blocks_dropped_counter)
 
 
-# Egress-policy verification gauge. 1 = the startup egress self-check found a
-# cloud metadata IP reachable (network egress policy NOT enforced; the generic
-# proxy feature has been disabled for this process). 0 = verified/clean or the
-# check was opted out. A permanent 1 is the operator's signal that an enabled
-# generic-proxy feature is running without its required DNS-rebind defense.
-# Backed by an ObservableGauge over a module-local value that the auth-server
-# self-check sets via the _EgressUnverifiedGauge adapter's .set().
-
-
-class _EgressUnverifiedGauge:
-    """Minimal settable-gauge shim: .set(v) stores; an ObservableGauge emits it."""
-
-    def __init__(self) -> None:
-        self._value: int = 0
-
-    def set(self, value: int) -> None:  # noqa: A003 - mirroring prometheus_client API
-        self._value = int(value)
-
-    def _observe(self, _options: Any) -> Any:
-        yield metrics.Observation(self._value, {})
-
-
-gateway_egress_policy_unverified = _EgressUnverifiedGauge()
-
-_meter.create_observable_gauge(
-    name="mcpgw_registry_gateway_egress_policy_unverified",
-    callbacks=[gateway_egress_policy_unverified._observe],
-    description=(
-        "1 if the generic-proxy egress self-check found a metadata IP reachable "
-        "(policy unverified; feature disabled for this process), else 0"
-    ),
-    unit="1",
-)
-
-
 def _recommended_config_callback(options: Any) -> Any:
     """ObservableGauge: 1 when a recommended-but-optional setting is NOT set, else 0.
 
@@ -474,7 +289,7 @@ def _recommended_config_callback(options: Any) -> Any:
     a startup circular import (settings -> meters).
     """
     try:
-        from registry.core.config import settings
+        from common.config import settings
         from registry.core.recommended_config import evaluate_recommendations
 
         for rec in evaluate_recommendations(settings):
@@ -533,15 +348,6 @@ _peer_sync_duration_histogram = _meter.create_histogram(
 # Legacy call sites use .labels(...).set(duration_seconds) per sync,
 # which is one-shot histogram-record semantics. The adapter translates.
 peer_sync_duration_seconds = _HistogramAdapter(_peer_sync_duration_histogram)
-
-
-# Application log handler (registry/core/metrics.py:66)
-_app_log_flush_failures_counter = _meter.create_counter(
-    name="app_log_mongodb_flush_failures_total",
-    description="Total MongoDB log handler flush failures",
-    unit="1",
-)
-app_log_flush_failures_total = _CounterAdapter(_app_log_flush_failures_counter)
 
 
 # Telemetry (registry/core/metrics.py:73)
@@ -618,15 +424,6 @@ _logout_url_length_warning_counter = _meter.create_counter(
 logout_url_length_warning_total = _CounterAdapter(_logout_url_length_warning_counter)
 
 
-# Session store (registry/auth/session_store.py:32)
-_session_store_resolve_counter = _meter.create_counter(
-    name="mcpgw_registry_session_store_resolve_total",
-    description="Session store resolve outcomes (hit/miss/expired/store_error)",
-    unit="1",
-)
-session_store_resolve_total = _CounterAdapter(_session_store_resolve_counter)
-
-
 # M2M management API (registry/api/m2m_management_routes.py:42)
 _m2m_management_requests_counter = _meter.create_counter(
     name="mcpgw_registry_m2m_management_requests_total",
@@ -674,15 +471,6 @@ internal_token_replay_check_total = _CounterAdapter(_internal_token_replay_check
 #                                non-Entra request would emit a constant stream
 #                                and the rate alert would be useless
 #                                (auth server only).
-audit_integrity_degraded_total = _meter.create_counter(
-    name="mcpgw_registry_audit_integrity_degraded_total",
-    description=(
-        "Audit-integrity degradations, labeled by reason (record_dropped | "
-        "identity_hop_claim_missing | claim_dropped). Rate-alertable counterpart "
-        "to the CRITICAL/WARNING log lines."
-    ),
-    unit="1",
-)
 
 
 # =============================================================================
@@ -812,7 +600,7 @@ def _openapi_mcp_state_callback(
     deployment that never enabled OpenAPI MCP servers.
     """
     try:
-        from registry.core.config import settings
+        from common.config import settings
         from registry.services import openapi_mcp_reconciler as reconciler
 
         if getattr(settings, "openapi_mcp_enabled", False) is not True:

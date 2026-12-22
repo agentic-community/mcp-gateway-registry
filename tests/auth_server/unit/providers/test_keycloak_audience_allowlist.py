@@ -68,7 +68,7 @@ def _base_claims(issuer: str, audience: str | list[str]) -> dict:
 
 
 def _make_provider():
-    from providers.keycloak import KeycloakProvider
+    from common.providers.keycloak import KeycloakProvider
 
     return KeycloakProvider(
         keycloak_url="http://keycloak:8080",

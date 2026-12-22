@@ -37,7 +37,7 @@ pytestmark = pytest.mark.unit
 
 # flush_once imports this lazily, inside the function, so the auth-server's import
 # graph does not drag in the registry's repository stack. Patch it at its source.
-REPO_TARGET = "registry.repositories.stats_repository.increment_auth_path_counters"
+REPO_TARGET = "common.storage.stats_repository.increment_auth_path_counters"
 
 
 @pytest.fixture(autouse=True)

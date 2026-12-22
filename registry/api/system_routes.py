@@ -11,8 +11,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from common.config import settings
+
 from ..auth.dependencies import nginx_proxied_auth
-from ..core.config import settings
 from ..core.update_check import get_state as get_update_check_state
 from ..version import __version__
 
@@ -182,7 +183,7 @@ async def _get_database_status() -> dict:
     # DocumentDB/MongoDB backend - check connection
     host_str = _describe_mongo_host()
     try:
-        from registry.repositories.documentdb.client import get_documentdb_client
+        from common.storage.client import get_documentdb_client
 
         db = await get_documentdb_client()
 

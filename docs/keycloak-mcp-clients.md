@@ -573,7 +573,7 @@ Content-Type: application/json
 Created by `init-keycloak.sh::create_realm()`. Issuer URL is
 `https://mcpgateway.ddns.net/realms/mcp-gateway`. Tokens carry this in the
 `iss` claim and are validated against it server-side
-([auth_server/providers/keycloak.py:118-123](../auth_server/providers/keycloak.py#L118)).
+([common/providers/keycloak.py:118-123](../common/providers/keycloak.py#L118)).
 
 #### Pre-defined clients
 
@@ -703,7 +703,7 @@ the gateway's validator strictly requires (see "Token validation" below).
 
 The `included.custom.audience` value `"mcp-gateway"` is the audience name
 the gateway accepts. If you change it, you must also update
-[auth_server/providers/keycloak.py](../auth_server/providers/keycloak.py)'s
+[common/providers/keycloak.py](../common/providers/keycloak.py)'s
 `accepted_audiences` list to match.
 
 ### Gateway-side code paths
@@ -714,7 +714,7 @@ the gateway accepts. If you change it, you must also update
 
 Reads `settings.registry_url` for the canonical resource URL, calls
 `provider.protected_resource_metadata()` (default impl in
-[auth_server/providers/base.py](../auth_server/providers/base.py)) which
+[common/providers/base.py](../common/providers/base.py)) which
 returns the RFC 9728 doc. Cache-Control: `public, max-age=300`.
 
 #### AS metadata endpoint
@@ -740,7 +740,7 @@ The `resource_metadata` URL must equal the PRM `resource` field byte-for-byte
 
 #### Token validation
 
-[auth_server/providers/keycloak.py::validate_token()](../auth_server/providers/keycloak.py)
+[common/providers/keycloak.py::validate_token()](../common/providers/keycloak.py)
 
 1. Decode JWT header for `kid`
 2. Fetch JWKS from `<realm>/protocol/openid-connect/certs` (cached 1h)
@@ -825,7 +825,7 @@ Retain the existing network and rate-limit controls on registration endpoints.
 
 | Symptom | Where to look first |
 | --- | --- |
-| Claude Code says "Incompatible auth server: does not support DCR" | Gateway's AS metadata endpoint isn't returning `registration_endpoint`. Confirm Keycloak's underlying OIDC config has it, then check `auth_server/providers/keycloak.py::authorization_server_metadata()` |
+| Claude Code says "Incompatible auth server: does not support DCR" | Gateway's AS metadata endpoint isn't returning `registration_endpoint`. Confirm Keycloak's underlying OIDC config has it, then check `common/providers/keycloak.py::authorization_server_metadata()` |
 | Claude Code says "Got new credentials, but ai-registry-tools rejected them on reconnect" | Token exchange succeeded but gateway-side validation failed. Tail `docker logs mcp-gateway-registry-auth-server-1` and look for `Token validation failed:` or `Access denied:` |
 | Auth-server log says `Token validation failed: Token is missing the "aud" claim` | The Keycloak audience mapper isn't attached to the `basic` client-scope. Run `bash keycloak/setup/upgrade-realm-for-dcr.sh` to attach it, then have the user re-authenticate to get a fresh token. Existing tokens issued before the mapper was attached will keep failing until they expire (~5min default). |
 | Auth-server denies access with only OIDC scopes | Check whether the token has `mcpgw_group_paths` or legacy `groups`, then inspect the corresponding registry group mappings. Rerun the upgrade with the intended registration settings if a mapper is missing and obtain a new token. |

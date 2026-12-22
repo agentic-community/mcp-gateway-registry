@@ -1,5 +1,5 @@
 """
-Unit tests for registry.utils.request_utils.
+Unit tests for common.request_utils.
 
 Validates NON-SPOOFABLE client-IP extraction from proxied requests. The
 left-most X-Forwarded-For entry is attacker-controlled and must never be
@@ -9,7 +9,7 @@ trusted right-most XFF hop, and fails toward the direct socket peer.
 
 from unittest.mock import MagicMock
 
-from registry.utils.request_utils import get_client_ip
+from common.request_utils import get_client_ip
 
 
 def _make_request(headers=None, client_host="127.0.0.1", client=None):

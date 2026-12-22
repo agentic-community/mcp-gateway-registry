@@ -1667,7 +1667,7 @@ def cmd_list_groups(args: argparse.Namespace) -> int:
         args: Command arguments
 
     Returns:
-        Exit code (0 for success, 1 for failure)
+        Exit code (0 for success, 1 for failure or incomplete results)
     """
     import json
 
@@ -1677,10 +1677,30 @@ def cmd_list_groups(args: argparse.Namespace) -> int:
             include_keycloak=not args.no_keycloak, include_scopes=not args.no_scopes
         )
 
-        # If JSON output requested, print raw response and exit
-        if hasattr(args, "json") and args.json:
-            print(json.dumps(response.model_dump(), indent=2, default=str))
-            return 0
+        json_output = getattr(args, "json", False)
+        if json_output:
+            print(json.dumps(response.model_dump(exclude_none=True), indent=2, default=str))
+
+        errors = []
+        if response.keycloak_error is not None:
+            errors.append("Failed to list identity provider groups")
+        if response.scopes_error is not None:
+            errors.append("Failed to list scopes groups")
+        if errors:
+            print(f"Group listing incomplete: {'; '.join(errors)}", file=sys.stderr)
+        if json_output:
+            return 1 if errors else 0
+
+        if errors or args.no_keycloak or args.no_scopes:
+            if not args.no_keycloak and response.keycloak_error is None:
+                print("\n=== Keycloak Groups ===")
+                for group in response.keycloak_groups:
+                    print(f"  - {group['name']}")
+            if not args.no_scopes and response.scopes_error is None:
+                print("\n=== Scopes Groups ===")
+                for group_name in response.scopes_groups:
+                    print(f"  - {group_name}")
+            return 1 if errors else 0
 
         # Display synchronized groups
         if response.synchronized:
@@ -6457,12 +6477,9 @@ def cmd_embeddings_missing(args: argparse.Namespace) -> int:
     try:
         client = _create_client(args)
 
-        response = client._make_request(
-            method="GET",
-            endpoint="/api/admin/embeddings/missing",
-        )
+        report = client.get_embeddings_missing()
 
-        data = response.json()
+        data = report.model_dump()
         total_missing = data.get("total_missing", 0)
         total_indexed = data.get("total_indexed", 0)
         total_source = data.get("total_source", 0)
@@ -6509,11 +6526,7 @@ def cmd_embeddings_reindex(args: argparse.Namespace) -> int:
         paths = getattr(args, "paths", None)
 
         if getattr(args, "all_missing", False):
-            response = client._make_request(
-                method="GET",
-                endpoint="/api/admin/embeddings/missing",
-            )
-            missing_data = response.json()
+            missing_data = client.get_embeddings_missing().model_dump()
             paths = [entry["path"] for entry in missing_data.get("missing", [])]
             if not paths:
                 print("No missing embeddings found. Nothing to reindex.")
@@ -6530,12 +6543,7 @@ def cmd_embeddings_reindex(args: argparse.Namespace) -> int:
 
         for i in range(0, len(paths), batch_size):
             batch = paths[i : i + batch_size]
-            response = client._make_request(
-                method="POST",
-                endpoint="/api/admin/embeddings/reindex",
-                data={"paths": batch},
-            )
-            result = response.json()
+            result = client.reindex_embeddings(batch).model_dump()
             total_success += result.get("success", 0)
             total_failed += result.get("failed", 0)
 
@@ -6576,12 +6584,9 @@ def cmd_embeddings_stale(args: argparse.Namespace) -> int:
     try:
         client = _create_client(args)
 
-        response = client._make_request(
-            method="GET",
-            endpoint="/api/admin/embeddings/stale",
-        )
+        report = client.get_embeddings_stale()
 
-        data = response.json()
+        data = report.model_dump()
         total_stale = data.get("total_stale", 0)
         total_indexed = data.get("total_indexed", 0)
         total_source = data.get("total_source", 0)
@@ -6628,11 +6633,7 @@ def cmd_embeddings_stale_cleanup(args: argparse.Namespace) -> int:
         paths = getattr(args, "paths", None)
 
         if getattr(args, "all_stale", False):
-            response = client._make_request(
-                method="GET",
-                endpoint="/api/admin/embeddings/stale",
-            )
-            stale_data = response.json()
+            stale_data = client.get_embeddings_stale().model_dump()
             paths = [entry["path"] for entry in stale_data.get("stale", [])]
             if not paths:
                 print("No stale embeddings found. Nothing to clean up.")
@@ -6650,12 +6651,7 @@ def cmd_embeddings_stale_cleanup(args: argparse.Namespace) -> int:
 
         for i in range(0, len(paths), batch_size):
             batch = paths[i : i + batch_size]
-            response = client._make_request(
-                method="POST",
-                endpoint="/api/admin/embeddings/stale/cleanup",
-                data={"paths": batch},
-            )
-            result = response.json()
+            result = client.cleanup_stale_embeddings(batch).model_dump()
             total_removed += result.get("removed", 0)
             total_not_found += result.get("not_found", 0)
             total_failed += result.get("failed", 0)

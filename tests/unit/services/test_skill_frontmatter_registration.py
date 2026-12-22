@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from registry.exceptions import SkillValidationError
+from common.exceptions import SkillValidationError
 from registry.schemas.skill_models import SkillCard, SkillRegistrationRequest
 from registry.services.skill_frontmatter import read_registration_frontmatter
 from registry.services.skill_service import (
@@ -192,7 +192,7 @@ class TestCheckSkillMdFrontmatterSetting:
         )
 
     def test_off_by_default(self) -> None:
-        from registry.core.config import Settings
+        from common.config import Settings
 
         assert Settings.model_fields["skill_frontmatter_validation_enabled"].default is False
 

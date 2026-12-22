@@ -17,15 +17,15 @@ from opentelemetry.propagators.textmap import TextMapPropagator
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
-from registry.utils import outbound_trace_context as otc
-from registry.utils.outbound_trace_context import (
+from common.observability import outbound_trace_context as otc
+from common.observability.outbound_trace_context import (
     TRACE_CONTEXT_ALLOWED,
     TRACE_CONTEXT_BLOCKED,
     current_outbound_trace_context,
     outbound_trace_context_allowed,
     outbound_trace_context_blocked,
 )
-from registry.utils.url_guard import (
+from common.url_guard import (
     GuardedAsyncTransport,
     GuardedTransport,
     _RoutedRequest,

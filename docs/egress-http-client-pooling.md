@@ -19,7 +19,9 @@ All four settings are non-secret and wired across Docker (`.env`), ECS Terraform
 
 Three processes read these settings: the registry, the auth-server, and the `mcpgw` MCP server. Set them identically on all three.
 
-The registry and the auth-server share the guard/pool code (`registry/utils/url_guard.py` + `registry/core/config.py`). `mcpgw` cannot: its image (`docker/Dockerfile.mcp-server`) copies only `servers/mcpgw/`, so it has no `registry` package and no pydantic `Settings`. It therefore parses the same four env vars itself with bare `os.getenv` in `servers/mcpgw/http_pool.py`, using the same defaults and bounds (including the keep-alive clamp to `MAX_CONNECTIONS`). The pool code on the mcpgw side is duplicated **by necessity, not shared**: a change to one side has to be mirrored to the other by hand.
+The registry and auth server share the guard and pool code in `common/url_guard.py` and `common/config.py`. The `mcpgw` image copies its own server code, `common/__init__.py`, and `common/net/`. It shares address normalization through `common.net` and keeps its pool and egress policy in `servers/mcpgw/http_pool.py`. That module reads the same four settings from the environment and applies the same defaults and bounds.
+
+From a checkout, run `uv run --frozen python server.py` in `servers/mcpgw/`. The server resolves `common.net` from the checkout without a `PYTHONPATH` override.
 
 Implementation note (both sides): the limits are constructed **on the httpx transport**, not on the `AsyncClient`. `httpx.AsyncClient` ignores its own `limits=` whenever an explicit `transport=` is supplied (`AsyncClient._init_transport` returns the given transport untouched), so passing the limits to the client leaves the pool on httpx's defaults (100 / 20 / 5s) and makes all four settings inert. `tests/unit/utils/test_shared_http_clients.py` and `tests/unit/servers/mcpgw/test_http_pool.py` assert the configured values reach the live connection pool, not just the `httpx.Limits` object.
 

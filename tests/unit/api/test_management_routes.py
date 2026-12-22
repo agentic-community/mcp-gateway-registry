@@ -735,6 +735,14 @@ class TestManagementUpdateUserGroupsSafety:
 class TestManagementListGroups:
     """Tests for GET /management/iam/groups endpoint."""
 
+    @pytest.fixture(autouse=True)
+    def _empty_scope_catalogue(self):
+        with patch(
+            "registry.api.management_routes.scope_service.list_groups",
+            new=AsyncMock(return_value={}),
+        ):
+            yield
+
     def test_list_groups_success(self, test_client_admin):
         """Test successful listing of groups."""
         # Arrange

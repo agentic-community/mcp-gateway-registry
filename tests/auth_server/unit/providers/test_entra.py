@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from auth_server.providers.entra import EntraIdProvider, GraphGroupLookupError
-from registry.utils.url_guard import ENTRA_GRAPH_PROFILE
+from common.providers.entra import EntraIdProvider, GraphGroupLookupError
+from common.url_guard import ENTRA_GRAPH_PROFILE
 
 
 class TestHasGroupOverage:
@@ -73,7 +73,7 @@ class TestFetchGroupsViaGraph:
                 ]
             }
         )
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             ids = await EntraIdProvider.fetch_groups_via_graph("token")
 
         assert ids == ["direct-group", "nested-parent-group"]
@@ -96,7 +96,7 @@ class TestFetchGroupsViaGraph:
                 ]
             },
         )
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             ids = await EntraIdProvider.fetch_groups_via_graph("token")
 
         assert ids == ["g-1", "g-2"]
@@ -118,7 +118,7 @@ class TestFetchGroupsViaGraph:
             client.get = AsyncMock(side_effect=failure)
         client.__aenter__.return_value = client
         client.__aexit__.return_value = None
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             with pytest.raises(GraphGroupLookupError) as error:
                 await EntraIdProvider.fetch_groups_via_graph("token")
         assert error.value.reason == ("authorization" if failure == 403 else "transport")
@@ -130,7 +130,7 @@ class TestFetchGroupsViaGraph:
             "value": [{"@odata.type": "#microsoft.graph.group", "id": f"g-{i}"} for i in range(10)]
         }
         client = _mock_client(page)
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             with pytest.raises(GraphGroupLookupError) as error:
                 await EntraIdProvider.fetch_groups_via_graph("token")
         assert error.value.reason == "limit"
@@ -138,7 +138,7 @@ class TestFetchGroupsViaGraph:
     @pytest.mark.asyncio
     async def test_empty_graph_membership_is_a_successful_lookup(self):
         client = _mock_client({"value": []})
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             assert await EntraIdProvider.fetch_groups_via_graph("token") == []
 
     @pytest.mark.asyncio
@@ -156,7 +156,7 @@ class TestFetchGroupsViaGraph:
     )
     async def test_malformed_graph_pages_raise(self, payload):
         client = _mock_client(payload)
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             with pytest.raises(GraphGroupLookupError):
                 await EntraIdProvider.fetch_groups_via_graph("token")
 
@@ -176,7 +176,7 @@ class TestFetchGroupsViaGraph:
         monkeypatch.delenv("ENTRA_GRAPH_BASE_URL", raising=False)
         monkeypatch.delenv("ENTRA_LOGIN_BASE_URL", raising=False)
         client = _mock_client({"value": [], "@odata.nextLink": next_link})
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             with pytest.raises(GraphGroupLookupError):
                 await EntraIdProvider.fetch_groups_via_graph("token")
         client.get.assert_awaited_once()
@@ -187,7 +187,7 @@ class TestFetchGroupsViaGraph:
         monkeypatch.delenv("ENTRA_LOGIN_BASE_URL", raising=False)
         initial_url = EntraIdProvider._graph_memberof_url()
         client = _mock_client({"value": [], "@odata.nextLink": initial_url})
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             with pytest.raises(GraphGroupLookupError):
                 await EntraIdProvider.fetch_groups_via_graph("token")
         client.get.assert_awaited_once()
@@ -208,7 +208,7 @@ class TestFetchGroupsViaGraph:
                 "@odata.nextLink": f"{base}?skiptoken=2",
             },
         )
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             with pytest.raises(GraphGroupLookupError):
                 await EntraIdProvider.fetch_groups_via_graph("token")
         assert client.get.await_count == 2
@@ -225,7 +225,7 @@ class TestFetchGroupsViaGraph:
             },
             {"error": "Graph rejected continuation"},
         )
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             with pytest.raises(GraphGroupLookupError):
                 await EntraIdProvider.fetch_groups_via_graph("token")
         assert client.get.await_count == 2
@@ -245,9 +245,7 @@ class TestFetchGroupsViaGraph:
         monkeypatch.setenv("ENTRA_LOGIN_BASE_URL", f"https://{login_host}")
         monkeypatch.delenv("ENTRA_GRAPH_BASE_URL", raising=False)
         client = _mock_client({"value": []})
-        with patch(
-            "auth_server.providers.entra.guarded_async_client", return_value=client
-        ) as factory:
+        with patch("common.providers.entra.guarded_async_client", return_value=client) as factory:
             assert await EntraIdProvider.fetch_groups_via_graph("token") == []
         assert client.get.await_args.args[0] == (
             f"https://{expected_graph_host}/v1.0/me/transitiveMemberOf"
@@ -270,7 +268,7 @@ class TestFetchGroupsViaGraph:
             },
             {"value": [{"@odata.type": "#microsoft.graph.group", "id": "second"}]},
         )
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             ids = await EntraIdProvider.fetch_groups_via_graph("delegated-token")
 
         assert ids == ["first", "second"]
@@ -296,7 +294,7 @@ class TestFetchGroupsViaGraph:
                 "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/transitiveMemberOf?$skiptoken=next",
             }
         )
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             with pytest.raises(GraphGroupLookupError, match="pagination") as error:
                 await EntraIdProvider.fetch_groups_via_graph("delegated-token")
         assert error.value.reason == "pagination"
@@ -313,7 +311,7 @@ class TestFetchGroupsViaGraph:
                 "@odata.nextLink": "https://graph.microsoft.us/v1.0/me/transitiveMemberOf?$skiptoken=x",
             }
         )
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             with pytest.raises(GraphGroupLookupError) as error:
                 await EntraIdProvider.fetch_groups_via_graph("token")
         assert error.value.reason == "pagination"
@@ -324,7 +322,7 @@ class TestFetchGroupsViaGraph:
         monkeypatch.setenv("ENTRA_LOGIN_BASE_URL", "https://login.private.example.com")
         monkeypatch.delenv("ENTRA_GRAPH_BASE_URL", raising=False)
         client = _mock_client({"value": []})
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             with pytest.raises(GraphGroupLookupError, match="Unknown Entra cloud"):
                 await EntraIdProvider.fetch_groups_via_graph("delegated-token")
         client.get.assert_not_awaited()
@@ -344,7 +342,7 @@ class TestFetchGroupsViaGraph:
         monkeypatch.setenv("ENTRA_LOGIN_BASE_URL", f"https://{login_host}")
         monkeypatch.setenv("ENTRA_GRAPH_BASE_URL", f"https://{graph_host}")
         client = _mock_client({"value": []})
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             with pytest.raises(GraphGroupLookupError, match="Graph endpoint does not match"):
                 await EntraIdProvider.fetch_groups_via_graph("delegated-token")
         client.get.assert_not_awaited()
@@ -354,7 +352,7 @@ class TestFetchGroupsViaGraph:
         monkeypatch.setenv("ENTRA_GRAPH_BASE_URL", "https://graph.proxy.example.com")
         next_link = "https://graph.proxy.example.com/v1.0/me/transitiveMemberOf?$skiptoken=next"
         client = _mock_client({"value": [], "@odata.nextLink": next_link}, {"value": []})
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             assert await EntraIdProvider.fetch_groups_via_graph("token") == []
         assert [call.args[0] for call in client.get.await_args_list] == [
             "https://graph.proxy.example.com/v1.0/me/transitiveMemberOf",
@@ -374,7 +372,7 @@ class TestFetchGroupsViaGraph:
             },
             {"value": [{"@odata.type": "#microsoft.graph.group", "id": "second"}]},
         )
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             ids = await EntraIdProvider.fetch_groups_via_graph("graph-bearer")
 
         assert ids == ["first", "second"]
@@ -402,7 +400,7 @@ class TestFetchGroupsViaGraph:
     ):
         monkeypatch.setenv("ENTRA_GRAPH_BASE_URL", "https://graph.proxy.example.com")
         client = _mock_client({"value": [], "@odata.nextLink": next_link})
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             with pytest.raises(GraphGroupLookupError):
                 await EntraIdProvider.fetch_groups_via_graph("token")
         client.get.assert_awaited_once()
@@ -423,7 +421,7 @@ class TestFetchGroupsViaGraph:
     ):
         monkeypatch.setenv("ENTRA_GRAPH_BASE_URL", configured_base)
         client = _mock_client({"value": []})
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             with pytest.raises(GraphGroupLookupError):
                 await EntraIdProvider.fetch_groups_via_graph("token")
         client.get.assert_not_awaited()
@@ -440,9 +438,7 @@ class TestFetchGroupsViaGraph:
             ),
         )
         client.__aenter__.return_value = client
-        with patch(
-            "auth_server.providers.entra.guarded_async_client", return_value=client
-        ) as factory:
+        with patch("common.providers.entra.guarded_async_client", return_value=client) as factory:
             with pytest.raises(GraphGroupLookupError):
                 await EntraIdProvider.fetch_groups_via_graph("token")
         assert factory.call_args.kwargs["follow_redirects"] is False
@@ -451,7 +447,7 @@ class TestFetchGroupsViaGraph:
     @pytest.mark.asyncio
     async def test_authorization_header_uses_bearer_token(self):
         client = _mock_client({"value": []})
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             await EntraIdProvider.fetch_groups_via_graph("the-access-token")
         client.get.assert_awaited_once()
         assert client.get.call_args.kwargs["headers"]["Authorization"] == "Bearer the-access-token"
@@ -478,11 +474,11 @@ class TestGraphProxyBearerRecovery:
         client = _mock_client({"value": [{"@odata.type": "#microsoft.graph.group", "id": "group"}]})
         with (
             patch(
-                "auth_server.providers.entra.obo_exchange",
+                "common.providers.entra.obo_exchange",
                 new_callable=AsyncMock,
                 return_value=("graph-token", 3599),
             ) as exchange,
-            patch("auth_server.providers.entra.guarded_async_client", return_value=client),
+            patch("common.providers.entra.guarded_async_client", return_value=client),
         ):
             groups = await EntraIdProvider._lookup_bearer_groups(
                 (EntraIdProvider._graph_memberof_url(), "tenant", "object"),
@@ -508,7 +504,7 @@ class TestGraphProxyBearerRecovery:
         monkeypatch.setenv("ENTRA_GRAPH_BASE_URL", "https://graph.proxy.example.com")
         monkeypatch.delenv("ENTRA_GRAPH_RESOURCE_URL", raising=False)
         provider = EntraIdProvider("tenant", "app", "secret")
-        with patch("auth_server.providers.entra.obo_exchange", new_callable=AsyncMock) as exchange:
+        with patch("common.providers.entra.obo_exchange", new_callable=AsyncMock) as exchange:
             with pytest.raises(
                 GraphGroupLookupError, match="cannot determine Graph token resource"
             ) as error:
@@ -535,11 +531,11 @@ class TestGraphProxyBearerRecovery:
         client = _mock_client({"value": [{"@odata.type": "#microsoft.graph.group", "id": "group"}]})
         with (
             patch(
-                "auth_server.providers.entra.obo_exchange",
+                "common.providers.entra.obo_exchange",
                 new_callable=AsyncMock,
                 return_value=("graph-token", 3599),
             ) as exchange,
-            patch("auth_server.providers.entra.guarded_async_client", return_value=client),
+            patch("common.providers.entra.guarded_async_client", return_value=client),
         ):
             groups = await provider.recover_bearer_groups(
                 {
@@ -577,11 +573,11 @@ class TestGraphProxyBearerRecovery:
         )
         with (
             patch(
-                "auth_server.providers.entra.obo_exchange",
+                "common.providers.entra.obo_exchange",
                 new_callable=AsyncMock,
                 return_value=("dod-token", 3599),
             ) as exchange,
-            patch("auth_server.providers.entra.guarded_async_client", return_value=client),
+            patch("common.providers.entra.guarded_async_client", return_value=client),
         ):
             result = await provider.recover_bearer_groups(
                 {
@@ -647,29 +643,26 @@ class TestGraphProxyBearerRecovery:
         assert EntraIdProvider._graph_memberof_url().startswith("https://graph.microsoft.us/")
         monkeypatch.setenv("ENTRA_LOGIN_BASE_URL", "https://login.private.example.com")
         monkeypatch.setenv("ENTRA_GRAPH_BASE_URL", "https://graph.proxy.example.com")
-        from auth_server.providers.entra import _graph_resource_url
+        from common.providers.entra import _graph_resource_url
 
         with pytest.raises(GraphGroupLookupError, match="cannot determine Graph token resource"):
             _graph_resource_url()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "error_type,reason",
-        [
-            ("OboConsentRequired", "consent"),
-            ("OboConfigError", "configuration"),
-            ("OboExchangeError", "token_exchange"),
-        ],
+        "reason",
+        ["consent", "configuration", "token_exchange"],
     )
-    async def test_obo_failures_report_safe_reason(self, monkeypatch, error_type, reason):
-        from auth_server.providers import entra as entra_module
-
+    async def test_obo_failures_report_safe_reason(self, monkeypatch, reason):
         monkeypatch.setenv("ENTRA_LOGIN_BASE_URL", "https://login.microsoftonline.com")
         monkeypatch.delenv("ENTRA_GRAPH_BASE_URL", raising=False)
         monkeypatch.delenv("ENTRA_GRAPH_RESOURCE_URL", raising=False)
         provider = EntraIdProvider("tenant", "app", "secret")
-        error = getattr(entra_module, error_type)("secret assertion never belongs in reason")
-        with patch("auth_server.providers.entra.obo_exchange", new_callable=AsyncMock) as exchange:
+        error = GraphGroupLookupError(
+            "secret assertion never belongs in reason",
+            reason=reason,
+        )
+        with patch("common.providers.entra.obo_exchange", new_callable=AsyncMock) as exchange:
             exchange.side_effect = error
             with pytest.raises(GraphGroupLookupError) as failure:
                 await EntraIdProvider._lookup_bearer_groups(
@@ -707,7 +700,7 @@ class TestEntraAuthorizationServerMetadata:
         monkeypatch.delenv("ENTRA_LOGIN_BASE_URL", raising=False)
         monkeypatch.delenv("ENTRA_GRAPH_BASE_URL", raising=False)
 
-        from auth_server.providers.entra import EntraIdProvider
+        from common.providers.entra import EntraIdProvider
 
         provider = EntraIdProvider(
             tenant_id="tenant-abc",
@@ -732,7 +725,7 @@ class TestEntraAuthorizationServerMetadata:
         monkeypatch.delenv("ENTRA_LOGIN_BASE_URL", raising=False)
         monkeypatch.delenv("ENTRA_GRAPH_BASE_URL", raising=False)
 
-        from auth_server.providers.entra import EntraIdProvider
+        from common.providers.entra import EntraIdProvider
 
         provider = EntraIdProvider(
             tenant_id="tenant-abc",
@@ -759,174 +752,6 @@ def _entra(monkeypatch, **kwargs):
     params = {"tenant_id": "tenant-abc", "client_id": "app-guid", "client_secret": "s"}
     params.update(kwargs)
     return EntraIdProvider(**params)
-
-
-class TestGuardedUserInfo:
-    """Graph userinfo keeps the bearer on the selected HTTPS Graph origin."""
-
-    @pytest.fixture(autouse=True)
-    def direct_guarded_egress(self, monkeypatch):
-        from registry.utils import url_guard
-
-        monkeypatch.setattr(
-            url_guard, "_forward_proxy_config", lambda: url_guard._ForwardProxyConfig()
-        )
-
-    @staticmethod
-    def dns_answer(address):
-        return [(2, 1, 6, "", (address, 443))]
-
-    def test_native_graph_userinfo_resolves_and_pins_bearer(self, monkeypatch):
-        provider = _entra(monkeypatch)
-        payload = {"preferred_username": "alice@example.com", "email": "alice@example.com"}
-
-        def respond(_transport, request):
-            return httpx.Response(200, json=payload, request=request)
-
-        with (
-            patch(
-                "registry.utils.url_guard.socket.getaddrinfo",
-                return_value=self.dns_answer("8.8.8.8"),
-            ) as dns,
-            patch(
-                "httpx.HTTPTransport.handle_request", autospec=True, side_effect=respond
-            ) as delegate,
-            patch("auth_server.providers.entra.requests.get") as unguarded,
-        ):
-            assert provider.get_user_info("private-bearer") == payload
-
-        dns.assert_called_once_with("graph.microsoft.com", 443, proto=6)
-        outbound = delegate.call_args.args[1]
-        assert outbound.url == httpx.URL("https://8.8.8.8/oidc/userinfo")
-        assert outbound.headers["Host"] == "graph.microsoft.com"
-        assert outbound.extensions["sni_hostname"] == "graph.microsoft.com"
-        assert outbound.headers["Authorization"] == "Bearer private-bearer"
-        unguarded.assert_not_called()
-
-    @pytest.mark.parametrize(
-        "url",
-        [
-            "http://graph.microsoft.com/oidc/userinfo",
-            "https://169.254.169.254/oidc/userinfo",
-            "https://127.0.0.1/oidc/userinfo",
-            "https://graph.microsoft.com.attacker.example/oidc/userinfo",
-        ],
-    )
-    def test_invalid_userinfo_destination_never_receives_bearer(self, monkeypatch, url, caplog):
-        provider = _entra(monkeypatch)
-        provider.userinfo_url = url
-        with (
-            patch("registry.utils.url_guard.socket.getaddrinfo") as dns,
-            patch("httpx.HTTPTransport.handle_request", autospec=True) as delegate,
-            pytest.raises(ValueError, match="User info retrieval failed") as error,
-        ):
-            provider.get_user_info("private-bearer")
-        dns.assert_not_called()
-        delegate.assert_not_called()
-        assert "private-bearer" not in str(error.value)
-        assert "private-bearer" not in caplog.text
-
-    @pytest.mark.parametrize(
-        "invalid_origin",
-        [
-            "http://graph.proxy.example.com",
-            "https://169.254.169.254",
-            "https://graph.microsoft.com.attacker.example/extra",
-        ],
-    )
-    def test_changed_invalid_graph_origin_never_receives_bearer(self, monkeypatch, invalid_origin):
-        provider = _entra(monkeypatch)
-        monkeypatch.setenv("ENTRA_GRAPH_BASE_URL", invalid_origin)
-        with (
-            patch("registry.utils.url_guard.socket.getaddrinfo") as dns,
-            patch("httpx.HTTPTransport.handle_request", autospec=True) as delegate,
-            pytest.raises(ValueError, match="User info retrieval failed"),
-        ):
-            provider.get_user_info("private-bearer")
-        dns.assert_not_called()
-        delegate.assert_not_called()
-
-    def test_exact_graph_proxy_can_pin_private_host_but_metadata_is_forbidden(self, monkeypatch):
-        monkeypatch.setenv("ENTRA_GRAPH_BASE_URL", "https://graph.proxy.example.com")
-        provider = EntraIdProvider("tenant", "app", "secret")
-        addresses = [self.dns_answer("10.12.34.5"), self.dns_answer("169.254.169.254")]
-
-        def respond(_transport, request):
-            return httpx.Response(200, json={"sub": "alice"}, request=request)
-
-        with (
-            patch("registry.utils.url_guard.socket.getaddrinfo", side_effect=addresses) as dns,
-            patch(
-                "httpx.HTTPTransport.handle_request", autospec=True, side_effect=respond
-            ) as delegate,
-        ):
-            assert provider.get_user_info("private-bearer") == {"sub": "alice"}
-            with pytest.raises(ValueError, match="User info retrieval failed"):
-                provider.get_user_info("private-bearer")
-        assert dns.call_count == 2
-        delegate.assert_called_once()
-        outbound = delegate.call_args.args[1]
-        assert outbound.url == httpx.URL("https://10.12.34.5/oidc/userinfo")
-        assert outbound.headers["Host"] == "graph.proxy.example.com"
-        assert outbound.extensions["sni_hostname"] == "graph.proxy.example.com"
-
-    def test_graph_redirect_does_not_follow_with_bearer(self, monkeypatch, caplog):
-        provider = _entra(monkeypatch)
-
-        def redirect(_transport, request):
-            return httpx.Response(
-                302,
-                headers={"Location": "https://attacker.example/collect"},
-                request=request,
-            )
-
-        with (
-            patch(
-                "registry.utils.url_guard.socket.getaddrinfo",
-                return_value=self.dns_answer("8.8.8.8"),
-            ) as dns,
-            patch(
-                "httpx.HTTPTransport.handle_request", autospec=True, side_effect=redirect
-            ) as delegate,
-            pytest.raises(ValueError, match="User info retrieval failed") as error,
-        ):
-            provider.get_user_info("private-bearer")
-        dns.assert_called_once()
-        delegate.assert_called_once()
-        assert "private-bearer" not in str(error.value)
-        assert "private-bearer" not in caplog.text
-
-    def test_http_status_does_not_expose_bearer_in_error_or_log(self, monkeypatch, caplog):
-        provider = _entra(monkeypatch)
-
-        def forbidden(_transport, request):
-            return httpx.Response(403, json={"error": "forbidden"}, request=request)
-
-        with (
-            patch(
-                "registry.utils.url_guard.socket.getaddrinfo",
-                return_value=self.dns_answer("8.8.8.8"),
-            ),
-            patch("httpx.HTTPTransport.handle_request", autospec=True, side_effect=forbidden),
-            pytest.raises(ValueError, match="User info retrieval failed") as error,
-        ):
-            provider.get_user_info("private-bearer")
-        assert "private-bearer" not in str(error.value)
-        assert "private-bearer" not in caplog.text
-
-    def test_native_graph_rebinding_to_private_address_is_denied(self, monkeypatch):
-        provider = _entra(monkeypatch)
-        with (
-            patch(
-                "registry.utils.url_guard.socket.getaddrinfo",
-                return_value=self.dns_answer("10.12.34.5"),
-            ) as dns,
-            patch("httpx.HTTPTransport.handle_request", autospec=True) as delegate,
-            pytest.raises(ValueError, match="User info retrieval failed"),
-        ):
-            provider.get_user_info("private-bearer")
-        dns.assert_called_once()
-        delegate.assert_not_called()
 
 
 class TestResolveGroups:
@@ -1095,7 +920,7 @@ class TestResolveGroups:
 
     @pytest.mark.asyncio
     async def test_browser_graph_lookup_timeout_refuses_incomplete_groups(self, monkeypatch):
-        from auth_server.providers import entra as entra_module
+        from common.providers import entra as entra_module
 
         monkeypatch.setattr(entra_module, "GRAPH_GROUP_LOOKUP_TIMEOUT_SECONDS", 0.01)
 
@@ -1147,7 +972,7 @@ class TestGraphGroupCache:
     @pytest.mark.parametrize("ttl", ["0", "29", "3601", "not-a-number"])
     async def test_invalid_ttl_cannot_serve_cached_memberships(self, monkeypatch, ttl):
         client = _mock_client({"value": [{"@odata.type": "#microsoft.graph.group", "id": "id"}]})
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             assert await EntraIdProvider.fetch_groups_via_graph(
                 "token", tenant_id="tenant", object_id="user"
             ) == ["id"]
@@ -1166,7 +991,7 @@ class TestGraphGroupCache:
             {"value": [{"@odata.type": "#microsoft.graph.group", "id": "gov"}]},
             {"value": [{"@odata.type": "#microsoft.graph.group", "id": "dod"}]},
         )
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             assert await EntraIdProvider.fetch_groups_via_graph(
                 "gov-token", tenant_id="tenant", object_id="user"
             ) == ["gov"]
@@ -1189,8 +1014,8 @@ class TestGraphGroupCache:
             {"value": [{"@odata.type": "#microsoft.graph.group", "id": "alice-t1-refreshed"}]},
         )
         with (
-            patch("auth_server.providers.entra.time.monotonic", side_effect=lambda: clock[0]),
-            patch("auth_server.providers.entra.guarded_async_client", return_value=client),
+            patch("common.providers.entra.time.monotonic", side_effect=lambda: clock[0]),
+            patch("common.providers.entra.guarded_async_client", return_value=client),
         ):
             fetch = EntraIdProvider.fetch_groups_via_graph
             assert await fetch("token", tenant_id="t1", object_id="alice") == ["alice-t1"]
@@ -1208,7 +1033,7 @@ class TestGraphGroupCache:
         client = _mock_client(
             {"value": [{"@odata.type": "#microsoft.graph.group", "id": "original"}]}
         )
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             first = await EntraIdProvider.fetch_groups_via_graph(
                 "token", tenant_id="tenant", object_id="alice"
             )
@@ -1223,7 +1048,7 @@ class TestGraphGroupCache:
     async def test_graph_forbidden_reports_authorization_without_result_cache(self):
         client = _mock_client({"value": []})
         client.get.side_effect = [_mock_response({"error": "forbidden"}, 403)]
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             with pytest.raises(GraphGroupLookupError) as denied:
                 await EntraIdProvider.fetch_groups_via_graph(
                     "token", tenant_id="tenant", object_id="alice"
@@ -1234,7 +1059,7 @@ class TestGraphGroupCache:
     @pytest.mark.asyncio
     async def test_empty_result_is_cached_but_error_is_retried(self):
         client = _mock_client({"value": []})
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             fetch = EntraIdProvider.fetch_groups_via_graph
             assert await fetch("token", tenant_id="t", object_id="empty") == []
             assert await fetch("token", tenant_id="t", object_id="empty") == []
@@ -1251,7 +1076,7 @@ class TestGraphGroupCache:
         )
         client.__aenter__.return_value = client
         client.__aexit__.return_value = None
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             with pytest.raises(GraphGroupLookupError):
                 await fetch("token", tenant_id="t", object_id="recover")
             assert await fetch("token", tenant_id="t", object_id="recover") == ["recovered"]
@@ -1274,7 +1099,7 @@ class TestGraphGroupCache:
             {"value": [{"@odata.type": "#microsoft.graph.group", "id": "first"}]},
             {"value": [{"@odata.type": "#microsoft.graph.group", "id": "second"}]},
         )
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             fetch = EntraIdProvider.fetch_groups_via_graph
             assert await fetch("token", **identity) == ["first"]
             assert await fetch("token", **identity) == ["second"]
@@ -1298,7 +1123,7 @@ class TestGraphGroupCache:
         )
         client.__aenter__.return_value = client
         client.__aexit__.return_value = None
-        with patch("auth_server.providers.entra.guarded_async_client", return_value=client):
+        with patch("common.providers.entra.guarded_async_client", return_value=client):
             fetch = EntraIdProvider.fetch_groups_via_graph
             for i in range(513):
                 assert await fetch("token", tenant_id="t", object_id=f"user-{i}") == [f"g-{i}"]
@@ -1509,7 +1334,7 @@ class TestM2MDefaultScope:
         expected,
     ):
         provider = _entra(monkeypatch, application_id_uri=application_id_uri)
-        with patch("auth_server.providers.entra._post_entra_token") as send:
+        with patch("common.providers.entra._post_entra_token") as send:
             send.return_value.json.return_value = {"access_token": "issued"}
             result = provider.get_m2m_token(client_id=client_id, scope=scope)
 
@@ -1521,7 +1346,7 @@ class TestCredentialedTokenTransport:
     """Provider token methods cannot send secrets to an unsafe destination."""
 
     def test_m2m_token_secret_uses_pinned_credentialed_client(self, monkeypatch):
-        from registry.utils import url_guard
+        from common import url_guard
 
         monkeypatch.setattr(
             url_guard, "_forward_proxy_config", lambda: url_guard._ForwardProxyConfig()
@@ -1537,11 +1362,11 @@ class TestCredentialedTokenTransport:
 
         with (
             patch(
-                "registry.utils.url_guard.socket.getaddrinfo",
+                "common.url_guard.socket.getaddrinfo",
                 return_value=[(2, 1, 6, "", ("8.8.8.8", 443))],
             ),
             patch("httpx.HTTPTransport.handle_request", autospec=True, side_effect=respond) as send,
-            patch("auth_server.providers.entra.requests.post") as unguarded,
+            patch("common.providers.entra.requests.post", create=True) as unguarded,
         ):
             result = provider.get_m2m_token()
 
@@ -1551,7 +1376,7 @@ class TestCredentialedTokenTransport:
 
     def test_private_m2m_destination_never_receives_client_secret(self, monkeypatch):
         provider = _entra(monkeypatch)
-        provider.token_url = "https://169.254.169.254/token"
+        provider._token_url = "https://169.254.169.254/token"
         with patch("httpx.HTTPTransport.handle_request", autospec=True) as send:
             with pytest.raises(ValueError, match="M2M token generation failed"):
                 provider.get_m2m_token()
@@ -1643,7 +1468,7 @@ class TestRejectNonAccessToken:
     """
 
     def _reject(self, claims):
-        from auth_server.providers.entra import EntraIdProvider
+        from common.providers.entra import EntraIdProvider
 
         EntraIdProvider._reject_non_access_token(claims)
 

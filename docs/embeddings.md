@@ -435,7 +435,7 @@ To add a new embeddings provider:
 1. Create a new client class inheriting from `EmbeddingsClient`
 2. Implement `encode()` and `get_embedding_dimension()` methods
 3. Update `create_embeddings_client()` factory function
-4. Add configuration options to `registry/core/config.py`
+4. Add configuration options to `common/config.py`
 5. Update this documentation
 
 ## License

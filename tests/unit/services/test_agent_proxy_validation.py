@@ -52,7 +52,7 @@ class TestAgentProxyValidation:
     async def test_pins_resolved_ips_from_agent_url_fallback(self):
         # No explicit proxy_target_url -> falls back to the agent url.
         card = _card(is_proxied=True, preferred_transport="JSONRPC")
-        with patch("registry.core.config.settings") as s:
+        with patch("common.config.settings") as s:
             s.gateway_proxy_allow_private_targets = False
             with patch("socket.getaddrinfo", return_value=_addrinfo("93.184.216.34")):
                 await _validate_and_pin_agent_proxy(card)
@@ -61,7 +61,7 @@ class TestAgentProxyValidation:
 
     async def test_metadata_target_rejected(self):
         card = _card(is_proxied=True, proxy_target_url="https://rebind.example/")
-        with patch("registry.core.config.settings") as s:
+        with patch("common.config.settings") as s:
             s.gateway_proxy_allow_private_targets = False
             with patch("socket.getaddrinfo", return_value=_addrinfo("169.254.169.254")):
                 with pytest.raises(ValueError):

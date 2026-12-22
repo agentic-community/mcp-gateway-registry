@@ -11,10 +11,11 @@ from typing import Any
 
 import httpx
 
+from common.config import settings
+from common.log_redaction import redact_url
+from common.url_guard import shared_plain_async_client
+
 from ..auth.openapi_mcp_sync import mint_sync_token
-from ..common.log_redaction import redact_url
-from ..core.config import settings
-from ..utils.url_guard import shared_plain_async_client
 from .openapi_errors import (
     OpenApiServerError,
     container_unavailable,

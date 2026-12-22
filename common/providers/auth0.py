@@ -1,0 +1,373 @@
+"""Auth0 authentication provider implementation."""
+
+import logging
+import os
+from typing import Any
+
+import jwt
+import requests
+
+from .base import AuthProvider, normalize_groups_claim
+
+# Constants for self-signed token validation
+JWT_ISSUER = os.environ.get("JWT_ISSUER", "mcp-auth-server")
+JWT_AUDIENCE = os.environ.get("JWT_AUDIENCE", "mcp-registry")
+# SECRET_KEY is enforced at process startup by auth_server/server.py and
+# common/config.py; we read it at import time but do not provide a
+# fallback. Self-signed token validation (which consumes this constant)
+# raises if it is missing rather than silently using a known-bad value.
+SECRET_KEY = os.environ.get("SECRET_KEY")
+
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s,p%(process)s,{%(filename)s:%(lineno)d},%(levelname)s,%(message)s",
+)
+
+logger = logging.getLogger(__name__)
+
+
+class Auth0Provider(AuthProvider):
+    """Auth0 authentication provider implementation.
+
+    This provider implements OAuth2/OIDC authentication using Auth0.
+    It supports:
+    - User authentication via OAuth2 authorization code flow
+    - Machine-to-machine authentication via client credentials flow
+    - JWT token validation using Auth0 JWKS
+    - Group-based authorization via custom claims or Auth0 Organizations
+    """
+
+    # JWKS fetch/cache knobs consumed by AuthProvider._fetch_jwks_cached().
+    _jwks_provider_name = "Auth0"
+
+    def __init__(
+        self,
+        domain: str,
+        client_id: str,
+        client_secret: str,
+        audience: str | None = None,
+        m2m_client_id: str | None = None,
+        m2m_client_secret: str | None = None,
+        groups_claim: str = "https://mcp-gateway/groups",
+    ):
+        """Initialize Auth0 provider.
+
+        Args:
+            domain: Auth0 domain (e.g., 'your-tenant.auth0.com')
+            client_id: OAuth2 client ID for web authentication
+            client_secret: OAuth2 client secret for web authentication
+            audience: API audience identifier for access tokens
+            m2m_client_id: Optional M2M client ID (defaults to client_id)
+            m2m_client_secret: Optional M2M client secret (defaults to client_secret)
+            groups_claim: Custom claim name for groups in the ID/access token.
+                Auth0 requires a namespaced claim via a Rule/Action
+                (e.g., 'https://mcp-gateway/groups'). Defaults to
+                'https://mcp-gateway/groups'.
+        """
+        self.domain = domain.rstrip("/")
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.audience = audience
+        self.m2m_client_id = m2m_client_id or client_id
+        self.m2m_client_secret = m2m_client_secret or client_secret
+        self.groups_claim = groups_claim
+
+        # Auth0 endpoints
+        base_url = f"https://{self.domain}"
+        self._auth_url = f"{base_url}/authorize"
+        self._token_url = f"{base_url}/oauth/token"
+        self._userinfo_url = f"{base_url}/userinfo"
+        self._jwks_url = f"{base_url}/.well-known/jwks.json"
+        self._logout_url = f"{base_url}/v2/logout"
+        self.issuer = f"{base_url}/"
+
+        logger.debug(f"Initialized Auth0 provider for domain '{domain}'")
+
+    #: Auth0's /v2/logout honors ``returnTo``.
+    _logout_redirect_param: str = "returnTo"
+
+    def _extra_auth_params(self) -> dict[str, str]:
+        """Add ``audience`` when configured.
+
+        Without an audience Auth0 issues an OPAQUE access token, which the
+        gateway cannot validate against the JWKS -- every request would 401.
+        """
+        return {"audience": self.audience} if self.audience else {}
+
+    def validate_token(self, token: str, **kwargs: Any) -> dict[str, Any]:
+        """Validate Auth0 JWT token.
+
+        Args:
+            token: The JWT access token to validate
+            **kwargs: Additional provider-specific arguments
+
+        Returns:
+            Dictionary containing:
+                - valid: True if token is valid
+                - username: User's sub or nickname claim
+                - email: User's email address
+                - groups: List of group memberships from custom claim
+                - scopes: List of token scopes
+                - client_id: Client ID that issued the token
+                - method: 'auth0'
+                - data: Raw token claims
+
+        Raises:
+            ValueError: If token validation fails
+        """
+        try:
+            logger.debug("Validating Auth0 JWT token")
+
+            # First check if this is a self-signed token from our auth server
+            try:
+                unverified_claims = jwt.decode(token, options={"verify_signature": False})
+                if unverified_claims.get("iss") == JWT_ISSUER:
+                    logger.debug("Token appears to be self-signed, validating...")
+                    return self._validate_self_signed_token(token)
+            except Exception as e:
+                logger.debug(f"Not a self-signed token: {e}")
+
+            # Resolve the key that signed this token from the provider JWKS.
+            signing_key = self._signing_key_for_token(token)
+
+            # Build audience list for validation
+            valid_audiences = [self.client_id]
+            if self.audience:
+                valid_audiences.append(self.audience)
+
+            # Validate and decode token
+            claims = jwt.decode(
+                token,
+                signing_key,
+                algorithms=["RS256"],
+                issuer=self.issuer,
+                audience=valid_audiences,
+                options={"verify_exp": True, "verify_iat": True, "verify_aud": True},
+            )
+
+            logger.debug(
+                f"Token validation successful for user: "
+                f"{claims.get('nickname', claims.get('sub', 'unknown'))}"
+            )
+
+            # Validate the primary claim before deciding whether RBAC permissions
+            # supply the fallback. Malformed falsy claims must not bypass validation.
+            groups = normalize_groups_claim(claims.get(self.groups_claim), source="auth0 groups")
+            if not groups:
+                groups = normalize_groups_claim(
+                    claims.get("permissions"), source="auth0 permissions"
+                )
+
+            return {
+                "valid": True,
+                "username": claims.get("nickname", claims.get("sub")),
+                "email": claims.get("email"),
+                "groups": groups,
+                "scopes": claims.get("scope", "").split() if claims.get("scope") else [],
+                "client_id": claims.get("azp", self.client_id),
+                "method": "auth0",
+                "data": claims,
+            }
+
+        except jwt.ExpiredSignatureError as e:
+            logger.warning("Token validation failed: Token has expired")
+            raise ValueError("Token has expired") from e
+        except jwt.InvalidTokenError as e:
+            logger.warning(f"Token validation failed: Invalid token - {e}")
+            raise ValueError(f"Invalid token: {e}") from e
+        except Exception as e:
+            logger.error(f"Auth0 token validation error: {e}")
+            raise ValueError(f"Token validation failed: {e}") from e
+
+    def _validate_self_signed_token(self, token: str) -> dict[str, Any]:
+        """Validate a self-signed JWT minted by this gateway's auth server.
+
+        Delegates to the shared HS256 validator with this module's configuration.
+        """
+        return self._validate_self_signed_hs256_token(token, SECRET_KEY, JWT_ISSUER, JWT_AUDIENCE)
+
+    def get_jwks(self) -> dict[str, Any]:
+        """Get JSON Web Key Set from Auth0 with caching.
+
+        Returns:
+            Dictionary containing the JWKS data
+
+        Raises:
+            ValueError: If JWKS cannot be retrieved
+        """
+        return self._fetch_jwks_cached()
+
+    def get_m2m_token(
+        self,
+        client_id: str | None = None,
+        client_secret: str | None = None,
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        """Get machine-to-machine token using client credentials.
+
+        Auth0 M2M tokens require an audience parameter to specify which API
+        the token is intended for.
+
+        Args:
+            client_id: Optional client ID (uses M2M default if not provided)
+            client_secret: Optional client secret (uses M2M default if not provided)
+            scope: Optional scope for the token
+
+        Returns:
+            Dictionary containing token response
+
+        Raises:
+            ValueError: If token generation fails
+        """
+        try:
+            logger.debug("Requesting M2M token using client credentials")
+
+            data: dict[str, str] = {
+                "grant_type": "client_credentials",
+                "client_id": client_id or self.m2m_client_id,
+                "client_secret": client_secret or self.m2m_client_secret,
+            }
+
+            # Auth0 requires audience for M2M tokens
+            if self.audience:
+                data["audience"] = self.audience
+
+            if scope:
+                data["scope"] = scope
+
+            headers = {"Content-Type": "application/x-www-form-urlencoded"}
+
+            response = requests.post(self.token_url, data=data, headers=headers, timeout=10)
+            response.raise_for_status()
+
+            token_data = response.json()
+            logger.debug("M2M token generation successful")
+
+            return token_data
+
+        except requests.RequestException as e:
+            logger.error(f"Failed to get M2M token: {e}")
+            raise ValueError(f"M2M token generation failed: {e}")
+
+    def validate_id_token(
+        self,
+        id_token: str,
+        expected_nonce: str | None = None,
+    ) -> dict[str, Any]:
+        """Verify an Auth0 OIDC id_token and return its verified claims.
+
+        Verifies the RS256 signature against the Auth0 JWKS and enforces issuer
+        (the Auth0 tenant issuer), audience (the gateway's client_id — the
+        id_token ``aud`` for Auth0), and expiry before any claim is trusted.
+        When ``expected_nonce`` is supplied, the token's ``nonce`` claim must
+        match it. Fails closed.
+
+        Args:
+            id_token: The raw id_token string from the token endpoint.
+            expected_nonce: The nonce bound to this login (replay protection).
+
+        Returns:
+            The verified id_token claim set.
+
+        Raises:
+            IdTokenVerificationError: If verification fails.
+        """
+        return self._verify_id_token_with_jwks(
+            id_token, [self.issuer], [self.client_id], expected_nonce=expected_nonce
+        )
+
+    def authorization_server_metadata(self) -> dict[str, Any]:
+        """Return Auth0's RFC 8414 metadata.
+
+        Auth0 already serves an RFC 8414-compliant OpenID configuration at
+        https://{domain}/.well-known/openid-configuration; we build the doc
+        directly from the provider's known endpoint values. This avoids the
+        upstream HTTP fetch on every discovery request.
+        """
+        return {
+            "issuer": self.issuer,
+            "authorization_endpoint": self.auth_url,
+            "token_endpoint": self.token_url,
+            "userinfo_endpoint": self.userinfo_url,
+            "jwks_uri": self.jwks_url,
+            "end_session_endpoint": self.logout_url,
+            "response_types_supported": ["code"],
+            "grant_types_supported": [
+                "authorization_code",
+                "refresh_token",
+                "client_credentials",
+            ],
+            "token_endpoint_auth_methods_supported": [
+                "client_secret_basic",
+                "client_secret_post",
+            ],
+            "code_challenge_methods_supported": ["S256"],
+            "subject_types_supported": ["public"],
+            "id_token_signing_alg_values_supported": ["RS256"],
+            "scopes_supported": ["openid", "email", "profile"],
+        }
+
+    def _map_session_claims(
+        self,
+        claims: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Map already-verified Auth0 claims through one canonical path."""
+        groups = normalize_groups_claim(
+            claims.get(self.groups_claim),
+            source="auth0 session groups",
+        )
+        if not groups:
+            groups = normalize_groups_claim(
+                claims.get("permissions"),
+                source="auth0 session permissions",
+            )
+        return {
+            "username": claims.get("nickname") or claims.get("email") or claims.get("sub"),
+            "email": claims.get("email"),
+            "name": claims.get("name") or claims.get("given_name"),
+            "subject": claims.get("sub"),
+            "groups": groups,
+        }
+
+    def extract_user_from_tokens(
+        self,
+        token_data: dict[str, Any],
+        expected_nonce: str | None = None,
+    ) -> dict[str, Any]:
+        """Verify a legacy token response, then use the canonical mapper."""
+        id_token = token_data.get("id_token")
+        if not isinstance(id_token, str) or not id_token:
+            raise ValueError("Missing ID token in Auth0 response")
+        claims = self.validate_id_token(id_token, expected_nonce=expected_nonce)
+        return self._map_session_claims(claims)
+
+    async def map_session_user(
+        self,
+        claims: dict[str, Any],
+        *,
+        access_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Map verified Auth0 id_token claims onto the session identity."""
+        return self._map_session_claims(claims)
+
+    def get_provider_info(self) -> dict[str, Any]:
+        """Get provider-specific information.
+
+        Returns:
+            Dictionary containing provider configuration and endpoints
+        """
+        return {
+            "provider_type": "auth0",
+            "domain": self.domain,
+            "client_id": self.client_id,
+            "audience": self.audience,
+            "endpoints": {
+                "auth": self.auth_url,
+                "token": self.token_url,
+                "userinfo": self.userinfo_url,
+                "jwks": self.jwks_url,
+                "logout": self.logout_url,
+            },
+            "issuer": self.issuer,
+        }

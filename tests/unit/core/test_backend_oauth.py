@@ -12,9 +12,9 @@ from datetime import UTC, datetime
 
 import pytest
 
+from common.egress_auth.schemas import StoredToken
 from registry.core import backend_oauth
 from registry.egress_auth import oauth_engine
-from registry.egress_auth.schemas import StoredToken
 
 
 def _server_info(**overrides) -> dict:

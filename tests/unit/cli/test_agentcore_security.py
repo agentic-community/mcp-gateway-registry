@@ -80,7 +80,7 @@ class TestIsSafeEgressUrl:
 
     def test_public_https_is_safe(self):
         # Stub DNS so the test is hermetic (is_safe_egress_url resolves the host).
-        from registry.utils import url_guard
+        from common import url_guard
 
         with patch.object(url_guard.socket, "getaddrinfo", _resolve_to("93.184.216.34")):
             assert is_safe_egress_url(

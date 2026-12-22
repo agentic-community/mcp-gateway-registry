@@ -154,7 +154,7 @@ Give every `svg` a `role="img"` and an `aria-label`. Put each marker in a `defs`
 Pin links to the commit you verified against, never to `main`, so line numbers stay accurate:
 
 ```
-https://github.com/agentic-community/mcp-gateway-registry/blob/<sha>/registry/utils/url_guard.py#L1151-L1155
+https://github.com/agentic-community/mcp-gateway-registry/blob/<sha>/common/url_guard.py#L1151-L1155
 ```
 
 Reference a path in the repo as a link. Reference a path outside the repo, such as a file in `.venv`, as plain `<code>` with no link, and say in the footer that it refers to an installed dependency rather than this repo. State in the footer which commit the line numbers belong to.

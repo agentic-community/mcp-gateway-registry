@@ -183,8 +183,8 @@ Add only the rows for the features you turn on. The call sites are listed so you
 | Feature | Actions | Resource | Call site |
 |---|---|---|---|
 | `AUTH_PROVIDER=cognito` | `cognito-idp:ListUsers`, `cognito-idp:ListGroups`, `cognito-idp:AdminListGroupsForUser` | The user pool ARN | `registry/utils/cognito_manager.py` |
-| `SECRET_STORE_BACKEND=secrets-manager` | `secretsmanager:GetSecretValue`, `secretsmanager:PutSecretValue`, `secretsmanager:CreateSecret`, `secretsmanager:DeleteSecret` | The secret ARNs, scoped by your name prefix | `registry/secrets/factory.py` |
-| `SECRET_STORE_BACKEND=secrets-manager` | `secretsmanager:ListSecrets` | `*`, since the API has no resource-level permission | `registry/secrets/factory.py` |
+| `SECRET_STORE_BACKEND=secrets-manager` | `secretsmanager:GetSecretValue`, `secretsmanager:PutSecretValue`, `secretsmanager:CreateSecret`, `secretsmanager:DeleteSecret` | The secret ARNs, scoped by your name prefix | `common/secrets/factory.py` |
+| `SECRET_STORE_BACKEND=secrets-manager` | `secretsmanager:ListSecrets` | `*`, since the API has no resource-level permission | `common/secrets/factory.py` |
 | AgentCore federation | `bedrock-agentcore:ListRegistries`, `bedrock-agentcore:ListRegistryRecords`, `bedrock-agentcore:GetRegistryRecord` | The registry ARNs | `registry/services/federation/agentcore_client.py` |
 | AgentCore federation across accounts | `sts:AssumeRole` | The exact role ARNs you federate with, never `*` | `registry/services/federation/agentcore_client.py` |
 

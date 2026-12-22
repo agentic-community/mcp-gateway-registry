@@ -108,6 +108,7 @@ def _mint_registry_token(
     groups: list[str] | None = None,
     auth_method: str = "keycloak",
     client_id: str = "",
+    named_api_key: bool = False,
 ) -> str:
     """Mint a registry-UI token the way auth_server's /validate would.
 
@@ -128,6 +129,7 @@ def _mint_registry_token(
         "groups": list(groups or []),
         "auth_method": auth_method or "",
         "client_id": client_id or "",
+        "named_api_key": named_api_key,
         "token_use": "mcp-registry-ui",
         "iat": now,
         "exp": now + 30,
@@ -230,9 +232,7 @@ def sample_scopes_config() -> dict[str, Any]:
 
 @pytest.fixture
 def mock_scopes_config(sample_scopes_config: dict[str, Any], monkeypatch):
-    """Mock SCOPES_CONFIG global variable and scope repository."""
-    # Keep existing monkeypatch for backward compatibility
-    monkeypatch.setattr("registry.auth.dependencies.SCOPES_CONFIG", sample_scopes_config)
+    """Mock the live scope repository."""
 
     # Create mock repository
     mock_repo = AsyncMock()
@@ -309,7 +309,7 @@ def mock_scopes_config(sample_scopes_config: dict[str, Any], monkeypatch):
 
     # Patch get_scope_repository to return our mock using patch context manager
     # Since it's imported locally in functions, we need to patch the import
-    with patch("registry.repositories.factory.get_scope_repository", return_value=mock_repo):
+    with patch("common.scopes.factory.get_scope_repository", return_value=mock_repo):
         yield sample_scopes_config
 
 
@@ -1493,7 +1493,7 @@ class TestEdgeCases:
 
         mock_repo.get_all_group_mappings.side_effect = mock_get_all_group_mappings_with_overlap
 
-        with patch("registry.repositories.factory.get_scope_repository", return_value=mock_repo):
+        with patch("common.scopes.factory.get_scope_repository", return_value=mock_repo):
             # Act
             scopes = await map_cognito_groups_to_scopes(["group-a", "group-b"])
 
@@ -1593,6 +1593,34 @@ class TestNetworkTrustedAuthMethod:
 
         assert context["username"] == "monitoring-script"
         assert context["is_admin"] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scope_store_failed", [False, True])
+    async def test_missing_live_grants_deny_named_key(
+        self, registry_token_secret, scope_store_failed
+    ):
+        token = _mint_registry_token(
+            registry_token_secret,
+            subject="deployment-key",
+            groups=["mcp-registry-admin"],
+            auth_method="network-trusted",
+            named_api_key=True,
+        )
+        repo = AsyncMock()
+        repo.get_all_group_mappings.return_value = {}
+        if scope_store_failed:
+            repo.get_all_group_mappings.side_effect = OSError("scope store unavailable")
+        with (
+            patch("common.scopes.factory.get_scope_repository", return_value=repo),
+            pytest.raises(HTTPException) as denied,
+        ):
+            await nginx_proxied_auth(
+                request=_proxied_request(),
+                session=None,
+                x_internal_token=token,
+            )
+
+        assert denied.value.status_code == 403
 
 
 # =============================================================================

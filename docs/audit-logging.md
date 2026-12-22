@@ -274,6 +274,10 @@ they sit inside the `identity` block (`identity.principal_name`, etc.). On
 | `transport` | Transport protocol: `streamable-http`, `sse`, `stdio` |
 | `jsonrpc_id` | JSON-RPC request ID |
 
+MCP access records strip URL userinfo, query strings, and fragments from the proxy target and resource URI. A refused request records the verified caller if authentication succeeded, or `anonymous` otherwise. Denials store the HTTP status and a fixed message rather than exception details.
+
+The auth server records Registry API denials that stop at nginx in `registry_api_access`, with the auth instance ID and no query values. The auth server waits at most 500 milliseconds for a denial audit write, including lock wait. A timeout leaves the denial in place and alerts with `reason="write_unconfirmed"`, since the datastore may still commit the write.
+
 ### Token Mint Fields (Token Mint only)
 
 `token_mint` records share `timestamp`, `log_type`, `version`, `request_id`, and

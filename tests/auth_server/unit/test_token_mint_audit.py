@@ -206,7 +206,7 @@ class TestMcpLoggerDurabilityGuard:
     def test_no_durable_sink_fails_closed_by_default(self) -> None:
         """Audit enabled + no durable sink + require_durable=True -> refuse to init."""
         import auth_server.server as srv
-        from registry.audit.service import NonDurableAuditError
+        from common.audit.service import NonDurableAuditError
 
         self._reset_mcp_logger_globals()
         with (

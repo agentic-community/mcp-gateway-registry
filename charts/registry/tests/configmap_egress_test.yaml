@@ -75,7 +75,7 @@ tests:
         enabled: true
     asserts:
       # No explicit oauthCallbackBaseUrl: must fall back to the public host so
-      # registry.core.config startup validation passes (path mode => bare host).
+      # common.config startup validation passes (path mode => bare host).
       - equal:
           path: data.EGRESS_OAUTH_CALLBACK_BASE_URL
           value: "https://agents-path.example.com"

@@ -1,30 +1,50 @@
 name: openapi-mcp container tests
 
 # servers/openapi-mcp is its own uv project with its own lock, so the root
-# test suite does not collect its tests. This runs them in the container's
-# environment, with the registry modules the image copies (url_guard and the
-# sync-token verifier) on the path, as in the image.
+# test suite does not collect its tests. This runs them with the bridge's
+# dependencies. Keep the path lists in sync with the image's inputs.
 
 on:
   pull_request:
     branches: [main, develop]
     paths:
       - 'servers/openapi-mcp/**'
-      - 'registry/utils/url_guard.py'
-      - 'registry/utils/branding_files.py'
-      - 'registry/common/log_redaction.py'
-      - 'registry/common/response_redaction.py'
-      - 'registry/common/secret_key.py'
-      - 'registry/exceptions.py'
+      - 'docker/Dockerfile.openapi-mcp'
+      - '.dockerignore'
+      - 'common/__init__.py'
+      - 'common/branding.py'
+      - 'common/exceptions.py'
+      - 'common/log_redaction.py'
+      - 'common/logging_setup.py'
+      - 'common/net/**'
+      - 'common/observability/__init__.py'
+      - 'common/observability/outbound_trace_context.py'
+      - 'common/response_redaction.py'
+      - 'common/secret_key.py'
+      - 'common/url_guard.py'
+      - 'registry/auth/__init__.py'
       - 'registry/auth/openapi_mcp_sync.py'
       - '.github/workflows/openapi-mcp-test.yml'
   push:
     branches: [main, develop]
     paths:
       - 'servers/openapi-mcp/**'
-      - 'registry/utils/url_guard.py'
-      - 'registry/common/response_redaction.py'
+      - 'docker/Dockerfile.openapi-mcp'
+      - '.dockerignore'
+      - 'common/__init__.py'
+      - 'common/branding.py'
+      - 'common/exceptions.py'
+      - 'common/log_redaction.py'
+      - 'common/logging_setup.py'
+      - 'common/net/**'
+      - 'common/observability/__init__.py'
+      - 'common/observability/outbound_trace_context.py'
+      - 'common/response_redaction.py'
+      - 'common/secret_key.py'
+      - 'common/url_guard.py'
+      - 'registry/auth/__init__.py'
       - 'registry/auth/openapi_mcp_sync.py'
+      - '.github/workflows/openapi-mcp-test.yml'
   workflow_dispatch:
 
 permissions:

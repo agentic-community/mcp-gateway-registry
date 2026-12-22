@@ -24,8 +24,8 @@ from collections.abc import Callable
 
 import httpx
 
-from registry.exceptions import UrlValidationError
-from registry.utils.url_guard import CREDENTIALED_OAUTH_PROFILE, validate_url
+from common.exceptions import UrlValidationError
+from common.url_guard import CREDENTIALED_OAUTH_PROFILE, validate_url
 
 logger = logging.getLogger(__name__)
 
@@ -474,7 +474,7 @@ async def _post_token_request(
     except ImportError:
         from auth_server.observability.meters import record_egress_conn_reset
 
-    from registry.utils.url_guard import post_with_reconnect, shared_guarded_async_client
+    from common.url_guard import post_with_reconnect, shared_guarded_async_client
 
     try:
         # Pooled, process-lifetime client. A keep-alive closed while idle is

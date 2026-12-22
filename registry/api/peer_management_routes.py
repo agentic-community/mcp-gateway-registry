@@ -16,9 +16,10 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 
+from common.log_redaction import redact_mapping
+
 from ..auth.csrf import verify_csrf_token_flexible
 from ..auth.dependencies import nginx_proxied_auth
-from ..common.log_redaction import redact_mapping
 from ..schemas.peer_federation_schema import (
     PeerRegistryConfig,
     PeerRegistryConfigResponse,

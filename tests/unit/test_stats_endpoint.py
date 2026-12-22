@@ -171,7 +171,7 @@ class TestGetDatabaseStatus:
             mock_settings.mongodb_connection_string = None
 
             with patch(
-                "registry.repositories.documentdb.client.get_documentdb_client",
+                "common.storage.client.get_documentdb_client",
                 new_callable=AsyncMock,
                 return_value=mock_documentdb_client,
             ):
@@ -199,7 +199,7 @@ class TestGetDatabaseStatus:
             mock_settings.mongodb_connection_string = connection_string
 
             with patch(
-                "registry.repositories.documentdb.client.get_documentdb_client",
+                "common.storage.client.get_documentdb_client",
                 new_callable=AsyncMock,
                 return_value=mock_documentdb_client,
             ):
@@ -223,7 +223,7 @@ class TestGetDatabaseStatus:
             mock_settings.mongodb_connection_string = None
 
             with patch(
-                "registry.repositories.documentdb.client.get_documentdb_client",
+                "common.storage.client.get_documentdb_client",
                 new_callable=AsyncMock,
                 side_effect=Exception("Connection failed"),
             ):

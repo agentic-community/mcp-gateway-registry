@@ -208,7 +208,7 @@ describe('the application contract this config has to match', () => {
   // CDK would pass something the application rejects at startup, which is the
   // shape of defect that template assertions cannot see.
   it('offers only storage backends the registry treats as Mongo-family', () => {
-    // registry/core/config.py, MONGODB_BACKENDS
+    // common/config.py, MONGODB_BACKENDS
     const config = loadWith({
       storageBackend: 'documentdb',
       egress: { enabled: true, credentialEncryptionKeyArn: secretArn('k') },
@@ -221,7 +221,7 @@ describe('the application contract this config has to match', () => {
   });
 
   it('offers only secret-store backends the registry accepts', () => {
-    // registry/core/config.py, secret_store_backend: "secrets-manager, openbao".  // pragma: allowlist secret
+    // common/config.py, secret_store_backend: "secrets-manager, openbao".  // pragma: allowlist secret
     // openbao is excluded because this stack provisions none.
     expect(loadWith({}).egress.secretStoreBackend).toEqual('secrets-manager');
     for (const backend of ['openbao', 'documentdb', 'vault']) {
@@ -231,7 +231,7 @@ describe('the application contract this config has to match', () => {
   });
 
   it('treats the Cognito domain as a prefix, as the auth-server does', () => {
-    // auth_server/providers/cognito.py appends .auth.<region>.amazoncognito.com
+    // common/providers/cognito.py appends .auth.<region>.amazoncognito.com
     expect(() =>
       loadWith({
         cognito: {

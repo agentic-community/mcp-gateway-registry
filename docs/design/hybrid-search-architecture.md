@@ -147,6 +147,10 @@ After ranking is finalized, RRF scores (which are small numbers like 0.01-0.03) 
 
 This ensures the API returns meaningful 0-1 scores that the UI can display as percentages.
 
+The API applies registry mode and candidate permission checks before reading live source records. It drops a server, virtual server, or agent hit if its source record is gone, and drops a tool hit if its server is gone. If a required source lookup fails, the API returns HTTP 503. Agent visibility still comes from the live agent card.
+
+When a search requires tags, the API checks indexed server and virtual server tags before reading live records. A tool qualifies only if its parent appears in the server results. The API matches agent tags against the live agent card.
+
 ### 3b. Tool Scoring
 
 Tools within matched servers are scored independently based on how well their name and description match the query tokens. `_score_tool_relevance()` is the single scorer, and it blends a capped raw score with token coverage:
@@ -723,6 +727,8 @@ Since `efSearch` caps at 1000, `k` caps at 1000, so coverage falls as a registry
 The search logs its coverage (`k`, corpus size, percentage, survivor count) on every query, and warns when the survivor count falls below `max_results` while coverage is under 50%. Two levers when that fires: raise `VECTOR_SEARCH_OVERREQUEST`, or reduce the share of disabled and draft assets, which is usually the larger factor.
 
 MongoDB CE and Atlas take the client-side path, which filters inside the `find()` before ranking. These settings are inert there.
+
+The `efSearch` setting is configured in `common/config.py` as `vector_search_ef_search`.
 
 ## Lifecycle Status Filtering
 

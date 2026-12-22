@@ -7,7 +7,7 @@ import UiPermissionEditor from '../UiPermissionEditor';
  * checkboxes must NEVER grant the admin-conferring literal "all" for MCP Server
  * or Agent mutations. Granting register_/modify_/delete_/toggle_service (or the
  * agent equivalents) for "all" promotes the whole group to full registry admin
- * (registry/auth/privileged_constants.py::is_admin_conferring_action). The UI
+ * (common/auth/privileged_constants.py::is_admin_conferring_action). The UI
  * therefore writes the "*" wildcard, which grants the mutation across every
  * server/agent WITHOUT admin. Admin groups are created only via CLI scope import.
  */

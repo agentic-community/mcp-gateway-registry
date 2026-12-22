@@ -17,8 +17,8 @@ os.environ.setdefault("SECRET_KEY", "test-secret-key-that-is-definitely-long-eno
 from fastapi.testclient import TestClient  # noqa: E402
 
 import auth_server.server as server  # noqa: E402
-from registry.exceptions import UrlValidationError  # noqa: E402
-from registry.utils.url_guard import (  # noqa: E402
+from common.exceptions import UrlValidationError  # noqa: E402
+from common.url_guard import (  # noqa: E402
     BUILTIN_AIREGISTRY_TOOLS_PROFILE,
     PROXY_PROFILE,
     proxy_profile_for_mcp_hop,
@@ -32,7 +32,7 @@ from tests.auth_server.unit.test_mcp_apps_domain import (  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
-POOLED_CLIENT_FACTORY: str = "registry.utils.url_guard.shared_guarded_async_client"
+POOLED_CLIENT_FACTORY: str = "common.url_guard.shared_guarded_async_client"
 BUILTIN_SERVER: str = "airegistry-tools"
 BUILTIN_TARGET: str = "http://mcpgw-server:8003/"
 OK_BODY: bytes = b'{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}'
@@ -206,7 +206,7 @@ def test_hop_profile_matches_the_registration(server_path, signed, outbound, exp
 
 def test_the_ordinary_profile_refuses_the_reserved_builtin_host():
     """A lookalike that signs the built-in host gets PROXY_PROFILE, which refuses it."""
-    from registry.utils.url_guard import validate_url
+    from common.url_guard import validate_url
 
     profile = proxy_profile_for_mcp_hop(
         "airegistry-tools-copy",

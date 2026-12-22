@@ -66,8 +66,8 @@ async def remove_from_search_index_with_retry(
 
 def _record_embedding_removal_failure(entity_type: str) -> None:
     try:
-        from registry.core.metrics import EMBEDDING_REMOVAL_FAILURES_TOTAL
+        from registry.observability.meters import embedding_removal_failures_total
 
-        EMBEDDING_REMOVAL_FAILURES_TOTAL.labels(entity_type=entity_type).inc()
+        embedding_removal_failures_total.labels(entity_type=entity_type).inc()
     except Exception as exc:
         logger.debug("embedding_removal_failures_total increment failed: %s", exc)

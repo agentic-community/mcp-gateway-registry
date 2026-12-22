@@ -24,34 +24,23 @@ import httpx
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
-# Dual-path import: in-container the auth_server package is flattened into
-# /app (so siblings are imported without the ``auth_server.`` prefix); under
-# pytest the package is rooted at the repo so the prefix is required.
-try:
-    from auth_path_stats import record as record_auth_path
-    from observability.meters import (
-        auth_request_duration_ms,
-        auth_request_total,
-        protocol_latency_ms,
-        record_emission_path,
-        tool_execution_duration_ms,
-        tool_execution_total,
-    )
-except ImportError:
-    from auth_server.auth_path_stats import record as record_auth_path
-    from auth_server.observability.meters import (
-        auth_request_duration_ms,
-        auth_request_total,
-        protocol_latency_ms,
-        record_emission_path,
-        tool_execution_duration_ms,
-        tool_execution_total,
-    )
-
-from registry.common.mcp_protocol import META_CLIENT_INFO_KEY, META_PROTOCOL_VERSION_KEY
-from registry.observability.label_bounding import LabelCardinalityLimiter, bool_label
+from auth_server.auth_path_stats import record as record_auth_path
+from auth_server.observability.meters import (
+    auth_request_duration_ms,
+    auth_request_total,
+    protocol_latency_ms,
+    record_emission_path,
+    tool_execution_duration_ms,
+    tool_execution_total,
+)
+from common.observability.label_bounding import LabelCardinalityLimiter, bool_label
 
 logger = logging.getLogger(__name__)
+
+# MCP 2026-07-28 request metadata keys used only for bounded telemetry labels.
+META_PROTOCOL_VERSION_KEY: str = "io.modelcontextprotocol/protocolVersion"
+META_CLIENT_INFO_KEY: str = "io.modelcontextprotocol/clientInfo"
+
 
 # Tool-execution OTel attributes derived from request data (JSON-RPC body /
 # clientInfo) and therefore attacker-influenced. These must be cardinality-

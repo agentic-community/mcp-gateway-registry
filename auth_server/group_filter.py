@@ -86,7 +86,7 @@ async def _load_mapped_group_names() -> frozenset[str]:
     global _mapped_group_names_cache, _mapped_group_names_inflight
 
     try:
-        from registry.repositories.factory import get_scope_repository
+        from common.scopes.factory import get_scope_repository
 
         mapped = await get_scope_repository().get_all_mapped_group_names()
         if not mapped:

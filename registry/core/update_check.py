@@ -32,7 +32,7 @@ from datetime import UTC, datetime
 import httpx
 from packaging.version import InvalidVersion, Version
 
-from registry.core.config import settings
+from common.config import settings
 from registry.version import __version__
 
 logger = logging.getLogger(__name__)

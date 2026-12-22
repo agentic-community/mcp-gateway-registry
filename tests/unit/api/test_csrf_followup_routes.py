@@ -19,9 +19,9 @@ CSRF assertion.
 import pytest
 from fastapi.testclient import TestClient
 
+from common.config import settings
 from registry.auth.csrf import generate_csrf_token
 from registry.auth.dependencies import enhanced_auth, nginx_proxied_auth
-from registry.core.config import settings
 from registry.main import app
 
 _SESSION_ID = "csrf-followup-session-id"

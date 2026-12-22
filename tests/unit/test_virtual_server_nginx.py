@@ -44,6 +44,12 @@ def _backends_healthy():
         yield health
 
 
+@pytest.fixture(autouse=True)
+def _auth_backend():
+    with patch("registry.core.nginx_service.settings.auth_server_url", "http://localhost:8888"):
+        yield
+
+
 def _make_vs_config(
     path="/virtual/dev-essentials",
     server_name="Dev Essentials",

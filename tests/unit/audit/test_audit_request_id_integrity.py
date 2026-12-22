@@ -22,13 +22,13 @@ from pymongo.errors import DuplicateKeyError
 from starlette.datastructures import Headers
 from starlette.requests import Request as StarletteRequest
 
-from registry.audit.middleware import AuditMiddleware
-from registry.audit.models import Identity, RegistryApiAccessRecord, Request, Response
-from registry.audit.request_id import (
+from common.audit.models import Identity, RegistryApiAccessRecord, Request, Response
+from common.audit.repository import DocumentDBAuditRepository
+from common.audit.request_id import (
     new_audit_request_id,
     sanitize_correlation_id,
 )
-from registry.repositories.audit_repository import DocumentDBAuditRepository
+from registry.audit.middleware import AuditMiddleware
 
 
 class TestServerControlledKey:
@@ -143,7 +143,7 @@ class TestTokenMintCorrelationNeverStoredRaw:
         """
         from pydantic import ValidationError
 
-        from registry.audit.models import TokenMintAuditRecord
+        from common.audit.models import TokenMintAuditRecord
 
         with pytest.raises(ValidationError):
             TokenMintAuditRecord(
@@ -159,7 +159,7 @@ class TestTokenMintCorrelationNeverStoredRaw:
 
     def test_sanitized_none_is_a_valid_correlation_on_the_record(self):
         """After a hostile value fails closed to None, the record still builds."""
-        from registry.audit.models import TokenMintAuditRecord
+        from common.audit.models import TokenMintAuditRecord
 
         record = TokenMintAuditRecord(
             request_id="server-minted-id",

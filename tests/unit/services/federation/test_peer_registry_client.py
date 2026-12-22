@@ -26,8 +26,8 @@ def _allow_safe_endpoints():
     reject inside their own ``with`` block, which overrides this fixture.
     """
     # Both the base client and the health check import validate_url
-    # function-locally from registry.utils.url_guard, so patch it at the source.
-    with patch("registry.utils.url_guard.validate_url", return_value=[]):
+    # function-locally from common.url_guard, so patch it at the source.
+    with patch("common.url_guard.validate_url", return_value=[]):
         yield
 
 
@@ -159,6 +159,22 @@ class TestPeerRegistryClientFetchServers:
             assert len(servers) == 2
             assert servers[0]["path"] == "/server1"
             assert servers[1]["path"] == "/server2"
+
+    def test_fetch_servers_requests_the_servers_endpoint(
+        self,
+        peer_config,
+        mock_auth_manager,
+        mock_http_client,
+    ):
+        """The three fetchers share one path-parameterized implementation, so the
+        endpoint each one asks for is part of its contract: pointed at the wrong
+        collection, this would return real data for the wrong entity type."""
+        client = PeerRegistryClient(peer_config)
+
+        with patch.object(client, "_make_request", return_value={"items": []}) as mock_request:
+            client.fetch_servers()
+
+        assert mock_request.call_args[0][0].endswith("/api/federation/servers")
 
     def test_fetch_servers_passes_bearer_token_in_header(
         self,
@@ -398,6 +414,21 @@ class TestPeerRegistryClientFetchAgents:
             assert agents[0]["path"] == "/agent1"
             assert agents[1]["path"] == "/agent2"
 
+    def test_fetch_agents_requests_the_agents_endpoint(
+        self,
+        peer_config,
+        mock_auth_manager,
+        mock_http_client,
+    ):
+        """Must not read the servers collection: the sync writes what comes back
+        into the agent store, so a wrong path corrupts entity types."""
+        client = PeerRegistryClient(peer_config)
+
+        with patch.object(client, "_make_request", return_value={"items": []}) as mock_request:
+            client.fetch_agents()
+
+        assert mock_request.call_args[0][0].endswith("/api/federation/agents")
+
     def test_fetch_agents_passes_bearer_token_in_header(
         self,
         peer_config,
@@ -467,6 +498,108 @@ class TestPeerRegistryClientFetchAgents:
             # Assert
             assert agents is None
             assert "Failed to obtain authentication token" in caplog.text
+
+
+class TestPeerRegistryClientFetchSecurityScans:
+    """fetch_security_scans - the non-incremental federation collection.
+
+    Scans carry no generation watermark: the peer filters them by SERVER
+    visibility, so what this client may see changes without any scan being
+    rewritten. Asking for "scans since generation N" would therefore silently
+    skip scans that became visible without changing.
+    """
+
+    def test_returns_parsed_list(self, peer_config, mock_auth_manager, mock_http_client):
+        client = PeerRegistryClient(peer_config)
+        mock_response = {
+            "items": [{"server_path": "/server1", "is_safe": True}],
+            "total_count": 1,
+        }
+
+        with patch.object(client, "_make_request", return_value=mock_response):
+            scans = client.fetch_security_scans()
+
+        assert scans is not None
+        assert len(scans) == 1
+        assert scans[0]["server_path"] == "/server1"
+
+    def test_sends_no_generation_watermark(self, peer_config, mock_auth_manager, mock_http_client):
+        """Visibility-filtered collections must be fetched whole, every time."""
+        client = PeerRegistryClient(peer_config)
+
+        with patch.object(client, "_make_request", return_value={"items": []}) as mock_request:
+            client.fetch_security_scans()
+
+        # No params kwarg at all -- an empty params dict would also satisfy a
+        # "since_generation not in params" check while the endpoint had silently
+        # become incremental.
+        assert "params" not in mock_request.call_args[1]
+
+    def test_requests_the_security_scans_endpoint(
+        self, peer_config, mock_auth_manager, mock_http_client
+    ):
+        client = PeerRegistryClient(peer_config)
+
+        with patch.object(client, "_make_request", return_value={"items": []}) as mock_request:
+            client.fetch_security_scans()
+
+        assert mock_request.call_args[0][0].endswith("/api/federation/security-scans")
+
+    def test_passes_bearer_token_in_header(self, peer_config, mock_auth_manager, mock_http_client):
+        client = PeerRegistryClient(peer_config)
+
+        with patch.object(client, "_make_request", return_value={"items": []}) as mock_request:
+            client.fetch_security_scans()
+
+        assert mock_request.call_args[1]["headers"]["Authorization"] == "Bearer test-jwt-token"
+
+    def test_accepts_a_direct_list_response(self, peer_config, mock_auth_manager, mock_http_client):
+        """Some peers answer with a bare list instead of the items envelope."""
+        client = PeerRegistryClient(peer_config)
+
+        with patch.object(client, "_make_request", return_value=[{"server_path": "/s"}]):
+            scans = client.fetch_security_scans()
+
+        assert scans == [{"server_path": "/s"}]
+
+    def test_request_failure_returns_none_not_empty(
+        self, peer_config, mock_auth_manager, mock_http_client
+    ):
+        """None and [] mean different things to peer_federation_service: an
+        unreachable peer must not look like a peer with no scans, or the sync
+        would treat the failure as "delete everything we had"."""
+        client = PeerRegistryClient(peer_config)
+
+        with patch.object(client, "_make_request", return_value=None):
+            scans = client.fetch_security_scans()
+
+        assert scans is None
+
+    def test_unexpected_response_format_returns_none(
+        self, peer_config, mock_auth_manager, mock_http_client, caplog
+    ):
+        client = PeerRegistryClient(peer_config)
+
+        with patch.object(client, "_make_request", return_value="invalid"):
+            scans = client.fetch_security_scans()
+
+        assert scans is None
+        assert "Unexpected response format" in caplog.text
+
+    def test_auth_failure_returns_none(self, peer_config, mock_http_client, caplog):
+        with patch(
+            "registry.services.federation.peer_registry_client.FederationAuthManager"
+        ) as mock_auth:
+            instance = MagicMock()
+            instance.is_configured.return_value = True
+            instance.get_token.return_value = None
+            mock_auth.return_value = instance
+
+            client = PeerRegistryClient(peer_config)
+            scans = client.fetch_security_scans()
+
+        assert scans is None
+        assert "Failed to obtain authentication token" in caplog.text
 
 
 class TestPeerRegistryClientCheckHealth:
@@ -831,12 +964,12 @@ class TestPeerRegistryClientSsrfGuard:
         mock_auth_manager,
         mock_http_client,
     ):
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         client = PeerRegistryClient(peer_config=peer_config)
 
         with patch(
-            "registry.utils.url_guard.validate_url",
+            "common.url_guard.validate_url",
             side_effect=UrlValidationError("http://169.254.169.254/", "blocked"),
         ):
             result = client._make_request(
@@ -853,7 +986,7 @@ class TestPeerRegistryClientSsrfGuard:
         mock_auth_manager,
         mock_http_client,
     ):
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         # A peer whose endpoint resolves to a private address: fetch must abort
         # before the HTTP call rather than send the bearer token there.
@@ -866,7 +999,7 @@ class TestPeerRegistryClientSsrfGuard:
         client = PeerRegistryClient(peer_config=peer)
 
         with patch(
-            "registry.utils.url_guard.validate_url",
+            "common.url_guard.validate_url",
             side_effect=UrlValidationError("http://10.0.0.9", "blocked"),
         ):
             result = client.fetch_servers()
@@ -879,7 +1012,7 @@ class TestPeerRegistryClientSsrfGuard:
         mock_auth_manager,
         mock_http_client,
     ):
-        from registry.exceptions import UrlValidationError
+        from common.exceptions import UrlValidationError
 
         peer = PeerRegistryConfig(
             peer_id="evil-peer",
@@ -889,7 +1022,7 @@ class TestPeerRegistryClientSsrfGuard:
         client = PeerRegistryClient(peer_config=peer)
 
         with patch(
-            "registry.utils.url_guard.validate_url",
+            "common.url_guard.validate_url",
             side_effect=UrlValidationError("http://127.0.0.1:9000", "blocked"),
         ):
             assert client.check_peer_health() is False
@@ -910,7 +1043,7 @@ class TestPeerRegistryClientSsrfGuard:
         is built from the FEDERATION profile (no allowlist bypass) rather than a
         plain httpx.Client.
         """
-        from registry.utils.url_guard import (
+        from common.url_guard import (
             FEDERATION_PROFILE,
             GuardedTransport,
         )

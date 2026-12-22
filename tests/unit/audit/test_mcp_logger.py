@@ -10,9 +10,9 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from registry.audit.mcp_logger import MCPLogger
-from registry.audit.models import Identity, MCPServer
-from registry.audit.service import AuditLogger
+from common.audit.mcp_logger import MCPLogger
+from common.audit.models import Identity, MCPServer
+from common.audit.service import AuditLogger
 
 
 class TestJSONRPCParsing:

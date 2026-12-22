@@ -1,4 +1,4 @@
-"""Unit tests for registry.common.log_redaction.
+"""Unit tests for common.log_redaction.
 
 These tests would FAIL against code that logs raw headers / mappings and PASS
 against the shared redaction helpers.
@@ -6,7 +6,7 @@ against the shared redaction helpers.
 
 import pytest
 
-from registry.common.log_redaction import (
+from common.log_redaction import (
     REDACTED,
     redact_headers,
     redact_mapping,

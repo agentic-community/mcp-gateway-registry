@@ -2,6 +2,7 @@
 
 import pytest
 
+from common.auth.privileged_constants import is_admin_conferring_action
 from registry.auth.asset_permissions import (
     VIEW_ALL_PERMISSION,
     accessible_resources_for,
@@ -11,7 +12,6 @@ from registry.auth.asset_permissions import (
     user_has_asset_permission,
 )
 from registry.auth.dependencies import _user_is_admin
-from registry.auth.privileged_constants import is_admin_conferring_action
 from registry.auth.tool_filter import filter_tools_for_user
 
 HOLDER_PERMISSIONS: dict = {VIEW_ALL_PERMISSION: ["all"]}

@@ -34,7 +34,7 @@ def _service_with_repo(repo):
 
 
 def _settings():
-    m = patch("registry.core.config.settings")
+    m = patch("common.config.settings")
     s = m.start()
     s.gateway_proxy_allow_private_targets = False
     return m

@@ -1,6 +1,6 @@
 """Compose parity check for the OpenBao AppRole credentials.
 
-``registry/secrets/factory.py`` supports ``OPENBAO_AUTH_METHOD=approle`` and reads
+``common/secrets/factory.py`` supports ``OPENBAO_AUTH_METHOD=approle`` and reads
 ``OPENBAO_ROLE_ID`` and ``OPENBAO_SECRET_ID`` from the process environment. The
 Docker Compose files forwarded every other ``OPENBAO_*`` variable to the registry
 service but not those two, so the approle branch could never succeed on the
@@ -64,7 +64,7 @@ def _openbao_vars_read_by_factory(repo_root: Path) -> set[str]:
     both ``os.environ.get("OPENBAO_X")`` and the ``settings.openbao_x`` fields
     that pydantic-settings populates from ``OPENBAO_X``.
     """
-    source = (repo_root / "registry" / "secrets" / "factory.py").read_text()
+    source = (repo_root / "common" / "secrets" / "factory.py").read_text()
     from_environ = set(re.findall(r'os\.environ\.get\(\s*"(OPENBAO_[A-Z_]+)"', source))
     from_settings = {
         f"OPENBAO_{name.upper()}" for name in re.findall(r"settings\.openbao_([a-z_]+)", source)
@@ -135,7 +135,7 @@ def test_every_openbao_var_the_factory_reads_is_forwarded(
     missing = sorted(v for v in expected if v not in env)
 
     assert not missing, (
-        f"{compose_filename}: registry/secrets/factory.py reads {missing} but the "
+        f"{compose_filename}: common/secrets/factory.py reads {missing} but the "
         f"'{VAULT_CONSUMER}' service does not forward them."
     )
 
@@ -147,7 +147,7 @@ def test_env_example_documents_approle_credentials(repo_root: Path):
     for var in APPROLE_VARS:
         assert re.search(rf"^{var}=", content, re.MULTILINE), (
             f".env.example does not list {var}; an operator has no way to discover it "
-            f"short of reading registry/secrets/factory.py."
+            f"short of reading common/secrets/factory.py."
         )
 
 

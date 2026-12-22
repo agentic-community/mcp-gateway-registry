@@ -75,7 +75,7 @@ class TestServerEgressAuthValidation:
 
     def test_obo_exchange_rejects_gateway_own_client_id(self, monkeypatch):
         # Gateway configured for Entra with a known client id.
-        from registry.core.config import settings
+        from common.config import settings
 
         monkeypatch.setattr(settings, "auth_provider", "entra", raising=False)
         monkeypatch.setattr(settings, "entra_client_id", "gw-client-123", raising=False)
@@ -87,7 +87,7 @@ class TestServerEgressAuthValidation:
 
     def test_obo_exchange_rejects_gateway_own_app_id_uri(self, monkeypatch):
         # The api://<client_id> App ID URI form must also be rejected.
-        from registry.core.config import settings
+        from common.config import settings
 
         monkeypatch.setattr(settings, "auth_provider", "entra", raising=False)
         monkeypatch.setattr(settings, "entra_client_id", "gw-client-123", raising=False)
@@ -98,7 +98,7 @@ class TestServerEgressAuthValidation:
             )
 
     def test_obo_exchange_allows_distinct_target_when_gateway_id_known(self, monkeypatch):
-        from registry.core.config import settings
+        from common.config import settings
 
         monkeypatch.setattr(settings, "auth_provider", "entra", raising=False)
         monkeypatch.setattr(settings, "entra_client_id", "gw-client-123", raising=False)
@@ -134,14 +134,14 @@ class TestServerEgressAuthValidation:
 @pytest.mark.core
 class TestGatewayOwnAudienceHelper:
     def test_no_gateway_id_configured_means_no_match(self, monkeypatch):
-        from registry.core.config import settings
+        from common.config import settings
 
         # Unknown provider -> helper returns "" -> never flags same-app.
         monkeypatch.setattr(settings, "auth_provider", "cognito", raising=False)
         assert schemas._is_gateway_own_audience("anything") is False
 
     def test_match_is_case_insensitive(self, monkeypatch):
-        from registry.core.config import settings
+        from common.config import settings
 
         monkeypatch.setattr(settings, "auth_provider", "keycloak", raising=False)
         monkeypatch.setattr(settings, "keycloak_client_id", "MCP-Gateway", raising=False)
@@ -151,7 +151,7 @@ class TestGatewayOwnAudienceHelper:
         # The gateway's own public resource URL (registry_url) is an audience of
         # the gateway app; target_audience equal to it must be flagged same-app,
         # with or without a trailing slash.
-        from registry.core.config import settings
+        from common.config import settings
 
         monkeypatch.setattr(settings, "auth_provider", "entra", raising=False)
         monkeypatch.setattr(settings, "entra_client_id", "gw-client-123", raising=False)
@@ -169,7 +169,7 @@ class TestDisallowedOboAudience:
     @pytest.fixture(autouse=True)
     def _no_allowlist(self, monkeypatch):
         # Exercise the shape heuristic (allowlist unset) unless a test opts in.
-        from registry.core.config import settings
+        from common.config import settings
 
         monkeypatch.setattr(settings, "egress_obo_allowed_audiences", "", raising=False)
 
@@ -277,7 +277,7 @@ class TestDisallowedOboAudience:
         # The first-party floor is checked before the operator allowlist, so listing
         # a first-party resource in EGRESS_OBO_ALLOWED_AUDIENCES does NOT re-enable
         # it (any form: https host, bare GUID, or api://<guid>).
-        from registry.core.config import settings
+        from common.config import settings
 
         monkeypatch.setattr(
             settings,
@@ -292,7 +292,7 @@ class TestDisallowedOboAudience:
         assert schemas._is_disallowed_obo_audience(aud) is True
 
     def test_bare_guid_target_allowed_only_via_allowlist(self, monkeypatch):
-        from registry.core.config import settings
+        from common.config import settings
 
         # A server whose audience genuinely IS a bare GUID must be pinned explicitly.
         monkeypatch.setattr(
@@ -304,7 +304,7 @@ class TestDisallowedOboAudience:
         assert schemas._is_disallowed_obo_audience("11111111-2222-3333-4444-555555555555") is False
 
     def test_obo_registration_rejects_graph_target(self, monkeypatch):
-        from registry.core.config import settings
+        from common.config import settings
 
         monkeypatch.setattr(settings, "auth_provider", "entra", raising=False)
         monkeypatch.setattr(settings, "entra_client_id", "", raising=False)
@@ -315,7 +315,7 @@ class TestDisallowedOboAudience:
             )
 
     def test_operator_allowlist_is_authoritative(self, monkeypatch):
-        from registry.core.config import settings
+        from common.config import settings
 
         monkeypatch.setattr(settings, "auth_provider", "entra", raising=False)
         monkeypatch.setattr(settings, "entra_client_id", "", raising=False)
@@ -341,7 +341,7 @@ class TestDisallowedOboAudience:
     def test_scope_for_other_resource_rejected(self, monkeypatch):
         # Bypass: benign target but a scope for Graph. The engine sends scopes
         # verbatim (ignoring target), so an off-target scope must be rejected.
-        from registry.core.config import settings
+        from common.config import settings
 
         monkeypatch.setattr(settings, "auth_provider", "entra", raising=False)
         monkeypatch.setattr(settings, "entra_client_id", "", raising=False)
@@ -355,7 +355,7 @@ class TestDisallowedOboAudience:
             )
 
     def test_scope_matching_target_accepted(self, monkeypatch):
-        from registry.core.config import settings
+        from common.config import settings
 
         monkeypatch.setattr(settings, "auth_provider", "entra", raising=False)
         monkeypatch.setattr(settings, "entra_client_id", "", raising=False)
@@ -379,7 +379,7 @@ class TestDisallowedOboAudience:
         # A scheme audience with an empty authority ('api://' / 'api:/') is not a
         # usable IdP audience and would collapse to a bare scheme, letting an
         # off-resource scope appear to match. Reject it outright.
-        from registry.core.config import settings
+        from common.config import settings
 
         monkeypatch.setattr(settings, "auth_provider", "entra", raising=False)
         monkeypatch.setattr(settings, "entra_client_id", "", raising=False)
@@ -391,7 +391,7 @@ class TestDisallowedOboAudience:
                 )
 
     def test_empty_scope_rejected(self, monkeypatch):
-        from registry.core.config import settings
+        from common.config import settings
 
         monkeypatch.setattr(settings, "auth_provider", "entra", raising=False)
         monkeypatch.setattr(settings, "entra_client_id", "", raising=False)
@@ -407,7 +407,7 @@ class TestDisallowedOboAudience:
     def test_scope_binding_holds_even_under_allowlist(self, monkeypatch):
         # The allowlist gates target_audience; scopes must still bind to the target,
         # or an allowlisted target + Graph scope would slip through.
-        from registry.core.config import settings
+        from common.config import settings
 
         monkeypatch.setattr(settings, "auth_provider", "entra", raising=False)
         monkeypatch.setattr(settings, "entra_client_id", "", raising=False)

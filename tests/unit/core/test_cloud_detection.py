@@ -326,7 +326,7 @@ class TestCounterIncrements:
 
     def test_counter_incremented_with_correct_labels(self, _clean_env, monkeypatch):
         monkeypatch.setenv("AWS_REGION", "us-east-1")
-        with patch("registry.core.metrics.CLOUD_DETECTION_TOTAL") as mock_counter:
+        with patch("registry.observability.meters.cloud_detection_total") as mock_counter:
             _detect_cloud_provider_with_method()
         mock_counter.labels.assert_called_once_with(
             cloud="aws",

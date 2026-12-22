@@ -20,14 +20,12 @@ counted by the reset metric. They fire per login/refresh, never per tool call, a
 their URLs are operator env config. The ``/certs`` JWKS fetch IS covered --
 ``JWTVerifier`` takes a public ``http_client=``, wired in ``server.py``.
 
-It mirrors ``registry/utils/url_guard.py`` rather than importing it:
-``docker/Dockerfile.mcp-server`` is generic over ``servers/*`` and copies only
-``${SERVER_DIR}/`` into the image, and ``url_guard`` pulls in ``registry.exceptions``
-plus (lazily) ``registry.core.config``. Sharing the code would therefore mean
-vendoring a registry subtree and pydantic-settings into every MCP server image, so
-the duplication here is a deliberate trade against restructuring that image -- not
-an impossibility. The four ``EGRESS_HTTP_POOL_*`` env vars are parsed here with
-``os.getenv``, using the same defaults and bounds as ``registry/core/config.py`` so
+The dependency-free IPv4-wrapper normalization comes from
+``common.net.ip_address``. The mcpgw image copies only that narrow common
+package; its egress policy remains local because mcpgw deliberately allows
+private, CGNAT, and loopback destinations that the registry's default profile
+rejects. The four ``EGRESS_HTTP_POOL_*`` env vars are parsed here with
+``os.getenv``, using the same defaults and bounds as ``common/config.py`` so
 one operator value configures all three processes identically.
 
 Security posture
@@ -70,12 +68,13 @@ here, just by a different mechanism -- it is not parseable as an IP, so it falls
 through to the resolver branch, where getaddrinfo canonicalizes it and every
 answer is classified (see the comment in ``handle_async_request``).
 
-The denial table (``_CREDENTIAL_ENDPOINT_IPS``, the embedded-IPv4 prefixes, and
-``_ip_denial_reason``) is hand-duplicated from ``url_guard``;
-``tests/unit/servers/mcpgw/test_http_pool.py`` asserts equivalence with
-``url_guard._ip_denial_reason(ip, allow_private=True)`` so drift on either side
-fails a test rather than silently narrowing the guard. The one operator setting
-honored here is ``SSRF_ALLOWED_CIDRS``, and only for reserved addresses (#2018):
+The denial policy (``_CREDENTIAL_ENDPOINT_IPS`` and
+``_ip_denial_reason``) remains intentionally specific to mcpgw; only the
+address-decoding primitive is shared. ``tests/unit/servers/mcpgw/test_http_pool.py``
+asserts policy equivalence with ``url_guard._ip_denial_reason(ip,
+allow_private=True)`` so drift on either side fails a test rather than silently
+narrowing the guard. The one operator setting honored here is
+``SSRF_ALLOWED_CIDRS``, and only for reserved addresses (#2018):
 mcpgw already allows private targets, but a registry or Keycloak reached through
 an Istio ServiceEntry VIP (``240.240.0.0/16``) is reserved and needs the same
 opt-in the registry accepts.
@@ -100,11 +99,21 @@ import ipaddress
 import logging
 import os
 import socket
+import sys
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+
+# In a checkout, common is a sibling of servers/. The image puts it beside this file.
+_SERVER_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _SERVER_DIR.parent.parent
+if _SERVER_DIR == _REPO_ROOT / "servers" / "mcpgw" and str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from common.net import unwrap_embedded_ipv4  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +121,7 @@ logger = logging.getLogger(__name__)
 # only bounds a future caller that forgets to.
 _DEFAULT_TIMEOUT_SECONDS: float = 15.0
 
-# Bounds mirror registry/core/config.py's Settings fields so an operator value that
+# Bounds mirror common/config.py's Settings fields so an operator value that
 # the registry accepts behaves identically here (and a typo cannot produce an
 # unbounded pool or a negative expiry).
 _MAX_CONNECTIONS_DEFAULT = 100
@@ -141,7 +150,7 @@ EGRESS_BLOCKED_PUBLIC_MESSAGE = (
 # deliberately checked as an explicit set BEFORE any category logic: several of
 # these are themselves link-local or private, so allowing private-unicast (which
 # mcpgw must, to reach in-cluster service names) would otherwise reopen them.
-# Kept in sync with registry/utils/url_guard.py::_CREDENTIAL_ENDPOINT_IPS.
+# Kept in sync with common/url_guard.py::_CREDENTIAL_ENDPOINT_IPS.
 _CREDENTIAL_ENDPOINT_IPS: frozenset[str] = frozenset(
     {
         "169.254.169.254",  # EC2 IMDS (IPv4)
@@ -153,17 +162,10 @@ _CREDENTIAL_ENDPOINT_IPS: frozenset[str] = frozenset(
     }
 )
 
-# IPv6 transports that embed a reachable IPv4 address. Python classifies the
-# wrapper as neither link-local nor private, so the embedded IPv4 must be
-# extracted and category-checked instead of the wrapper.
-_NAT64_PREFIX = ipaddress.ip_network("64:ff9b::/96")  # RFC 6052
-_6TO4_PREFIX = ipaddress.ip_network("2002::/16")  # RFC 3056: 2002:V4:V4::/48
-_TEREDO_PREFIX = ipaddress.ip_network("2001::/32")  # RFC 4380: client v4, XOR'd
-
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
 
 # IPv4 limited broadcast: reserved, never an egress target, never relaxed.
-# Kept in sync with registry/utils/url_guard.py::_IPV4_BROADCAST.
+# Kept in sync with common/url_guard.py::_IPV4_BROADCAST.
 _IPV4_BROADCAST = ipaddress.IPv4Address("255.255.255.255")
 
 
@@ -281,34 +283,6 @@ def _operator_reserved_cidrs() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Ne
     return _parse_cidrs(os.getenv("SSRF_ALLOWED_CIDRS", ""))
 
 
-def _unwrap_embedded_ipv4(
-    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
-) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
-    """Return the embedded IPv4 for mapped/NAT64/6to4/Teredo forms, else ``ip``.
-
-    ``is_link_local`` / ``is_private`` are False for these IPv6 wrappers, so the
-    embedded IPv4 must be category-checked instead of the wrapper.
-    """
-    if not isinstance(ip, ipaddress.IPv6Address):
-        return ip
-
-    # A scope id (``%eth0``) is a routing hint, not part of address identity, but
-    # ``str(ip)`` keeps it -- which would make the exact credential-endpoint
-    # comparison miss ``fd00:ec2::254%eth0``. Rebuilding from the integer strips it.
-    if ip.scope_id is not None:
-        ip = ipaddress.IPv6Address(int(ip))
-
-    if ip.ipv4_mapped is not None:  # ::ffff:0:0/96
-        return ip.ipv4_mapped
-    if ip in _NAT64_PREFIX:  # embedded v4 in the low 32 bits
-        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
-    if ip in _6TO4_PREFIX:  # embedded v4 in bits [16, 48)
-        return ipaddress.IPv4Address((int(ip) >> 80) & 0xFFFFFFFF)
-    if ip in _TEREDO_PREFIX:  # client v4 in the low 32 bits, XOR'd
-        return ipaddress.IPv4Address((int(ip) & 0xFFFFFFFF) ^ 0xFFFFFFFF)
-    return ip
-
-
 def _ip_denial_reason(
     ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
     reserved_cidrs: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (),
@@ -320,7 +294,7 @@ def _ip_denial_reason(
     is allowed only inside ``reserved_cidrs`` (the operator's SSRF_ALLOWED_CIDRS),
     and only when it is IPv4 other than limited broadcast.
     """
-    ip = _unwrap_embedded_ipv4(ip)
+    ip = unwrap_embedded_ipv4(ip)
 
     if str(ip) in _CREDENTIAL_ENDPOINT_IPS:
         return "cloud/workload credential endpoint"
@@ -434,7 +408,7 @@ def _allowed_destinations() -> frozenset[tuple[str, int]]:
 class _GuardedAsyncTransport(httpx.AsyncHTTPTransport):
     """Transport that validates and pins every request before pool checkout.
 
-    Ported from ``registry/utils/url_guard.py::GuardedAsyncTransport`` (which the
+    Ported from ``common/url_guard.py::GuardedAsyncTransport`` (which the
     mcpgw image cannot import). Running per request -- not per client -- is what
     makes a long-lived pooled client safe: validation cannot be skipped by a warm
     connection, and because the connect host becomes the pinned IP, the pool is

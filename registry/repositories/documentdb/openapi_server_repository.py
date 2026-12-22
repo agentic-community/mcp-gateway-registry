@@ -6,6 +6,11 @@ from typing import Any
 from motor.motor_asyncio import AsyncIOMotorCollection
 from pymongo.errors import DuplicateKeyError
 
+from common.storage.client import (
+    get_collection_name,
+    get_documentdb_client,
+)
+
 from ...schemas.openapi_server_models import (
     OpenApiServer,
     StoredSpec,
@@ -13,10 +18,6 @@ from ...schemas.openapi_server_models import (
 from ..interfaces import (
     OpenApiServerRepositoryBase,
     OpenApiSpecRepositoryBase,
-)
-from .client import (
-    get_collection_name,
-    get_documentdb_client,
 )
 
 logger = logging.getLogger(__name__)

@@ -197,7 +197,7 @@ class TestDefaultState:
         with (
             patch("registry.core.telemetry.settings", _mock_settings()),
             patch(
-                "registry.repositories.stats_repository.get_search_counts",
+                "common.storage.stats_repository.get_search_counts",
                 new_callable=AsyncMock,
                 return_value={"total": 0, "last_24h": 0, "last_1h": 0},
             ),
@@ -279,7 +279,7 @@ class TestHeartbeat:
                 return_value=repo,
             ),
             patch(
-                "registry.repositories.stats_repository.get_search_counts",
+                "common.storage.stats_repository.get_search_counts",
                 new_callable=AsyncMock,
                 return_value={"total": 0, "last_24h": 0, "last_1h": 0},
             ),
@@ -326,7 +326,7 @@ class TestHeartbeat:
                 return_value=repo,
             ),
             patch(
-                "registry.repositories.stats_repository.get_search_counts",
+                "common.storage.stats_repository.get_search_counts",
                 new_callable=AsyncMock,
                 return_value={"total": 0, "last_24h": 0, "last_1h": 0},
             ),
@@ -355,7 +355,7 @@ class TestHeartbeat:
                 return_value=repo,
             ),
             patch(
-                "registry.repositories.stats_repository.get_search_counts",
+                "common.storage.stats_repository.get_search_counts",
                 new_callable=AsyncMock,
                 return_value={"total": 0, "last_24h": 0, "last_1h": 0},
             ),
@@ -409,7 +409,7 @@ class TestHeartbeat:
                 return_value=repo,
             ),
             patch(
-                "registry.repositories.stats_repository.get_search_counts",
+                "common.storage.stats_repository.get_search_counts",
                 new_callable=AsyncMock,
                 return_value={"total": 0, "last_24h": 0, "last_1h": 0},
             ),
@@ -469,7 +469,7 @@ class TestHeartbeat:
                 return_value=repo,
             ),
             patch(
-                "registry.repositories.stats_repository.get_search_counts",
+                "common.storage.stats_repository.get_search_counts",
                 new_callable=AsyncMock,
                 return_value={"total": 0, "last_24h": 0, "last_1h": 0},
             ),

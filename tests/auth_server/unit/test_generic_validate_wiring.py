@@ -1,7 +1,10 @@
 """Unit tests for the generic-hop /validate wiring.
 
-Covers the token-attach discriminator and the cookie-auth helper in isolation
-(the full validate_request round-trip is exercised by the integration suite):
+Covers the token-attach discriminator and the cookie-auth helper in isolation.
+The validate_request round-trip -- that these helpers are reached at all, in the
+right order, with the right arguments -- is covered by
+tests/integration/test_validate_generic_hop.py and
+tests/integration/test_validate_nginx_contract.py:
 
 - _attach_generic_proxy_token mints ONLY when X-Resolved-Generic-Upstream is set
   (the SEPARATE marker), and binds entity_type + full registered path + the
@@ -19,8 +22,6 @@ import pytest
 
 os.environ.setdefault("SECRET_KEY", "test-secret-key-that-is-definitely-long-enough-32b")
 
-from internal_request_token import GENERIC_PROXY_AUDIENCE  # noqa: E402
-
 from auth_server.server import (  # noqa: E402
     _attach_generic_proxy_token,
     _attach_mcp_proxy_token,
@@ -28,6 +29,7 @@ from auth_server.server import (  # noqa: E402
     _is_cookie_auth_method,
     settings,
 )
+from common.auth.hop_tokens import GENERIC_PROXY  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -64,7 +66,7 @@ class TestAttachGenericProxyToken:
                 http_method="GET",
             )
         tok = resp.headers["X-Internal-Token-Generic"]
-        claims = pyjwt.decode(tok, _SECRET, algorithms=["HS256"], audience=GENERIC_PROXY_AUDIENCE)
+        claims = pyjwt.decode(tok, _SECRET, algorithms=["HS256"], audience=GENERIC_PROXY.audience)
         assert claims["entity_type"] == "skill"
         assert claims["server"] == "skills/proxy-demo"  # FULL registered path
         assert claims["upstream_url"] == "https://backend.example/"  # server-set marker

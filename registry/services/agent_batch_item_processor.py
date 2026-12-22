@@ -499,11 +499,6 @@ async def _do_delete(
     if not success:
         return _result(index, item.op, path, 500, "internal", "failed to delete agent")
 
-    from ..repositories.factory import get_search_repository
-
-    search_repo = get_search_repository()
-    await search_repo.remove_entity(path)
-
     _fire_webhook("deletion", existing.model_dump(mode="json"), submitted_by)
     return _result(index, item.op, path, 204)
 

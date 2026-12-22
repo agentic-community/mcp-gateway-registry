@@ -13,7 +13,7 @@ import time
 
 import httpx
 
-from registry.core.config import settings
+from common.config import settings
 from registry.schemas.registration_gate_models import (
     RegistrationGateAuthType,
     RegistrationGateRequest,

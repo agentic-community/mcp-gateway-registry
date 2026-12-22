@@ -17,12 +17,12 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from starlette.requests import Request
 
-from registry.api import skill_routes
-from registry.exceptions import (
+from common.exceptions import (
     AssetIdConflictError,
     SkillAlreadyExistsError,
     SkillUrlValidationError,
 )
+from registry.api import skill_routes
 from registry.schemas.skill_models import (
     ContentIntegrity,
     FileHash,
@@ -627,7 +627,7 @@ class TestSkillManagementNotAdminConferring:
     """
 
     def test_skill_mutation_scopes_excluded(self):
-        from registry.auth.privileged_constants import is_admin_conferring_action
+        from common.auth.privileged_constants import is_admin_conferring_action
 
         assert is_admin_conferring_action("publish_skill") is False
         assert is_admin_conferring_action("modify_skill") is False
@@ -635,13 +635,13 @@ class TestSkillManagementNotAdminConferring:
         assert is_admin_conferring_action("toggle_skill") is False
 
     def test_list_skills_still_non_conferring(self):
-        from registry.auth.privileged_constants import is_admin_conferring_action
+        from common.auth.privileged_constants import is_admin_conferring_action
 
         assert is_admin_conferring_action("list_skills") is False
 
     def test_real_admin_actions_still_confer(self):
         # The exclusion must be surgical: genuine management scopes still confer.
-        from registry.auth.privileged_constants import is_admin_conferring_action
+        from common.auth.privileged_constants import is_admin_conferring_action
 
         assert is_admin_conferring_action("register_service") is True
         assert is_admin_conferring_action("modify_agent") is True
@@ -677,7 +677,7 @@ class TestSkillManagementNotAdminConferring:
     def test_repo_write_guard_deriver_honors_exclusion(self):
         # The privileged-write guard (repo layer) defers to the same predicate, so
         # skill scopes are not admin-conferring there either.
-        from registry.repositories.documentdb.scope_repository import _grants_admin
+        from common.scopes.documentdb import _grants_admin
 
         assert _grants_admin({"publish_skill": ["all"]}) is False
         assert _grants_admin({"modify_skill": ["all"]}) is False

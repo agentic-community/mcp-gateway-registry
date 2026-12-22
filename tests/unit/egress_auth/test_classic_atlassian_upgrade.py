@@ -17,11 +17,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import registry.api.egress_auth_routes as routes
+from common.egress_auth.schemas import StoredToken
+from common.secrets import keys
 from registry.egress_auth import oauth_engine
 from registry.egress_auth.browser_binding import new_browser_binding
-from registry.egress_auth.schemas import StoredToken
 from registry.egress_auth.service import EgressAuthService
-from registry.secrets import keys
 from registry.utils.credential_encryption import decrypt_credential, encrypt_credential
 from tests.unit.egress_auth.test_service import _InMemoryStore
 

@@ -1412,7 +1412,7 @@ class TestFederationIdConflict:
     async def test_store_synced_agents_skips_id_conflict(
         self, mock_repository, mock_server_service, mock_agent_service
     ):
-        from registry.exceptions import AssetIdConflictError
+        from common.exceptions import AssetIdConflictError
 
         mock_agent_service.register_agent = AsyncMock(
             side_effect=[

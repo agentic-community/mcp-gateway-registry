@@ -45,6 +45,8 @@ from starlette.responses import (
 )
 from starlette.routing import Route
 
+from common import url_guard
+from common.secret_key import validate_signing_secret
 from registry.auth.openapi_mcp_sync import (
     ADMISSION_HEADER,
     ENVELOPE_HEADER,
@@ -54,8 +56,6 @@ from registry.auth.openapi_mcp_sync import (
     verify_credential_envelope,
     verify_sync_token,
 )
-from registry.common.secret_key import validate_signing_secret
-from registry.utils import url_guard
 
 # Configure logging with basicConfig
 logging.basicConfig(

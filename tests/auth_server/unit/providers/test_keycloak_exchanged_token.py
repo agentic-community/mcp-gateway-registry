@@ -87,7 +87,7 @@ def _subject_token(sub: str | None = USER_SUB) -> str:
 
 
 def _make_provider():
-    from providers.keycloak import KeycloakProvider
+    from common.providers.keycloak import KeycloakProvider
 
     return KeycloakProvider(
         keycloak_url="http://keycloak:8080",
@@ -199,7 +199,7 @@ class TestSubjectBinding:
     """The exchanged token must belong to the user whose token was exchanged."""
 
     def test_different_subject_raises(self, realm_keys):
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_provider()
         private_key, jwks = realm_keys
@@ -209,7 +209,7 @@ class TestSubjectBinding:
                 _audiences(provider, token)
 
     def test_subject_token_without_sub_raises(self, realm_keys):
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_provider()
         private_key, jwks = realm_keys
@@ -221,7 +221,7 @@ class TestSubjectBinding:
                 )
 
     def test_undecodable_subject_token_raises(self, realm_keys):
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_provider()
         private_key, jwks = realm_keys
@@ -243,7 +243,7 @@ class TestClockSkew:
             assert _audiences(provider, token) == []
 
     def test_large_clock_skew_is_rejected(self, realm_keys):
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_provider()
         private_key, jwks = realm_keys
@@ -258,7 +258,7 @@ class TestVerificationFailsClosed:
 
     def test_missing_sub_raises(self, realm_keys):
         """A token without the user's subject is not a delegated token."""
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_provider()
         private_key, jwks = realm_keys
@@ -268,7 +268,7 @@ class TestVerificationFailsClosed:
                 _audiences(provider, token)
 
     def test_missing_target_audience_raises(self, realm_keys):
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_provider()
         private_key, jwks = realm_keys
@@ -278,7 +278,7 @@ class TestVerificationFailsClosed:
                 _audiences(provider, token)
 
     def test_expired_token_raises(self, realm_keys):
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_provider()
         private_key, jwks = realm_keys
@@ -288,7 +288,7 @@ class TestVerificationFailsClosed:
                 _audiences(provider, token)
 
     def test_unknown_issuer_raises(self, realm_keys):
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_provider()
         private_key, jwks = realm_keys
@@ -298,7 +298,7 @@ class TestVerificationFailsClosed:
                 _audiences(provider, token)
 
     def test_token_signed_by_another_key_raises(self, realm_keys, foreign_key):
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_provider()
         _, jwks = realm_keys

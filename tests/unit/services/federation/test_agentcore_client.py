@@ -384,7 +384,7 @@ class TestTransformA2aRecord:
 class TestTransformCustomRecord:
     """Tests for CUSTOM descriptor -> agent dict transformation."""
 
-    @patch("registry.core.config.settings")
+    @patch("common.config.settings")
     def test_basic_transform(self, mock_settings, client):
         mock_settings.registry_url = "https://my-registry.com"
         record = _custom_record()
@@ -402,7 +402,7 @@ class TestTransformCustomRecord:
         # Original URL preserved in metadata
         assert result["metadata"]["original_url"] == "https://original.example.com/api"
 
-    @patch("registry.core.config.settings")
+    @patch("common.config.settings")
     def test_no_original_url(self, mock_settings, client):
         mock_settings.registry_url = "http://localhost:8000"
         record = _custom_record()
@@ -414,7 +414,7 @@ class TestTransformCustomRecord:
 class TestTransformSkillsRecord:
     """Tests for AGENT_SKILLS descriptor -> skill dict transformation."""
 
-    @patch("registry.core.config.settings")
+    @patch("common.config.settings")
     def test_basic_transform(self, mock_settings, client):
         mock_settings.registry_url = "https://my-registry.com"
         record = _skills_record()
@@ -433,7 +433,7 @@ class TestTransformSkillsRecord:
         assert result["registry_name"] == AGENTCORE_SOURCE
         assert result["is_read_only"] is True
 
-    @patch("registry.core.config.settings")
+    @patch("common.config.settings")
     def test_empty_skill_md_content(self, mock_settings, client):
         mock_settings.registry_url = "http://localhost:8000"
         record = _skills_record()
@@ -480,7 +480,7 @@ class TestFetchAllRecords:
         ]
 
         config = AgentCoreRegistryConfig(registry_id="reg-123")
-        with patch("registry.core.config.settings") as mock_s:
+        with patch("common.config.settings") as mock_s:
             mock_s.registry_url = "http://localhost:8000"
             result = client.fetch_all_records([config])
 

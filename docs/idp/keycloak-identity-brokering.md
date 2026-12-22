@@ -36,7 +36,7 @@ This is exactly the phrase people use to describe it: *"you log in to Keycloak, 
 
 The registry's authorization is **IdP-agnostic by design.** At the point where access is decided, all it sees is a Keycloak token with a `groups` claim — a plain list of strings. It does not know or care whether a given group originated in Entra, Okta, or a native Keycloak group.
 
-Concretely, the token-handling path (`auth_server/providers/keycloak.py`) reads:
+Concretely, the token-handling path (`common/providers/keycloak.py`) reads:
 
 ```python
 "groups": claims.get("groups", []),

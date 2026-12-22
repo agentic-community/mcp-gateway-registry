@@ -654,7 +654,7 @@ CONTAINER_LOG_DIR=/app/logs
 
 #### Local Development (`settings.is_local_dev = True`)
 ```python
-# registry/core/config.py
+# common/config.py
 @property
 def is_local_dev(self) -> bool:
     return not Path("/app").exists()

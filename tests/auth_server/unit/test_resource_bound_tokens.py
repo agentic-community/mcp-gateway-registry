@@ -25,10 +25,10 @@ def _internal_auth_headers() -> dict:
     """Build an Authorization header carrying a valid internal JWT.
 
     ``/internal/tokens`` requires a Bearer JWT signed with the shared
-    SECRET_KEY (see ``registry.auth.internal.generate_internal_token``).
+    SECRET_KEY (see ``common.auth.internal.generate_internal_token``).
     Tests that POST to the endpoint must attach this header.
     """
-    from registry.auth.internal import generate_internal_token
+    from common.auth.internal import generate_internal_token
 
     token = generate_internal_token(
         subject="test-suite",
@@ -97,7 +97,7 @@ class TestAuthServerUsesSharedHelpers:
         self.server_module = server_module
 
     def test_classify_and_allow_functions_shared(self):
-        from registry.auth import resource_binding
+        from common.auth import resource_binding
 
         assert self.server_module.classify_request_url is resource_binding.classify_request_url
         assert (
@@ -177,7 +177,7 @@ class TestMintResourceBoundToken:
             "subject": "oidc-sub-uuid",
         }
         with (
-            _patch("session_store.resolve_session", AsyncMock(return_value=session)),
+            _patch("common.session.store.resolve_session", AsyncMock(return_value=session)),
             _patch(
                 "auth_server.server.map_groups_to_scopes",
                 AsyncMock(return_value=["mcp-servers/read"]),
@@ -227,18 +227,18 @@ class TestMintResourceBoundToken:
             "expires_in_hours": 1,
         }
         with (
-            patch("session_store.resolve_session", AsyncMock(return_value=session)),
+            patch("common.session.store.resolve_session", AsyncMock(return_value=session)),
             patch.object(server_module, "IDP_USER_GROUP_FALLBACK_ENABLED_PROVIDERS", ["entra"]),
             patch(
-                "mongodb_groups_enrichment.should_enrich_user_groups",
+                "auth_server.mongodb_groups_enrichment.should_enrich_user_groups",
                 wraps=should_enrich_user_groups,
             ),
             patch(
-                "mongodb_groups_enrichment.enrich_user_groups_from_mongodb",
+                "auth_server.mongodb_groups_enrichment.enrich_user_groups_from_mongodb",
                 AsyncMock(return_value=["stale-admin"]),
             ) as fallback,
             patch(
-                "registry.repositories.factory.get_scope_repository",
+                "common.scopes.factory.get_scope_repository",
                 return_value=AsyncMock(
                     get_all_group_mappings=AsyncMock(
                         return_value={"mcp-registry-admin": ["stale-admin"]}
@@ -418,7 +418,7 @@ class TestValidateEdgeEnforcement:
         ``auth_env_vars`` would try to reach JWKS in the real Cognito
         service, which is not what these tests are exercising.
         """
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         validator = module.SimplifiedCognitoValidator()
 
@@ -663,7 +663,7 @@ class TestValidateEdgeEnforcement:
 
         client, _, module = self._client_and_secret(auth_env_vars)
 
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         class _AudienceCheckingProvider:
             """Accept the token only for its expected audience, like Entra."""
@@ -870,7 +870,7 @@ class TestValidateEdgeEnforcement:
             "data": {"cognito:username": "alice", "sub": "alice"},
         }
 
-        from auth_server.providers.base import AuthProvider
+        from common.providers.base import AuthProvider
 
         class _ExternalProvider:
             recover_bearer_groups = AuthProvider.recover_bearer_groups

@@ -12,10 +12,10 @@ this module has no effect until an operator opts in.
 import logging
 import os
 
-from registry.rate_limiting.definitions_repository import DefinitionsRepository
-from registry.rate_limiting.documentdb_backend import DocumentDBRateLimiterBackend
-from registry.rate_limiting.limiter import RateLimiter
-from registry.rate_limiting.memberships_repository import MembershipsRepository
+from common.rate_limiting.definitions_repository import DefinitionsRepository
+from common.rate_limiting.documentdb_backend import DocumentDBRateLimiterBackend
+from common.rate_limiting.limiter import RateLimiter
+from common.rate_limiting.memberships_repository import MembershipsRepository
 
 # Configure logging with basicConfig
 logging.basicConfig(

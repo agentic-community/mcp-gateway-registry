@@ -18,6 +18,7 @@ import pytest
 from fastapi import HTTPException, Request
 from pydantic import ValidationError
 
+from common.config import RegistryMode
 from registry.api.search_routes import (
     AgentSearchResult,
     MatchingToolResult,
@@ -26,10 +27,10 @@ from registry.api.search_routes import (
     ServerSearchResult,
     ToolSearchResult,
     _compute_endpoint_url,
-    _user_can_access_agent,
     _user_can_access_server,
     semantic_search,
 )
+from registry.services.visibility import user_can_access_agent as _user_can_access_agent
 from tests.fixtures.factories import AgentCardFactory
 
 logger = logging.getLogger(__name__)
@@ -96,7 +97,7 @@ def mock_server_and_agent_service_db_calls():
     """
 
     # Mock get_server_info method to return server info based on path
-    async def get_server_info(path: str):
+    async def get_server_info(path: str, *, raise_on_error: bool = False):
         # Return mock server info for known paths
         if "currenttime" in path or "Time Server" in path:
             return {
@@ -122,10 +123,12 @@ def mock_server_and_agent_service_db_calls():
                 "tags": ["gateway"],
                 "num_tools": 5,
             }
+        elif "weather" in path:
+            return {"path": path, "server_name": "weather"}
         return None
 
     # Mock get_agent_info method to return agent info based on path
-    async def get_agent_info(path: str):
+    async def get_agent_info(path: str, *, raise_on_error: bool = False):
         # Return mock agent card for known paths
         from tests.fixtures.factories import AgentCardFactory
 
@@ -912,6 +915,159 @@ class TestSemanticSearchSuccess:
     """Tests for successful semantic search endpoint operations."""
 
     @pytest.mark.asyncio
+    async def test_search_omits_deleted_virtual_server(
+        self, mock_http_request, mock_search_repo, admin_user_context
+    ):
+        mock_search_repo.search = AsyncMock(
+            return_value={
+                "virtual_servers": [
+                    {"path": "/virtual/gone", "server_name": "gone", "relevance_score": 0.9},
+                    {"path": "/virtual/live", "server_name": "live", "relevance_score": 0.8},
+                ]
+            }
+        )
+        service = Mock()
+        service.get_virtual_server = AsyncMock(side_effect=[None, Mock(tool_mappings=[])])
+        with patch("registry.api.search_routes.get_virtual_server_service", return_value=service):
+            response = await semantic_search(
+                mock_http_request,
+                SemanticSearchRequest(query="test"),
+                admin_user_context,
+                mock_search_repo,
+            )
+
+        assert [hit.path for hit in response.virtual_servers] == ["/virtual/live"]
+
+    @pytest.mark.asyncio
+    async def test_search_returns_unavailable_when_source_read_fails(
+        self, mock_http_request, mock_search_repo, admin_user_context
+    ):
+        mock_search_repo.search = AsyncMock(return_value={"servers": [{"path": "/gone"}]})
+        with (
+            patch(
+                "registry.services.server_service.server_service.get_server_info",
+                new=AsyncMock(side_effect=OSError("source unavailable")),
+            ),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await semantic_search(
+                mock_http_request,
+                SemanticSearchRequest(query="test"),
+                admin_user_context,
+                mock_search_repo,
+            )
+
+        assert exc_info.value.status_code == 503
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", [RegistryMode.FULL, RegistryMode.MCP_SERVERS_ONLY])
+    async def test_search_skips_unavailable_ineligible_sources(
+        self, mode, monkeypatch, mock_http_request, mock_search_repo, mock_agent_service
+    ):
+        monkeypatch.setattr("registry.api.search_routes.settings.registry_mode", mode)
+        mock_search_repo.search = AsyncMock(
+            return_value={
+                "servers": [{"path": "/live"}, {"path": "/denied"}],
+                "tools": [
+                    {"server_path": "/denied", "tool_name": "denied"},
+                    {"server_path": "/tool-only", "tool_name": "denied"},
+                ],
+                "agents": [{"path": "/agents/unavailable"}],
+            }
+        )
+
+        async def get_server(path, *, raise_on_error=False):
+            if path == "/live":
+                return {"path": path}
+            raise OSError("server source unavailable")
+
+        mock_agent_service.get_agent_info = AsyncMock(side_effect=OSError("agent unavailable"))
+        with patch("registry.services.server_service.server_service.get_server_info", get_server):
+            response = await semantic_search(
+                mock_http_request,
+                SemanticSearchRequest(query="test"),
+                {
+                    "accessible_servers": ["/live", "/tool-only"],
+                    "accessible_agents": ["all"] if mode == RegistryMode.MCP_SERVERS_ONLY else [],
+                },
+                mock_search_repo,
+            )
+
+        assert [hit.path for hit in response.servers] == ["/live"]
+        assert response.tools == []
+        assert response.agents == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("excluded_source", ["server", "tool", "virtual"])
+    async def test_search_skips_unavailable_tag_excluded_sources(
+        self, excluded_source, monkeypatch, mock_http_request, mock_search_repo, admin_user_context
+    ):
+        monkeypatch.setattr("registry.api.search_routes.settings.registry_mode", RegistryMode.FULL)
+        results = {
+            "servers": [{"path": "/live", "tags": ["Wanted"]}],
+            "tools": [{"server_path": "/live", "tool_name": "visible"}],
+            "virtual_servers": [],
+        }
+        if excluded_source == "server":
+            results["servers"].insert(0, {"path": "/unavailable", "tags": ["other"]})
+        elif excluded_source == "tool":
+            results["tools"].insert(0, {"server_path": "/unavailable", "tool_name": "orphan"})
+        else:
+            results["virtual_servers"].append({"path": "/unavailable", "tags": ["other"]})
+        mock_search_repo.search = AsyncMock(return_value=results)
+
+        async def get_server(path, *, raise_on_error=False):
+            if path == "/live":
+                return {"path": path}
+            raise OSError("server source unavailable")
+
+        virtual_service = Mock()
+        virtual_service.get_virtual_server = AsyncMock(side_effect=OSError("virtual unavailable"))
+        with (
+            patch("registry.services.server_service.server_service.get_server_info", get_server),
+            patch(
+                "registry.api.search_routes.get_virtual_server_service",
+                return_value=virtual_service,
+            ),
+        ):
+            response = await semantic_search(
+                mock_http_request,
+                SemanticSearchRequest(query="test #wanted"),
+                admin_user_context,
+                mock_search_repo,
+            )
+
+        assert [hit.path for hit in response.servers] == ["/live"]
+        assert [hit.tool_name for hit in response.tools] == ["visible"]
+        assert response.virtual_servers == []
+
+    @pytest.mark.asyncio
+    async def test_search_matches_live_agent_tags(
+        self,
+        monkeypatch,
+        mock_http_request,
+        mock_search_repo,
+        mock_agent_service,
+        admin_user_context,
+    ):
+        monkeypatch.setattr("registry.api.search_routes.settings.registry_mode", RegistryMode.FULL)
+        mock_search_repo.search = AsyncMock(
+            return_value={"agents": [{"path": "/agents/live", "tags": ["old"]}]}
+        )
+        mock_agent_service.get_agent_info = AsyncMock(
+            return_value=AgentCardFactory(path="/agents/live", name="renamed", tags=["wanted"])
+        )
+
+        response = await semantic_search(
+            mock_http_request,
+            SemanticSearchRequest(query="test", tags=["wanted"]),
+            admin_user_context,
+            mock_search_repo,
+        )
+
+        assert [hit.agent_card["name"] for hit in response.agents] == ["renamed"]
+
+    @pytest.mark.asyncio
     async def test_semantic_search_admin_sees_all_results(
         self,
         mock_http_request,
@@ -932,7 +1088,7 @@ class TestSemanticSearchSuccess:
         request = SemanticSearchRequest(query="test query", max_results=10)
 
         # Mock agent_service.get_agent_info to be async
-        async def get_agent_side_effect(path):
+        async def get_agent_side_effect(path, *, raise_on_error=False):
             return AgentCardFactory(
                 path=path,
                 name=path.split("/")[-1],
@@ -968,7 +1124,7 @@ class TestSemanticSearchSuccess:
         # Arrange
         mock_search_repo.search = AsyncMock(return_value=sample_search_results)
 
-        async def get_agent_side_effect(path):
+        async def get_agent_side_effect(path, *, raise_on_error=False):
             return AgentCardFactory(path=path, visibility="public")
 
         mock_agent_service.get_agent_info = AsyncMock(side_effect=get_agent_side_effect)
@@ -1009,7 +1165,7 @@ class TestSemanticSearchSuccess:
             )
             return agent
 
-        async def get_agent_info_side_effect(path):
+        async def get_agent_info_side_effect(path, *, raise_on_error=False):
             if path == "/agents/code-reviewer":
                 return create_mock_agent(path, "code-reviewer", "public")
             elif path == "/agents/test-agent":
@@ -1211,7 +1367,7 @@ class TestSemanticSearchBackendUrlRedaction:
 
     @staticmethod
     def _with_gateway():
-        from registry.core.config import DeploymentMode
+        from common.config import DeploymentMode
 
         return patch(
             "registry.services.visibility.settings.deployment_mode",
@@ -1220,7 +1376,7 @@ class TestSemanticSearchBackendUrlRedaction:
 
     @staticmethod
     def _registry_only():
-        from registry.core.config import DeploymentMode
+        from common.config import DeploymentMode
 
         return patch(
             "registry.services.visibility.settings.deployment_mode",
@@ -1319,7 +1475,7 @@ class TestEndpointUrlAppendMcpPath:
 
     @staticmethod
     def _with_gateway():
-        from registry.core.config import DeploymentMode
+        from common.config import DeploymentMode
 
         return patch(
             "registry.api.search_routes.settings.deployment_mode",
@@ -1425,7 +1581,7 @@ class TestEndpointUrlAppendMcpPath:
     def root_endpoint_server_info(self):
         """get_server_info for a server registered with append_mcp_path=False."""
 
-        async def get_server_info(path: str):
+        async def get_server_info(path: str, *, raise_on_error: bool = False):
             return {"path": path, "server_name": "currenttime", "append_mcp_path": False}
 
         mock = AsyncMock(side_effect=get_server_info)
@@ -1547,7 +1703,7 @@ class TestEndpointUrlAppendMcpPath:
             "https://gw.example.com/servers/currenttime",
             "https://gw.example.com/servers/currenttime",
         ]
-        root_endpoint_server_info.assert_awaited_once_with("/servers/currenttime")
+        assert root_endpoint_server_info.await_count == 1
 
 
 # =============================================================================
@@ -1596,18 +1752,21 @@ class TestSemanticSearchErrorHandling:
         assert "temporarily unavailable" in exc_info.value.detail.lower()
 
     @pytest.mark.asyncio
-    async def test_semantic_search_handles_missing_agent_gracefully(
+    async def test_semantic_search_omits_hits_without_live_records(
         self,
         mock_http_request,
         mock_search_repo,
         mock_agent_service,
         admin_user_context,
     ):
-        """Test search handles missing agent gracefully."""
-        # Arrange
+        """An index hit cannot stand in for a deleted registry record."""
         search_results = {
-            "servers": [],
-            "tools": [],
+            "servers": [{"path": "/servers/missing", "server_name": "Missing"}],
+            "tools": [
+                {"server_path": "/servers/missing", "tool_name": "old-tool"},
+                {"server_path": "/servers/tool-only-missing", "tool_name": "old-tool"},
+                {"server_path": "/servers/currenttime", "tool_name": "get_current_time"},
+            ],
             "agents": [
                 {
                     "path": "/agents/missing",
@@ -1629,11 +1788,9 @@ class TestSemanticSearchErrorHandling:
             mock_http_request, request, admin_user_context, mock_search_repo
         )
 
-        # Assert
-        # Note: Current implementation uses fallback data from search results
-        # even when agent_service.get_agent_info returns None, so agent is included
-        assert len(response.agents) == 1
-        assert response.agents[0].agent_card["name"] == "missing-agent"
+        assert response.servers == []
+        assert [tool.tool_name for tool in response.tools] == ["get_current_time"]
+        assert response.agents == []
 
     @pytest.mark.asyncio
     async def test_semantic_search_handles_agent_without_path(
@@ -1783,51 +1940,6 @@ class TestSemanticSearchAgentFieldExtraction:
         assert response.agents[0].agent_card["skills"] == ["Skill 1", "Skill 2"]
 
     @pytest.mark.asyncio
-    async def test_semantic_search_fallback_to_search_agent_data(
-        self,
-        mock_http_request,
-        mock_search_repo,
-        mock_agent_service,
-        admin_user_context,
-    ):
-        """Test fallback to search data when agent card not found."""
-        # Arrange
-        mock_agent_service.get_agent_info = AsyncMock(return_value=None)
-
-        search_results = {
-            "servers": [],
-            "tools": [],
-            "agents": [
-                {
-                    "path": "/agents/test",
-                    "relevance_score": 0.9,
-                    "agent_card": {
-                        "name": "Test Agent",
-                        "description": "From search",
-                        "tags": ["from_card"],
-                        "skills": [{"name": "Card Skill"}],
-                        "visibility": "public",
-                    },
-                }
-            ],
-        }
-        mock_search_repo.search = AsyncMock(return_value=search_results)
-
-        request = SemanticSearchRequest(query="test")
-
-        # Act
-        response = await semantic_search(
-            mock_http_request, request, admin_user_context, mock_search_repo
-        )
-
-        # Assert
-        assert len(response.agents) == 1
-        agent = response.agents[0]
-        # Should use fallback data from agent_card in search results
-        assert agent.agent_card["tags"] == ["from_card"]
-        assert agent.agent_card["skills"] == [{"name": "Card Skill"}]
-
-    @pytest.mark.asyncio
     async def test_semantic_search_preserves_skills_structure(
         self,
         mock_http_request,
@@ -1971,7 +2083,7 @@ class TestSemanticSearchIntegration:
             )
             return agent
 
-        async def get_agent_side_effect(path):
+        async def get_agent_side_effect(path, *, raise_on_error=False):
             if path == "/agents/code-reviewer":
                 return create_mock_agent(path, "code-reviewer", "public")
             elif path == "/agents/restricted-agent":

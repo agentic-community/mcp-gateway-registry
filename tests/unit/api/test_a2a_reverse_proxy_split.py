@@ -11,8 +11,8 @@ from unittest.mock import PropertyMock, patch
 
 import pytest
 
+from common.config import settings
 from registry.api.agent_routes import _apply_a2a_reverse_proxy_split
-from registry.core.config import settings
 from registry.schemas.agent_models import AgentCard, AgentInterface
 
 

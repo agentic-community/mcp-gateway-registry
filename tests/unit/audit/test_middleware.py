@@ -10,7 +10,8 @@ from unittest.mock import MagicMock
 import pytest
 from starlette.datastructures import Headers
 
-from registry.audit import AuditLogger, AuditMiddleware
+from common.audit.service import AuditLogger
+from registry.audit import AuditMiddleware
 
 
 class MockRequest:
@@ -165,8 +166,8 @@ class TestBestEffortSessionIdentity:
     """
 
     def setup_method(self):
+        from common.config import settings
         from registry.auth.dependencies import signer
-        from registry.core.config import settings
 
         self.tmpdir = tempfile.mkdtemp()
         self.audit_logger = AuditLogger(log_dir=self.tmpdir)
@@ -279,7 +280,7 @@ class TestBestEffortSessionIdentity:
     @pytest.mark.asyncio
     async def test_fallback_anonymous_on_expired_cookie(self, monkeypatch):
         """max_age=-1 forces SignatureExpired on any cookie regardless of age."""
-        from registry.core.config import settings
+        from common.config import settings
 
         request = MockRequest(cookies={self.cookie_name: self._signed_session_id_cookie()})
 

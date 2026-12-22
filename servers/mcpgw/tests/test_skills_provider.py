@@ -19,6 +19,7 @@ from skills_fakes import (
 )
 
 MCPGW_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = MCPGW_DIR.parents[1]
 
 
 def _ctx_with_headers(
@@ -48,6 +49,7 @@ def _import_server_with_env(
 ) -> subprocess.CompletedProcess:
     """Import server.py in a fresh interpreter, because it reads env at import."""
     full_env = {**os.environ, **env}
+    full_env.pop("PYTHONPATH", None)
     full_env.pop("VIRTUAL_ENV", None)
     return subprocess.run(  # nosec B603 - fixed interpreter and test-authored code
         [sys.executable, "-c", f"import server\n{code}"],
@@ -145,6 +147,19 @@ class TestFastmcpPins:
 
 
 class TestServerWiring:
+    def test_uses_shared_network_helper_from_checkout(self):
+        result = _import_server_with_env(
+            {"MCPGW_SKILLS_EXTENSION_ENABLED": ""},
+            "from http_pool import unwrap_embedded_ipv4\n"
+            "from common.net import ip_address\n"
+            "assert unwrap_embedded_ipv4 is ip_address.unwrap_embedded_ipv4\n"
+            "print(ip_address.__file__)",
+        )
+        assert result.returncode == 0, result.stderr
+        assert Path(result.stdout.strip().splitlines()[-1]).resolve() == (
+            REPO_ROOT / "common" / "net" / "ip_address.py"
+        )
+
     def test_off_by_default(self):
         result = _import_server_with_env(
             {"MCPGW_SKILLS_EXTENSION_ENABLED": ""},

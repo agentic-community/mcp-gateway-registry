@@ -5,9 +5,10 @@ from datetime import UTC, datetime
 
 from motor.motor_asyncio import AsyncIOMotorCollection
 
+from common.storage.client import get_collection_name, get_documentdb_client
+
 from ...schemas.registry_card import RegistryCard
 from ..interfaces import RegistryCardRepositoryBase
-from .client import get_collection_name, get_documentdb_client
 
 logger = logging.getLogger(__name__)
 

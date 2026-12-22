@@ -27,18 +27,26 @@ from fastapi import (
     status,
 )
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
+
+from common.audit.request_id import sanitize_correlation_id
+from common.auth.resource_binding import normalize_request_path
+from common.config import settings
+from common.exceptions import AssetIdConflictError, UrlValidationError
+from common.log_redaction import redact_headers, redact_mapping, redact_url
+from common.request_utils import get_client_ip
+from common.url_guard import (
+    PROXY_PROFILE,
+    guarded_async_client,
+    normalize_url_identity,
+    validate_agent_url,
+)
 
 from ..audit import set_audit_action
-from ..audit.request_id import sanitize_correlation_id
 from ..auth.asset_permissions import user_has_asset_permission
 from ..auth.csrf import verify_csrf_token_flexible
 from ..auth.dependencies import nginx_proxied_auth
-from ..auth.resource_binding import normalize_request_path
-from ..common.log_redaction import redact_headers, redact_mapping, redact_url
-from ..core.config import settings
-from ..core.metrics import ASSET_ID_SUPPLIED_TOTAL
-from ..exceptions import AssetIdConflictError, UrlValidationError
+from ..observability.meters import registry_asset_id_supplied_total
 from ..repositories.factory import get_search_repository
 from ..repositories.interfaces import SearchRepositoryBase
 from ..schemas.agent_models import (
@@ -59,6 +67,7 @@ from ..schemas.duplicate_check_models import (
     AgentDuplicateCheckRequest,
     DuplicateCheckResult,
 )
+from ..schemas.rating import RatingRequest
 from ..services._asset_id import (
     InvalidAssetIdError,
     check_caller_supplied_id_allowed,
@@ -93,13 +102,6 @@ from ..utils.metadata import (
 from ..utils.metadata_limits import (
     MetadataLimitError,
     validate_metadata_limits,
-)
-from ..utils.request_utils import get_client_ip
-from ..utils.url_guard import (
-    PROXY_PROFILE,
-    guarded_async_client,
-    normalize_url_identity,
-    validate_agent_url,
 )
 from ._etag_utils import (
     parse_if_match,
@@ -270,10 +272,6 @@ async def _perform_agent_security_scan_on_registration(
             registration_type="agent",
         )
         return True  # Agent remains enabled on scan error
-
-
-class RatingRequest(BaseModel):
-    rating: int
 
 
 def _build_agent_health_urls(
@@ -1665,7 +1663,7 @@ async def register_agent(
     try:
         success = await agent_service.register_agent(agent_card)
         if success and request.id is not None:
-            ASSET_ID_SUPPLIED_TOTAL.labels(asset_type="agent").inc()
+            registry_asset_id_supplied_total.labels(asset_type="agent").inc()
     except AssetIdConflictError as e:
         logger.warning(f"Agent registration id conflict: {e}")
         return JSONResponse(
@@ -3218,12 +3216,10 @@ async def delete_agent(
             content={"detail": "Failed to delete agent"},
         )
 
-    try:
-        search_repo = get_search_repository()
-        await search_repo.remove_entity(path)
-    except Exception as e:
-        logger.warning(f"Failed to remove search index for {path}: {e}")
-
+    # The embedding is removed by agent_service.delete_agent BEFORE the document
+    # is deleted, and a failure there aborts the delete (issue #1145). No
+    # best-effort second pass here: it would swallow exactly the failure the
+    # guarded removal is designed to surface.
     logger.info(f"Agent at path '{path}' deleted by user '{user_context['username']}'")
 
     asyncio.create_task(
@@ -3437,7 +3433,7 @@ async def discover_agents_semantic(
         logger.info(f"Semantic search returned {len(accessible_results)} agents")
 
         # Increment semantic search counter (fail-silent)
-        from ..repositories.stats_repository import increment_search_counter
+        from common.storage.stats_repository import increment_search_counter
 
         await increment_search_counter()
 

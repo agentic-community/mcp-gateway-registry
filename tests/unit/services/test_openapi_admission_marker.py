@@ -15,6 +15,7 @@ from unittest.mock import (
 
 import pytest
 
+from common import url_guard
 from registry.auth.openapi_mcp_sync import (
     ADMISSION_HEADER,
     admission_marker,
@@ -26,7 +27,6 @@ from registry.services import (
     openapi_ownership,
     security_scanner,
 )
-from registry.utils import url_guard
 
 CONTAINER: str = "http://openapi-mcp:9876"
 HUB_URL: str = f"{CONTAINER}/s/weather/mcp"

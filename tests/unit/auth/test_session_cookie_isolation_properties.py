@@ -26,15 +26,15 @@ from starlette.requests import (
 )
 from starlette.types import Scope
 
+from common.config import settings as registry_settings
+from common.session_cookie import (
+    join_cookie_fields,
+    single_session_cookie,
+)
 from registry.auth.session_cookie import (
     SessionCookieIsolationMiddleware,
     request_session_cookie,
 )
-from registry.common.session_cookie import (
-    join_cookie_fields,
-    single_session_cookie,
-)
-from registry.core.config import settings as registry_settings
 
 pytestmark = [pytest.mark.unit, pytest.mark.auth]
 

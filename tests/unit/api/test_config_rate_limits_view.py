@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from registry.rate_limiting.models import RateLimitDefinition
+from common.rate_limiting.models import RateLimitDefinition
 
 
 async def _build_group(definitions):
@@ -18,11 +18,11 @@ async def _build_group(definitions):
 
     with (
         patch(
-            "registry.rate_limiting.definitions_repository.DefinitionsRepository.list_all",
+            "common.rate_limiting.definitions_repository.DefinitionsRepository.list_all",
             new=AsyncMock(return_value=definitions),
         ),
         patch(
-            "registry.rate_limiting.definitions_repository.DefinitionsRepository._get_collection",
+            "common.rate_limiting.definitions_repository.DefinitionsRepository._get_collection",
             new=AsyncMock(),
         ),
     ):
@@ -98,11 +98,11 @@ class TestRateLimitDefinitionsGroup:
 
         with (
             patch(
-                "registry.rate_limiting.definitions_repository.DefinitionsRepository.list_all",
+                "common.rate_limiting.definitions_repository.DefinitionsRepository.list_all",
                 new=AsyncMock(side_effect=RuntimeError("db down")),
             ),
             patch(
-                "registry.rate_limiting.definitions_repository.DefinitionsRepository._get_collection",
+                "common.rate_limiting.definitions_repository.DefinitionsRepository._get_collection",
                 new=AsyncMock(),
             ),
         ):

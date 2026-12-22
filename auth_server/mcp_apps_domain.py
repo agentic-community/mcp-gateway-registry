@@ -20,11 +20,11 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-from registry.common.mcp_apps_ui_domain import (
+from common.mcp_apps_ui_domain import (
     CLAUDE_UI_DOMAIN_SUFFIX,
     claude_ui_domain,  # noqa: F401 - re-exported for server.py
 )
-from registry.common.request_origin import origin_of_url
+from common.request_origin import origin_of_url
 
 logger = logging.getLogger(__name__)
 

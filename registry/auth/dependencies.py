@@ -4,18 +4,17 @@ from typing import Annotated, Any
 from fastapi import Depends, Header, HTTPException, Request, status
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
-from ..common.log_redaction import redact_headers, redact_mapping
-from ..core.config import settings
-from ..egress_auth.session_vault_user import session_vault_user_id
-from .access_resolver import (
-    get_user_accessible_tools,  # noqa: F401 - re-exported for external callers
-    resolve_scope_access,
-)
+from common.auth.privileged_constants import is_admin_conferring_action
+from common.config import settings
+from common.egress_auth.session_vault_user import session_vault_user_id
+from common.log_redaction import redact_headers, redact_mapping
+from common.scopes.access import resolve_scope_access
+from common.session.store import resolve_session as _store_resolve_session
+
 from .asset_permissions import (
     accessible_resources_for,
     grant_list_allows,
 )
-from .privileged_constants import ADMIN_ACTION_PREFIXES, is_admin_conferring_action
 from .proxied_token import (
     _api_auth_request_enabled,
     verify_registry_ui_token,
@@ -24,7 +23,6 @@ from .session_cookie import (
     SessionCookie,
     request_session_cookie,
 )
-from .session_store import resolve_session as _store_resolve_session
 
 logger = logging.getLogger(__name__)
 
@@ -118,33 +116,13 @@ async def get_user_session_data(
     return data
 
 
-# Global scopes configuration - will be loaded during app startup
-SCOPES_CONFIG: dict[str, Any] = {}
-
-
 async def reload_scopes_from_repository():
-    """
-    Async function to reload scopes from repository during app startup.
-    Uses shared scopes loader from common module.
-    """
-    global SCOPES_CONFIG
+    """Check the scope store at startup without retaining a snapshot."""
 
     try:
-        from ..common.scopes_loader import reload_scopes_config
+        from common.scopes.loader import reload_scopes_config
 
-        config = await reload_scopes_config()
-
-        SCOPES_CONFIG.clear()
-        SCOPES_CONFIG.update(config)
-
-        group_mappings = config.get("group_mappings", {})
-        ui_scopes = config.get("UI-Scopes", {})
-        scope_defs = len([k for k in config.keys() if k not in ["group_mappings", "UI-Scopes"]])
-
-        logger.info(
-            f"Loaded scopes configuration: {len(group_mappings)} group mappings, "
-            f"{scope_defs} scope definitions, {len(ui_scopes)} UI scopes"
-        )
+        await reload_scopes_config()
 
     except Exception as e:
         logger.error(f"Failed to reload scopes from repository: {e}", exc_info=True)
@@ -159,14 +137,19 @@ async def map_cognito_groups_to_scopes(groups: list[str]) -> list[str]:
 
     Returns:
         List of MCP scopes
-    """
-    from ..repositories.factory import get_scope_repository
 
-    scope_repo = get_scope_repository()
+    Raises:
+        HTTPException: The live mappings could not be read (403).
+    """
+    from common.scopes.factory import get_scope_repository
 
     # Single read of all scope->groups mappings, then invert in memory.
     # Avoids one find() per group on this hot auth path.
-    all_mappings = await scope_repo.get_all_group_mappings()
+    try:
+        all_mappings = await get_scope_repository().get_all_group_mappings()
+    except Exception as exc:
+        logger.error("Failed to read group mappings", exc_info=True)
+        raise HTTPException(status_code=403, detail="Scope authorization unavailable") from exc
     group_to_scopes: dict[str, list[str]] = {}
     for scope_name, mapped_groups in all_mappings.items():
         for mapped_group in mapped_groups:
@@ -245,7 +228,7 @@ async def get_ui_permissions_for_user(user_scopes: list[str]) -> dict[str, list[
         Dict mapping UI actions to lists of services they can perform the action on
         Example: {'list_service': ['mcpgw', 'auth_server'], 'toggle_service': ['mcpgw']}
     """
-    from ..repositories.factory import get_scope_repository
+    from common.scopes.factory import get_scope_repository
 
     scope_repo = get_scope_repository()
 
@@ -408,7 +391,7 @@ async def get_servers_for_scope(scope: str) -> list[str]:
     Returns:
         List of server names the scope grants access to
     """
-    from ..repositories.factory import get_scope_repository
+    from common.scopes.factory import get_scope_repository
 
     scope_repo = get_scope_repository()
     scope_config = await scope_repo.get_server_scopes(scope)
@@ -444,15 +427,6 @@ async def user_has_wildcard_access(user_scopes: list[str]) -> bool:
             return True
 
     return False
-
-
-# Prefixes for mutating (management) UI-Scopes actions; single source of truth
-# in registry/auth/privileged_constants.py so the scope-service / scope-repo
-# privileged-write guard cannot drift out of sync with this admin-derivation
-# rule. Module-level alias kept for backwards compatibility with existing
-# references and tests.
-# Reference: scripts/registry-admins.json for the complete admin permissions set.
-_ADMIN_ACTION_PREFIXES: tuple[str, ...] = ADMIN_ACTION_PREFIXES
 
 
 def _user_is_admin(
@@ -498,7 +472,7 @@ async def get_user_accessible_servers(user_scopes: list[str]) -> list[str]:
     Thin wrapper around `resolve_scope_access` to preserve the historical
     signature used by `user_can_access_server`, tests, and CLI tooling.
     The heavy lifting (scope repo walk, wildcard handling, fail-closed
-    semantics) lives in `registry.auth.access_resolver`.
+    semantics) lives in `common.scopes.access`.
 
     Args:
         user_scopes: List of user's scopes
@@ -672,6 +646,7 @@ async def _resolve_context_from_groups(
     client_id: str = "",
     egress_user: str = "",
     email: str = "",
+    named_api_key: bool = False,
 ) -> dict[str, Any]:
     """Derive the canonical user_context from groups, server-side.
 
@@ -682,6 +657,9 @@ async def _resolve_context_from_groups(
     they were authenticated (guards #933).
     """
     scopes = await map_cognito_groups_to_scopes(groups)
+    if named_api_key and not scopes:
+        # A named key may have lost its grants since the auth server signed the hop.
+        raise HTTPException(status_code=403, detail="API key has no scopes")
     logger.info(f"User {username} with {len(groups)} groups mapped to {len(scopes)} scopes")
     if not groups:
         logger.warning(
@@ -760,6 +738,7 @@ async def _context_from_internal_token(
         egress_user=claims.get("egress_user") or "",
         # Human-readable email for audit records when the claim carries it.
         email=claims.get("email") or "",
+        named_api_key=claims.get("named_api_key") is True,
     )
 
 
@@ -837,7 +816,9 @@ async def browser_session_context(
         return None
     try:
         return await enhanced_auth(request, session)
-    except HTTPException:
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_401_UNAUTHORIZED:
+            raise
         return None
 
 

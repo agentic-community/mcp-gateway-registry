@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from registry.audit.models import (
+from common.audit.models import (
     IDENTITY_CLAIM_FIELDS,
     Identity,
     IdentityClaims,

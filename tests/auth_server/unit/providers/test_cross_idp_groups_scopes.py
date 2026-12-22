@@ -17,13 +17,13 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 
-from auth_server.providers.auth0 import Auth0Provider
-from auth_server.providers.base import AuthProvider
-from auth_server.providers.cognito import CognitoProvider
-from auth_server.providers.entra import EntraIdProvider
-from auth_server.providers.keycloak import KeycloakProvider
-from auth_server.providers.okta import OktaProvider
-from auth_server.providers.pingfederate import PingFederateProvider
+from common.providers.auth0 import Auth0Provider
+from common.providers.base import AuthProvider
+from common.providers.cognito import CognitoProvider
+from common.providers.entra import EntraIdProvider
+from common.providers.keycloak import KeycloakProvider
+from common.providers.okta import OktaProvider
+from common.providers.pingfederate import PingFederateProvider
 
 pytestmark = [pytest.mark.unit, pytest.mark.auth]
 

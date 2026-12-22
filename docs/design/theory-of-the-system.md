@@ -121,7 +121,7 @@ registry only (discovery/governance, no data-plane) is a deliberate config choic
 emergent behavior.
 
 - **Precision (verified — corrects a common mislabel):** the master switch is **`DEPLOYMENT_MODE`**
-  (`WITH_GATEWAY` / `REGISTRY_ONLY`) in [`registry/core/config.py`](../../registry/core/config.py),
+  (`WITH_GATEWAY` / `REGISTRY_ONLY`) in [`common/config.py`](../../common/config.py),
   which gates nginx updates and even the UI title. This is *distinct* from **`REGISTRY_MODE`**
   (`FULL` / `SKILLS_ONLY` / `MCP_SERVERS_ONLY` / `AGENTS_ONLY`), which controls *which entity-type
   features/tabs* are enabled (enforced by [`registry/middleware/mode_filter.py`](../../registry/middleware/mode_filter.py)).
@@ -174,7 +174,7 @@ them. Group-to-scope mapping lives in the database, not in provider-specific cod
 
 - **Precision (verified — corrects an overstatement):** this is **not** generic "point at any OIDC
   issuer" discovery. Each provider is a hand-written class in
-  [`auth_server/providers/`](../../auth_server/providers) selected by a factory; **adding a new
+  [`common/providers/`](../../auth_server/providers) selected by a factory; **adding a new
   provider requires writing a new provider class**
   ([`docs/design/idp-provider-support.md`](idp-provider-support.md): "Create Provider Class / Create
   IAM Manager / Update Factory"). Some providers resolve endpoints via
@@ -196,7 +196,7 @@ pointing at that metadata.
 - **Why:** MCP clients (coding assistants) rely on this discovery handshake to connect without
   hand-configured client IDs. Tracking the spec is what makes one-command assistant integration
   possible.
-- **In code:** [`registry/auth/oauth_metadata.py`](../../registry/auth/oauth_metadata.py) defines
+- **In code:** [`common/auth/oauth_metadata.py`](../../common/auth/oauth_metadata.py) defines
   the PRM path; a dedicated [`registry/middleware/mcp_www_authenticate.py`](../../registry/middleware/mcp_www_authenticate.py)
   attaches the header ("RFC 9728 §5.1"), with matching RFC citations in the nginx config generator.
 - **If violated:** dropping the discovery header silently breaks the zero-config assistant
@@ -238,7 +238,7 @@ A half-page map of which directory owns which invariant.
 | Directory | Owns | Notable contents |
 |---|---|---|
 | [`registry/`](../../registry) | The control plane: registration, search, access control, audit, health, config, all entity types. | `api/` (route handlers per entity type + `search_routes.py`, `custom_type_routes.py`), `services/` (`registration_gate_service.py`, `webhook_service.py`, `federation/`), `repositories/` (storage-agnostic data access), `auth/` (`oauth_metadata.py`, `internal.py`), `egress_auth/`, `search/` + `embeddings/`, `middleware/` (`mode_filter.py`, `mcp_www_authenticate.py`), `audit/`. |
-| [`auth_server/`](../../auth_server) | The single `/validate` chokepoint; per-provider IdP classes; session store; group→scope enrichment. | `providers/{keycloak,cognito,entra,okta,auth0,pingfederate}.py`, `factory.py`, `session_store.py` |
+| [`auth_server/`](../../auth_server) | The single `/validate` chokepoint; per-provider IdP classes; group→scope enrichment. Writes the OAuth session store (`common/session/store.py`). | `providers/{keycloak,cognito,entra,okta,auth0,pingfederate}.py`, `factory.py` |
 | [`frontend/`](../../frontend) | React/TypeScript admin UI. | `src/` |
 | [`cli/`](../../cli) | Command-line client + service management. | |
 | [`docker/`](../../docker) | The gateway data plane: nginx templates + Lua (`virtual_router.lua`, `agent_card_rewrite.lua`). | `lua/`, `nginx_rev_proxy_*.conf` |

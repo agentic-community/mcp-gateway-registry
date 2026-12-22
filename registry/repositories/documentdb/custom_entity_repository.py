@@ -18,10 +18,12 @@ from motor.motor_asyncio import AsyncIOMotorCollection
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
+from common.storage.client import get_collection_name, get_documentdb_client
+
 from ...schemas.custom_entity_models import CustomEntityRecord
 from ..interfaces import CustomEntityRepositoryBase
 from ._identity_url_sidecar import ensure_is_proxied_index
-from .client import get_collection_name, get_documentdb_client
+from ._proxied_query import query_proxied
 
 # Configure logging
 logging.basicConfig(
@@ -104,17 +106,12 @@ class DocumentDBCustomEntityRepository(CustomEntityRepositoryBase):
             "proxy_disabled_reason": 1,
             "sync_metadata": 1,
         }
-        try:
-            collection = await self._get_collection()
-            cursor = collection.find({"is_proxied": True}, projection)
-            rows = []
-            async for doc in cursor:
-                doc["path"] = doc.pop("_id")
-                rows.append(doc)
-            return rows
-        except Exception as e:
-            logger.error(f"Error listing proxied custom records: {e}", exc_info=True)
-            return []
+        return await query_proxied(
+            get_collection=self._get_collection,
+            projection=projection,
+            logger=logger,
+            label="custom records",
+        )
 
     async def create(
         self,

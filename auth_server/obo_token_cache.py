@@ -60,12 +60,12 @@ except ImportError:
         obo_exchange,
     )
     from auth_server.observability import meters
-from registry.egress_auth.schemas import StoredToken
-from registry.secrets.interfaces import SecretStoreBase, SecretStoreError
-from registry.secrets.keys import EGRESS_PURPOSE
+from common.egress_auth.schemas import StoredToken
+from common.secrets.interfaces import SecretStoreBase, SecretStoreError
+from common.secrets.keys import EGRESS_PURPOSE
 
 if TYPE_CHECKING:
-    from registry.egress_auth.service import LeaseManager
+    from common.egress_auth.lease import LeaseManager
 
 logger = logging.getLogger(__name__)
 

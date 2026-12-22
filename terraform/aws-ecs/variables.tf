@@ -623,7 +623,7 @@ variable "documentdb_replica_count" {
 variable "storage_backend" {
   description = <<-DESC
     Storage backend selection. Must match the Python-side allowlist in
-    registry/core/config.py ALLOWED_STORAGE_BACKENDS (issue #954). Accepted
+    common/config.py ALLOWED_STORAGE_BACKENDS (issue #954). Accepted
     values:
       "documentdb"    - Provision AWS DocumentDB cluster in this Terraform
                         state and use SCRAM-SHA-1 auth.
@@ -2362,7 +2362,7 @@ variable "registry_extra_env" {
   }
 
   # Forward-proxy egress: NO_PROXY must exclude the cloud credential endpoints.
-  # Mirrors the startup check in registry/utils/url_guard.py and the Helm chart
+  # Mirrors the startup check in common/url_guard.py and the Helm chart
   # guard, so a bad combination fails at plan time instead of as a crash-looping
   # task. Setting HTTP_PROXY re-points every proxy-aware SDK in the task, so the
   # AWS SDK would send IAM credential requests to the forward proxy, over plain
@@ -2424,7 +2424,7 @@ variable "auth_server_extra_env" {
   }
 
   # Forward-proxy egress: NO_PROXY must exclude the cloud credential endpoints.
-  # Mirrors the startup check in registry/utils/url_guard.py and the Helm chart
+  # Mirrors the startup check in common/url_guard.py and the Helm chart
   # guard, so a bad combination fails at plan time instead of as a crash-looping
   # task. Setting HTTP_PROXY re-points every proxy-aware SDK in the task, so the
   # AWS SDK would send IAM credential requests to the forward proxy, over plain

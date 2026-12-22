@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from registry.core.config import (
+from common.config import (
     KEYCLOAK_UPGRADE_GUIDE,
     print_keycloak_registration_upgrade_banner,
 )

@@ -14,7 +14,7 @@ from fastapi import status
 from fastapi.testclient import TestClient
 
 import registry.main as registry_main
-from registry.core.config import settings
+from common.config import settings
 from registry.main import app
 from registry.utils import branding_files
 from registry.utils.branding_files import BRANDING_SVG_CSP, MAX_BRANDING_FILE_BYTES

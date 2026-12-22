@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from registry.common.secret_key import (
+from common.secret_key import (
     MIN_SECRET_KEY_LENGTH,
     validate_secret_key,
     validate_signing_secret,
@@ -23,11 +23,11 @@ _MARKER_SECRET_NAME: str = "AUTH_SERVER_NGINX_MARKER_SECRET"
 # Provider modules that historically carried the "development-secret-key"
 # default. They must now read SECRET_KEY without a fallback.
 _PROVIDER_MODULES: tuple[str, ...] = (
-    "auth_server/providers/keycloak.py",
-    "auth_server/providers/okta.py",
-    "auth_server/providers/auth0.py",
-    "auth_server/providers/entra.py",
-    "auth_server/providers/pingfederate.py",
+    "common/providers/keycloak.py",
+    "common/providers/okta.py",
+    "common/providers/auth0.py",
+    "common/providers/entra.py",
+    "common/providers/pingfederate.py",
 )
 
 _REPO_ROOT: Path = Path(__file__).resolve().parents[3]

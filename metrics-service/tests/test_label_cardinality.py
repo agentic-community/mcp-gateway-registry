@@ -123,7 +123,7 @@ class TestCardinalityLimiterCap:
 
     def test_semantics_match_registry_sibling_limiter(self):
         # This limiter is an intentional sibling of
-        # registry/observability/label_bounding.py::LabelCardinalityLimiter,
+        # common/observability/label_bounding.py::LabelCardinalityLimiter,
         # duplicated across the metrics-service deployable boundary (that service
         # cannot import `registry`). The charset, sentinels, and default length
         # MUST stay in sync between the two. These literal pins fail loudly if

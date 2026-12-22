@@ -38,17 +38,17 @@ class TestResolveCognitoDomainPrefix:
 
     @pytest.mark.parametrize("configured", [None, "", "  ", "auto", "AUTO"])
     def test_derives_prefix_when_unset_empty_or_auto(self, configured):
-        from auth_server.providers.cognito import resolve_cognito_domain_prefix
+        from common.providers.cognito import resolve_cognito_domain_prefix
 
         assert resolve_cognito_domain_prefix(configured, POOL_ID) == DERIVED_PREFIX
 
     def test_returns_configured_prefix_unchanged(self):
-        from auth_server.providers.cognito import resolve_cognito_domain_prefix
+        from common.providers.cognito import resolve_cognito_domain_prefix
 
         assert resolve_cognito_domain_prefix("mcp-gw-123", POOL_ID) == "mcp-gw-123"
 
     def test_returns_empty_when_nothing_to_derive_from(self):
-        from auth_server.providers.cognito import resolve_cognito_domain_prefix
+        from common.providers.cognito import resolve_cognito_domain_prefix
 
         assert resolve_cognito_domain_prefix("", "") == ""
 
@@ -58,7 +58,7 @@ class TestCognitoProviderDomain:
 
     @pytest.mark.parametrize("configured", [None, "", "auto"])
     def test_auto_and_empty_derive_from_pool_id(self, configured):
-        from auth_server.providers.cognito import CognitoProvider
+        from common.providers.cognito import CognitoProvider
 
         provider = CognitoProvider(
             user_pool_id=POOL_ID,

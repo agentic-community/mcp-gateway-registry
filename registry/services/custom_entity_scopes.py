@@ -15,7 +15,7 @@ The scope set per type ``<type>`` is exactly:
 
 The mutating three match ``ADMIN_ACTION_PREFIXES`` but are intentionally
 EXCLUDED from the admin-derivation rule by ``is_admin_conferring_action`` in
-``registry.auth.privileged_constants``. That module owns the single copy of the
+``common.auth.privileged_constants``. That module owns the single copy of the
 exclusion regex (the security boundary), so this module does not redefine it.
 """
 

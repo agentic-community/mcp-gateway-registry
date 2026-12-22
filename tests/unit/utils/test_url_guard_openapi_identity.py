@@ -5,8 +5,8 @@ from unittest.mock import patch
 
 import pytest
 
-from registry.exceptions import UrlValidationError
-from registry.utils import url_guard
+from common import url_guard
+from common.exceptions import UrlValidationError
 
 CONTAINER: str = "http://openapi-mcp:9876"
 

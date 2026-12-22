@@ -265,7 +265,7 @@ class TestOwnerAndQueries:
         assert scope_repo.list_scope_names.await_count == 2
 
     async def test_index_matches_full_scan(self, patched_sources):
-        from registry.common.tool_grants import server_names_match
+        from common.tool_grants import server_names_match
 
         groups = await tool_access_service._load_groups()
         for path in (DOCS_PATH, VIRTUAL_PATH, "/elsewhere/", "*"):

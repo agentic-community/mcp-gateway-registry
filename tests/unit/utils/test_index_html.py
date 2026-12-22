@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 import registry.main as registry_main
-from registry.core.config import settings
+from common.config import settings
 from registry.utils import index_html
 from registry.utils.index_html import (
     MAX_TEMPLATE_CHARS,

@@ -10,8 +10,8 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from registry.utils import url_guard
-from registry.utils.url_guard import (
+from common import url_guard
+from common.url_guard import (
     CREDENTIALED_OAUTH_PROFILE,
     PROXY_PROFILE,
     GuardedAsyncTransport,
@@ -103,7 +103,7 @@ async def test_no_default_auth_header():
 async def test_no_cookie_persistence_uses_no_store_jar():
     # Cookies are never stored (a no-store jar), so a Set-Cookie can never be
     # replayed onto a later OR concurrent request sharing the pooled client.
-    from registry.utils.url_guard import NoStoreCookieJar
+    from common.url_guard import NoStoreCookieJar
 
     for client in (
         shared_plain_async_client(),
@@ -205,7 +205,7 @@ async def test_pinning_coalesces_hostnames_sharing_an_ip(monkeypatch):
     # acceptable here (both hostnames resolving to one IP means one TLS terminator
     # legitimately serves both, so no credential reaches a new party), but it is NOT
     # "cert identity is unaffected". See the coalescing NOTE in url_guard.
-    from registry.utils import url_guard as ug
+    from common import url_guard as ug
 
     async def _fake_resolve(hostname, port, allowlist, *, allow_private=False):
         return ["203.0.113.7"]  # one shared public IP for every hostname

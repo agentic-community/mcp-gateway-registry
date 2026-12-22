@@ -21,10 +21,10 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi.testclient import TestClient
 
+from common.config import settings
 from registry.api.federation_routes import _get_federation_repo
 from registry.auth.csrf import generate_csrf_token
 from registry.auth.dependencies import nginx_proxied_auth
-from registry.core.config import settings
 from registry.main import app
 
 # Fixed opaque session id the cookie resolves to for the whole module.

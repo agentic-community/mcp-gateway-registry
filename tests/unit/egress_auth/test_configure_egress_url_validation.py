@@ -14,8 +14,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 import registry.api.egress_auth_routes as routes
+from common.egress_auth.schemas import TokenEndpointAuthStyle
 from registry.egress_auth import providers
-from registry.egress_auth.schemas import TokenEndpointAuthStyle
 from tests.unit.egress_auth.dcr_fixtures import (
     DCR_TEST_DEFAULT_SCOPES,
     DCR_TEST_PROVIDER,

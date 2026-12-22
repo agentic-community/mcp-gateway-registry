@@ -17,7 +17,7 @@ class TestReachabilitySsrfGuard:
 
     def test_private_ip_reported_unreachable_not_fetched(self):
         """A host resolving to a private IP is reported unreachable, not fetched."""
-        with patch("registry.utils.url_guard.socket.getaddrinfo") as mock_resolve:
+        with patch("common.url_guard.socket.getaddrinfo") as mock_resolve:
             mock_resolve.return_value = [(None, None, None, None, ("10.0.0.5", 443))]
 
             reachable, error = _check_endpoint_reachability("https://evil.example")
@@ -34,10 +34,10 @@ class TestReachabilitySsrfGuard:
 
     def test_public_host_uses_guarded_client(self):
         """A public host resolves and is probed through the guarded client."""
-        with patch("registry.utils.url_guard.socket.getaddrinfo") as mock_resolve:
+        with patch("common.url_guard.socket.getaddrinfo") as mock_resolve:
             mock_resolve.return_value = [(None, None, None, None, ("140.82.112.3", 443))]
 
-            with patch("registry.utils.url_guard.guarded_client") as mock_client_factory:
+            with patch("common.url_guard.guarded_client") as mock_client_factory:
                 mock_client = mock_client_factory.return_value.__enter__.return_value
                 mock_client.get.return_value.status_code = 200
 
@@ -58,10 +58,10 @@ class TestReachabilityProbesTheOrigin:
     """
 
     def test_path_carrying_url_is_probed_at_its_origin(self):
-        with patch("registry.utils.url_guard.socket.getaddrinfo") as mock_resolve:
+        with patch("common.url_guard.socket.getaddrinfo") as mock_resolve:
             mock_resolve.return_value = [(None, None, None, None, ("140.82.112.3", 443))]
 
-            with patch("registry.utils.url_guard.guarded_client") as mock_client_factory:
+            with patch("common.url_guard.guarded_client") as mock_client_factory:
                 mock_client = mock_client_factory.return_value.__enter__.return_value
                 mock_client.get.return_value.status_code = 200
 
@@ -75,10 +75,10 @@ class TestReachabilityProbesTheOrigin:
 
     def test_path_less_url_probe_is_unchanged(self):
         """Both spellings coincide for a path-less url, which is why this went unnoticed."""
-        with patch("registry.utils.url_guard.socket.getaddrinfo") as mock_resolve:
+        with patch("common.url_guard.socket.getaddrinfo") as mock_resolve:
             mock_resolve.return_value = [(None, None, None, None, ("140.82.112.3", 9000))]
 
-            with patch("registry.utils.url_guard.guarded_client") as mock_client_factory:
+            with patch("common.url_guard.guarded_client") as mock_client_factory:
                 mock_client = mock_client_factory.return_value.__enter__.return_value
                 mock_client.get.return_value.status_code = 200
 

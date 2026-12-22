@@ -62,9 +62,13 @@ COPY --from=builder /app/.venv /app/.venv
 COPY docker/auth-entrypoint.sh /app/auth-entrypoint.sh
 RUN chmod +x /app/auth-entrypoint.sh
 
-# Now copy the actual application code (this layer changes frequently but deps are cached above)
-COPY auth_server/ /app/
-COPY registry/ /app/registry/
+# Now copy the actual application code (this layer changes frequently but deps
+# are cached above). The package layout is preserved -- /app/auth_server and
+# /app/common are imported as packages (uvicorn auth_server.server:app with
+# WORKDIR /app). The registry tree is deliberately NOT copied: everything the
+# auth-server shares with it lives in common/.
+COPY auth_server/ /app/auth_server/
+COPY common/      /app/common/
 
 # Create logs and certs directories.
 # /app/logs is kept for audit logs; application logs now go to

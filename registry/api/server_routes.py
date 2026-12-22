@@ -21,8 +21,13 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
+from common.audit.request_id import sanitize_correlation_id
+from common.auth.internal import validate_internal_auth
+from common.config import DeploymentMode, settings
+from common.exceptions import UrlValidationError
+from common.log_redaction import redact_mapping, redact_url
+
 from ..audit import set_audit_action
-from ..audit.request_id import sanitize_correlation_id
 from ..auth.asset_permissions import (
     VIEW_ALL_CONNECT_CONFIG_DENIED,
     can_view_all,
@@ -34,23 +39,20 @@ from ..auth.csrf import (
     verify_csrf_token_header_only,
 )
 from ..auth.dependencies import enhanced_auth, nginx_proxied_auth
-from ..auth.internal import validate_internal_auth
 from ..auth.session_cookie import (
     SessionCookie,
     request_session_cookie,
 )
 from ..auth.tool_filter import filter_tools_for_user
-from ..common.log_redaction import redact_mapping, redact_url
 from ..constants import VALID_AUTH_SCHEMES, DeploymentType, HealthStatus
-from ..core.config import DeploymentMode, settings
 from ..core.mcp_apps import count_mcp_app_tools
-from ..core.metrics import ASSET_ID_SUPPLIED_TOTAL
 from ..core.schemas import (
     AuthCredentialUpdateRequest,
     OAuthBackendConfigRequest,
     OAuthDiscoveryConfigRequest,
 )
-from ..exceptions import UrlValidationError
+from ..observability.meters import registry_asset_id_supplied_total
+from ..schemas.rating import RatingRequest
 from ..schemas.registry_card import LifecycleStatus
 from ..schemas.server_update_models import (
     SERVER_REGISTRANT_ONLY_FIELDS,
@@ -110,10 +112,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-class RatingRequest(BaseModel):
-    rating: int
-
-
 # Templates
 templates = Jinja2Templates(directory=settings.templates_dir)
 
@@ -162,8 +160,8 @@ def _scan_destination_is_safe(
         True only if every configured destination passes the PROXY_PROFILE
         SSRF guard. False (deny) on any validation failure or ambiguity.
     """
-    from ..exceptions import UrlValidationError
-    from ..utils.url_guard import PROXY_PROFILE, validate_url
+    from common.exceptions import UrlValidationError
+    from common.url_guard import PROXY_PROFILE, validate_url
 
     destinations = [
         server_info.get("proxy_pass_url"),
@@ -2215,7 +2213,7 @@ async def register_service(
         )
     if id is not None:
         logger.info(f"Honoring caller-supplied id for server '{name}'")
-        ASSET_ID_SUPPLIED_TOTAL.labels(asset_type="server").inc()
+        registry_asset_id_supplied_total.labels(asset_type="server").inc()
 
     server_entry: dict[str, Any] = {
         "id": resolved_id,
@@ -2871,18 +2869,9 @@ async def internal_remove_service(
             },
         )
 
-    logger.debug("INTERNAL REMOVE: Service removed successfully, updating search index")
-
-    # Remove from DocumentDB search index
-    try:
-        from ..repositories.factory import get_search_repository
-
-        search_repo = get_search_repository()
-        await search_repo.remove_entity(service_path)
-    except Exception as e:
-        logger.warning(f"Failed to remove search index for {service_path}: {e}")
-
-    logger.debug("INTERNAL REMOVE: Regenerating Nginx configuration")
+    # server_service.remove_server already removed the embedding before deleting
+    # the document, aborting the delete if that failed (issue #1145).
+    logger.debug("INTERNAL REMOVE: Service removed successfully, regenerating Nginx configuration")
 
     # Flush nginx config immediately (delete must take effect before response)
     from ..core.nginx_service import nginx_reload_scheduler
@@ -4327,7 +4316,12 @@ async def _list_groups_impl(
                 result["scopes_error"] = "Failed to list scopes groups"
 
         # Find synchronized and out-of-sync groups
-        if include_idp and include_scopes:
+        if (
+            include_idp
+            and include_scopes
+            and "keycloak_error" not in result
+            and "scopes_error" not in result
+        ):
             result["synchronized"] = list(idp_group_names & scopes_group_names)
             result["keycloak_only"] = list(idp_group_names - scopes_group_names)
             result["scopes_only"] = list(scopes_group_names - idp_group_names)
@@ -4430,10 +4424,9 @@ async def generate_user_token(
                     detail="resource must include both 'type' and 'id' fields",
                 )
 
-            from ..auth.resource_binding import (
-                RESOURCE_TYPES,
-                validate_user_can_bind_resource,
-            )
+            from common.auth.resource_binding import RESOURCE_TYPES
+
+            from ..auth.resource_bind_check import validate_user_can_bind_resource
 
             if resource_type not in RESOURCE_TYPES:
                 raise HTTPException(
@@ -4567,8 +4560,8 @@ async def generate_user_token(
 
         # Call auth server internal API. The /internal/tokens endpoint is
         # only reachable to callers by signing a short-lived internal JWT (see
-        # registry/auth/internal.py for the token contract).
-        from ..auth.internal import generate_internal_token
+        # common/auth/internal.py for the token contract).
+        from common.auth.internal import generate_internal_token
 
         internal_token = generate_internal_token(
             subject="registry-service",
@@ -4644,7 +4637,7 @@ async def generate_user_token(
                             ),
                             headers={"Connection": "close"},
                         )
-                    from ..auth.resource_binding import TOKEN_KIND_CLAIM, TokenKind
+                    from common.auth.resource_binding import TOKEN_KIND_CLAIM, TokenKind
 
                     returned_kind = unverified_claims.get(TOKEN_KIND_CLAIM)
                     if returned_kind != TokenKind.RESOURCE:
@@ -4975,7 +4968,7 @@ async def register_service_api(
         )
     if id is not None:
         logger.info(f"Honoring caller-supplied id for server '{name}'")
-        ASSET_ID_SUPPLIED_TOTAL.labels(asset_type="server").inc()
+        registry_asset_id_supplied_total.labels(asset_type="server").inc()
 
     server_entry: dict[str, Any] = {
         "id": resolved_id,
@@ -5574,8 +5567,8 @@ async def put_server_oauth_config(
             status_code=400,
             content={"error": "token_url and client_id are required"},
         )
-    from ..exceptions import UrlValidationError
-    from ..utils.url_guard import CREDENTIALED_OAUTH_PROFILE, validate_url
+    from common.exceptions import UrlValidationError
+    from common.url_guard import CREDENTIALED_OAUTH_PROFILE, validate_url
 
     # Validate the token endpoint at CONFIG time with the same profile the request will
     # actually be made under. `_post_token` runs CREDENTIALED_OAUTH_PROFILE at use, so
@@ -7192,7 +7185,7 @@ async def rescan_server(
         f"Manual security scan requested by user={user_context.get('username')} server={path} endpoint={redact_url(server_url)}",
     )
 
-    from ..exceptions import UrlValidationError
+    from common.exceptions import UrlValidationError
 
     # Read before scanning: the new result replaces it as the latest.
     previous_scan = await security_scanner_service.get_scan_result(path)

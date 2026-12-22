@@ -83,7 +83,7 @@ class TestSemanticSearchLocalServer:
         # metadata and the full tool_list. Return a matching shape so the
         # local-server branch is the only thing distinguishing this from the
         # remote case.
-        async def fake_get_server_info(path):
+        async def fake_get_server_info(path, *, raise_on_error=False):
             return {
                 "path": path,
                 "server_name": "local-mcp",
@@ -137,7 +137,7 @@ class TestSemanticSearchLocalServer:
         }
         mock_repo.search = AsyncMock(return_value=results)
 
-        async def fake_get_server_info(path):
+        async def fake_get_server_info(path, *, raise_on_error=False):
             return {
                 "path": path,
                 "server_name": "remote-mcp",

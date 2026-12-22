@@ -2,7 +2,7 @@
 
 Every registry read of the session cookie goes through ``request_session_cookie``,
 which joins every ``Cookie`` header field with ``join_cookie_fields`` and reads
-the session cookie with ``registry/common/session_cookie.py``, as the auth
+the session cookie with ``common/session_cookie.py``, as the auth
 server's ``/validate`` does. Both services therefore refuse the same
 duplicated session cookie, including one an HTTP/2 client sent in a second
 field. Starlette's ``request.cookies``, and so a FastAPI ``Cookie`` parameter,
@@ -42,15 +42,15 @@ from starlette.types import (
     Send,
 )
 
-from ..common.session_cookie import (
+from common.config import settings
+from common.request_utils import is_request_https
+from common.session_cookie import (
     SessionCookieAttributes,
     join_cookie_fields,
     log_refused_session_cookie,
     session_cookie_attributes,
     session_cookie_values,
 )
-from ..core.config import settings
-from ..utils.request_utils import is_request_https
 
 logger = logging.getLogger(__name__)
 

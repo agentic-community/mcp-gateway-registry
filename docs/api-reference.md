@@ -662,7 +662,7 @@ A manual decision is recorded with `source="admin"` and survives later security 
 > `/_internal/sessions/` nginx subrequest.
 
 **Authentication:** Internal service token — a short-lived, single-use Bearer JWT
-signed with the shared `SECRET_KEY` (`registry.auth.internal`), re-verified by the
+signed with the shared `SECRET_KEY` (`common.auth.internal`), re-verified by the
 `validate_internal_auth` route gate. Not a user/admin login token.
 
 #### 11. Internal Register Service
@@ -773,7 +773,10 @@ signed with the shared `SECRET_KEY` (`registry.auth.internal`), re-verified by t
 - `include_keycloak` (default: true)
 - `include_scopes` (default: true)
 
-**Response:** `200 OK` with synchronized groups info
+**Response:** `200 OK` with group data from each requested source that succeeded.
+If a requested source fails, the response includes `keycloak_error` or
+`scopes_error`. The registry compares groups only when you request both sources
+and both succeed.
 
 ---
 

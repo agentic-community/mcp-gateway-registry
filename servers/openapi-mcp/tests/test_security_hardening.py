@@ -23,7 +23,7 @@ from settings import (
     GuardSettings,
 )
 
-from registry.utils import url_guard
+from common import url_guard
 
 BASE: str = "https://api.example.com/approved/v1"
 SPEC: dict = {"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": {}}

@@ -29,7 +29,7 @@ def _accept_internal_token_replay_check(request):
     if request.module.__name__.endswith("test_internal_token_replay"):
         yield
         return
-    with patch("registry.auth.internal.consume_jti", new=AsyncMock(return_value=True)):
+    with patch("common.auth.internal.consume_jti", new=AsyncMock(return_value=True)):
         yield
 
 

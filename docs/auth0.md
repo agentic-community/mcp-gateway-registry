@@ -74,16 +74,16 @@ The MCP Gateway Registry supports Auth0 as an OAuth2/OIDC identity provider. Use
 
 ### Group Extraction
 
-User groups are extracted from the Auth0 ID token using a **custom namespaced claim**. Auth0 does not include group memberships in tokens by default -- you must configure an Auth0 Action (or legacy Rule) to add them.
+Auth0 does not include group memberships by default. Configure an Auth0 Action (or legacy Rule) to add a custom namespaced claim. If `AUTH0_GROUPS_CLAIM` is unset or blank, the gateway reads `https://mcp-gateway/groups`.
 
-**Claim lookup order:**
+The gateway checks token claims in this order:
 
 1. Custom namespaced claim (default: `https://mcp-gateway/groups`)
 2. Fallback: `permissions` claim from Auth0 RBAC
 
-If neither claim contains data, the user will have an empty groups list and no permissions.
+For a verified ID token or bearer token, a missing, null, or empty group claim permits the `permissions` fallback. A malformed group claim rejects authentication.
 
-Bearer and browser-login validation check the primary claim's type before selecting `permissions`. An absent, null or empty array permits the fallback. A malformed value such as an object, string, number or boolean rejects authentication, even if `permissions` contains valid group names.
+When browser login uses UserInfo, the gateway reads only the configured group claim. It does not use `permissions` as a fallback. A claim set explicitly in `auth_server/oauth2_providers.yml` takes precedence for UserInfo.
 
 ---
 

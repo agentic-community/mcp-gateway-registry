@@ -64,7 +64,7 @@ def _base_claims(issuer: str, audience: str) -> dict:
 
 
 def _make_keycloak_provider():
-    from providers.keycloak import KeycloakProvider
+    from common.providers.keycloak import KeycloakProvider
 
     return KeycloakProvider(
         keycloak_url="http://keycloak:8080",
@@ -118,7 +118,7 @@ class TestIdTokenRejected:
 
     def test_wrong_signing_key_rejected(self):
         """Token signed by a DIFFERENT key than the JWKS advertises."""
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_keycloak_provider()
         # JWKS advertises key A; token is signed with key B.
@@ -132,7 +132,7 @@ class TestIdTokenRejected:
 
     def test_unsigned_none_alg_rejected(self):
         """A token with alg=none (unsigned) is rejected before any claim use."""
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_keycloak_provider()
         _key, jwks = _build_keypair()
@@ -149,7 +149,7 @@ class TestIdTokenRejected:
                 provider.validate_id_token(forged)
 
     def test_wrong_issuer_rejected(self):
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_keycloak_provider()
         private_key, jwks = _build_keypair()
@@ -163,7 +163,7 @@ class TestIdTokenRejected:
                 provider.validate_id_token(token)
 
     def test_wrong_audience_rejected(self):
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_keycloak_provider()
         private_key, jwks = _build_keypair()
@@ -174,7 +174,7 @@ class TestIdTokenRejected:
                 provider.validate_id_token(token)
 
     def test_expired_token_rejected(self):
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_keycloak_provider()
         private_key, jwks = _build_keypair()
@@ -188,7 +188,7 @@ class TestIdTokenRejected:
                 provider.validate_id_token(token)
 
     def test_kid_not_in_jwks_rejected(self):
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_keycloak_provider()
         private_key, jwks = _build_keypair(kid="kid-a")
@@ -201,7 +201,7 @@ class TestIdTokenRejected:
                 provider.validate_id_token(token)
 
     def test_missing_kid_rejected(self):
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_keycloak_provider()
         private_key, jwks = _build_keypair()
@@ -217,7 +217,7 @@ class TestIdTokenRejected:
                 provider.validate_id_token(token)
 
     def test_jwks_unreachable_fails_closed(self):
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_keycloak_provider()
         private_key, _jwks = _build_keypair()
@@ -228,14 +228,14 @@ class TestIdTokenRejected:
                 provider.validate_id_token(token)
 
     def test_empty_token_rejected(self):
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_keycloak_provider()
         with pytest.raises(IdTokenVerificationError):
             provider.validate_id_token("")
 
     def test_garbage_token_rejected(self):
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_keycloak_provider()
         _key, jwks = _build_keypair()
@@ -253,7 +253,7 @@ class TestPerProviderWiring:
     """Each provider's validate_id_token verifies against its own iss/aud."""
 
     def test_entra_valid_token_accepted(self):
-        from providers.entra import EntraIdProvider
+        from common.providers.entra import EntraIdProvider
 
         provider = EntraIdProvider(
             tenant_id="00000000-0000-0000-0000-000000000000",
@@ -267,8 +267,8 @@ class TestPerProviderWiring:
         assert claims["aud"] == provider.client_id
 
     def test_entra_forged_signature_rejected(self):
-        from providers.base import IdTokenVerificationError
-        from providers.entra import EntraIdProvider
+        from common.providers.base import IdTokenVerificationError
+        from common.providers.entra import EntraIdProvider
 
         provider = EntraIdProvider(
             tenant_id="00000000-0000-0000-0000-000000000000",
@@ -283,7 +283,7 @@ class TestPerProviderWiring:
                 provider.validate_id_token(token)
 
     def test_okta_valid_token_accepted(self):
-        from providers.okta import OktaProvider
+        from common.providers.okta import OktaProvider
 
         provider = OktaProvider(
             okta_domain="example.okta.com",
@@ -297,8 +297,8 @@ class TestPerProviderWiring:
         assert claims["sub"] == "user-123"
 
     def test_okta_wrong_issuer_rejected(self):
-        from providers.base import IdTokenVerificationError
-        from providers.okta import OktaProvider
+        from common.providers.base import IdTokenVerificationError
+        from common.providers.okta import OktaProvider
 
         provider = OktaProvider(
             okta_domain="example.okta.com",
@@ -314,7 +314,7 @@ class TestPerProviderWiring:
                 provider.validate_id_token(token)
 
     def test_auth0_valid_token_accepted(self):
-        from providers.auth0 import Auth0Provider
+        from common.providers.auth0 import Auth0Provider
 
         provider = Auth0Provider(
             domain="example.auth0.com",
@@ -327,25 +327,16 @@ class TestPerProviderWiring:
             claims = provider.validate_id_token(token)
         assert claims["email"] == "alice@example.com"
 
-    def test_auth0_extract_user_carries_subject(self):
-        """The id_token sub becomes the session subject the egress vault keys on."""
-        from providers.auth0 import Auth0Provider
+    def test_auth0_forged_token_rejected_by_verification(self):
+        """A forged Auth0 id_token must fail verification, which is the only way
+        claims can reach Auth0's session mapping.
 
-        provider = Auth0Provider(
-            domain="example.auth0.com",
-            client_id="auth0-client",
-            client_secret="secret",  # noqa: S106 - test fixture
-        )
-        private_key, jwks = _build_keypair()
-        token = _sign_id_token(private_key, _base_claims(provider.issuer, provider.client_id))
-        with patch.object(provider, "get_jwks", return_value=jwks):
-            user = provider.extract_user_from_tokens({"id_token": token, "access_token": "x"})
-        assert user["subject"] == "user-123"
-
-    def test_auth0_extract_user_rejects_forged_token(self):
-        """extract_user_from_tokens must propagate verification failure (fail closed)."""
-        from providers.auth0 import Auth0Provider
-        from providers.base import IdTokenVerificationError
+        (The end-to-end denial -- no session persisted -- is asserted at the
+        endpoint by TestOAuth2CallbackIdTokenVerification, which parametrizes
+        auth0 alongside the other id_token providers.)
+        """
+        from common.providers.auth0 import Auth0Provider
+        from common.providers.base import IdTokenVerificationError
 
         provider = Auth0Provider(
             domain="example.auth0.com",
@@ -357,7 +348,7 @@ class TestPerProviderWiring:
         forged = _sign_id_token(attacker_key, _base_claims(provider.issuer, provider.client_id))
         with patch.object(provider, "get_jwks", return_value=jwks):
             with pytest.raises(IdTokenVerificationError):
-                provider.extract_user_from_tokens({"id_token": forged, "access_token": "x"})
+                provider.validate_id_token(forged)
 
 
 # =============================================================================
@@ -384,7 +375,7 @@ class TestIdTokenNonce:
         assert verified["nonce"] == "login-nonce-abc"
 
     def test_mismatched_nonce_rejected(self):
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_keycloak_provider()
         private_key, jwks = _build_keypair()
@@ -397,7 +388,7 @@ class TestIdTokenNonce:
                 provider.validate_id_token(token, expected_nonce="expected-nonce")
 
     def test_absent_nonce_claim_rejected_when_expected(self):
-        from providers.base import IdTokenVerificationError
+        from common.providers.base import IdTokenVerificationError
 
         provider = _make_keycloak_provider()
         private_key, jwks = _build_keypair()
@@ -430,7 +421,7 @@ class TestBaseDefaultFailsClosed:
     """A provider that has not opted into id_token verification must deny."""
 
     def test_default_validate_id_token_raises(self):
-        from providers.base import AuthProvider, IdTokenVerificationError
+        from common.providers.base import AuthProvider, IdTokenVerificationError
 
         class _MinimalProvider(AuthProvider):
             def validate_token(self, token, **kwargs):
@@ -439,10 +430,7 @@ class TestBaseDefaultFailsClosed:
             def get_jwks(self):
                 return {"keys": []}
 
-            def exchange_code_for_token(self, code, redirect_uri):
-                return {}
-
-            def get_user_info(self, access_token):
+            async def map_session_user(self, claims, *, access_token=None):
                 return {}
 
             def get_auth_url(self, redirect_uri, state, scope=None):
@@ -450,12 +438,6 @@ class TestBaseDefaultFailsClosed:
 
             def get_logout_url(self, redirect_uri):
                 return ""
-
-            def refresh_token(self, refresh_token):
-                return {}
-
-            def validate_m2m_token(self, token):
-                return {}
 
             def get_m2m_token(self, client_id=None, client_secret=None, scope=None):
                 return {}

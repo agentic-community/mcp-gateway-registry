@@ -52,7 +52,7 @@ from auth_server.server import (  # noqa: E402
     _select_forwarded_generic_response_headers,
     _strip_generic_internal_headers,
 )
-from registry.common.log_redaction import redact_url  # noqa: E402
+from common.log_redaction import redact_url  # noqa: E402
 
 pytestmark = pytest.mark.unit
 

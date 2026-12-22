@@ -25,7 +25,7 @@ low-density filter needs a large ``k``, which is why ``k`` over-requests.
 
 import pytest
 
-from registry.core.config import settings
+from common.config import settings
 
 # A seeded corpus stands in for a registry: three entity types, a similarity
 # ordering, and an eligibility flag. Similarity is the list position, which lets

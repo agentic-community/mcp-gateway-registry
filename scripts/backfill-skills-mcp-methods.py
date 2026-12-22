@@ -141,7 +141,7 @@ async def _run_backfill(
         Counts of groups changed, entries changed, and groups skipped because
         they changed during the run.
     """
-    from registry.repositories.factory import get_scope_repository
+    from common.scopes.factory import get_scope_repository
     from registry.services.scope_service import trigger_auth_server_reload
 
     scope_repo = get_scope_repository()

@@ -1,7 +1,7 @@
 """Settings for the openapi-mcp container.
 
 ``ContainerSettings`` holds the container's own configuration. ``GuardSettings``
-holds only the fields ``registry/utils/url_guard.py`` reads, so the guard runs
+holds only the fields ``common/url_guard.py`` reads, so the guard runs
 here without the registry's ``Settings`` class (which requires ``SECRET_KEY``).
 """
 

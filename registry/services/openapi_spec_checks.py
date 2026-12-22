@@ -20,15 +20,16 @@ from urllib.parse import urlsplit
 import httpx
 import yaml
 
-from ..common.log_redaction import redact_url
-from ..exceptions import UrlValidationError
-from ..utils.url_guard import (
+from common.exceptions import UrlValidationError
+from common.log_redaction import redact_url
+from common.url_guard import (
     PROXY_PROFILE,
     guarded_async_client,
     is_operator_trusted_host,
     path_escapes_base,
     validate_url,
 )
+
 from .openapi_errors import (
     OpenApiServerError,
     unprocessable,

@@ -15,7 +15,7 @@ import pytest
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 
-from registry.audit.models import (
+from common.audit.models import (
     Identity,
     MCPRequest,
     MCPResponse,
@@ -25,8 +25,8 @@ from registry.audit.models import (
     Request,
     Response,
 )
+from common.audit.repository import DocumentDBAuditRepository
 from registry.audit.routes import get_audit_event
-from registry.repositories.audit_repository import DocumentDBAuditRepository
 
 
 def _make_registry_record(

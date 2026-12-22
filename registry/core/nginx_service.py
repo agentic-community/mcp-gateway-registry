@@ -14,15 +14,22 @@ from urllib.parse import ParseResult, urlparse
 
 import httpx
 
-from registry.auth.openapi_mcp_sync import ADMISSION_HEADER
-from registry.auth.proxied_token import _api_auth_request_enabled
-from registry.auth.resource_binding import INVALID_VERSION_SENTINEL
-from registry.common.log_redaction import redact_url
-from registry.common.mcp_apps_ui_domain import (
+from common.auth.resource_binding import INVALID_VERSION_SENTINEL
+from common.config import Settings, settings
+from common.exceptions import UrlValidationError
+from common.log_redaction import redact_url
+from common.mcp_apps_ui_domain import (
     claude_ui_domain,
     gateway_public_origins,
 )
-from registry.common.request_origin import origin_of_url
+from common.request_origin import origin_of_url
+from common.url_guard import (
+    is_builtin_airegistry_tools_target,
+    validate_proxy_pass_url,
+    validate_server_path,
+)
+from registry.auth.openapi_mcp_sync import ADMISSION_HEADER
+from registry.auth.proxied_token import _api_auth_request_enabled
 from registry.constants import (
     REGISTRY_CONSTANTS,
     RESERVED_CUSTOM_HEADER_NAMES,
@@ -34,7 +41,6 @@ from registry.core.mcp_apps import (
     stored_ui_resource_uri,
 )
 from registry.egress_auth.upstream_binding import registered_versions, selected_upstream
-from registry.exceptions import UrlValidationError
 from registry.schemas.proxy_mixin import _assert_egress_allowed, build_proxy_client_path
 from registry.utils.path_utils import make_version_id
 from registry.utils.tool_annotations import stored_tool_metadata
@@ -42,20 +48,11 @@ from registry.utils.tool_schema import (
     mcp_input_schema as _ensure_mcp_compliant_schema,
 )
 from registry.utils.tool_schema import stored_input_schema
-from registry.utils.url_guard import (
-    is_builtin_airegistry_tools_target,
-    validate_proxy_pass_url,
-    validate_server_path,
-)
 
-from .config import (
-    Settings,
-    settings,
-)
-from .metrics import (
-    GATEWAY_GENERIC_BLOCKS_DROPPED,
-    NGINX_CONFIG_WRITES,
-    NGINX_UPDATES_SKIPPED,
+from ..observability.meters import (
+    gateway_generic_blocks_dropped_total,
+    nginx_config_writes_total,
+    nginx_updates_skipped_total,
 )
 
 logger = logging.getLogger(__name__)
@@ -835,7 +832,7 @@ def _virtual_mcp_app_ui_domains(
     auth server corrects this on direct routes; a virtual server's backend hop
     does not pass through it, and the Lua router has no SHA-256. So the
     registry computes the values here and the router replaces the backend's on
-    ``resources/read`` (see registry/common/mcp_apps_ui_domain.py).
+    ``resources/read`` (see common/mcp_apps_ui_domain.py).
 
     Returns:
         ``{request path: [domain for the preferred public origin, then one per
@@ -1033,13 +1030,13 @@ def _atomic_write_text(
     silently tightens permissions across atomic writes.
 
     On any failure the temp file is removed and the destination is left
-    unchanged. ``NGINX_CONFIG_WRITES`` is incremented with
+    unchanged. ``nginx_config_writes_total`` is incremented with
     ``status="success"`` or ``status="failure"`` accordingly.
 
     Args:
         path: Destination path.
         content: Text content to write.
-        record_metric: Count this write in ``NGINX_CONFIG_WRITES``. Pass False
+        record_metric: Count this write in ``nginx_config_writes_total``. Pass False
             for files that are not the nginx config, such as the virtual-server
             mapping files, so the metric keeps counting config writes only.
 
@@ -1070,10 +1067,10 @@ def _atomic_write_text(
         os.chmod(tmp_path, target_mode)
         os.replace(tmp_path, path)
         if record_metric:
-            NGINX_CONFIG_WRITES.labels(status="success").inc()
+            nginx_config_writes_total.labels(status="success").inc()
     except Exception:
         if record_metric:
-            NGINX_CONFIG_WRITES.labels(status="failure").inc()
+            nginx_config_writes_total.labels(status="failure").inc()
         try:
             tmp.close()
         except Exception:  # nosec B110 - best-effort cleanup of temp file on write failure
@@ -1303,7 +1300,7 @@ def _write_and_validate_config(
     nginx_available = shutil.which("nginx") is not None
     if not nginx_available:
         if settings.nginx_config_validation_required:
-            NGINX_CONFIG_WRITES.labels(status="rejected").inc()
+            nginx_config_writes_total.labels(status="rejected").inc()
             raise RuntimeError(
                 "nginx config rejected: nginx binary not found and "
                 "nginx_config_validation_required=True (refusing to promote an "
@@ -1368,7 +1365,7 @@ def _write_and_validate_config(
         "Rejected nginx config candidate (nginx -t failed); restoring last-good config: %s",
         message.strip(),
     )
-    NGINX_CONFIG_WRITES.labels(status="rejected").inc()
+    nginx_config_writes_total.labels(status="rejected").inc()
     if had_previous:
         try:
             os.replace(backup_path, path)
@@ -1559,7 +1556,7 @@ class NginxConfigService:
                 f"Skipping nginx config generation - "
                 f"DEPLOYMENT_MODE={settings.deployment_mode.value}"
             )
-            NGINX_UPDATES_SKIPPED.labels(operation="generate_config").inc()
+            nginx_updates_skipped_total.labels(operation="generate_config").inc()
             return True
 
         try:
@@ -1611,7 +1608,7 @@ class NginxConfigService:
                 f"Skipping nginx config generation - "
                 f"DEPLOYMENT_MODE={settings.deployment_mode.value}"
             )
-            NGINX_UPDATES_SKIPPED.labels(operation="generate_config").inc()
+            nginx_updates_skipped_total.labels(operation="generate_config").inc()
             return True
 
         try:
@@ -1966,7 +1963,7 @@ class NginxConfigService:
             # `resource` field returned by /.well-known/oauth-protected-resource
             # byte-for-byte.
             try:
-                from registry.auth.oauth_metadata import (
+                from common.auth.oauth_metadata import (
                     build_canonical_resource_url,
                     build_resource_metadata_url,
                 )
@@ -2016,7 +2013,7 @@ class NginxConfigService:
         """
         if not settings.nginx_updates_enabled and not force:
             logger.info(f"Skipping nginx reload - DEPLOYMENT_MODE={settings.deployment_mode.value}")
-            NGINX_UPDATES_SKIPPED.labels(operation="reload").inc()
+            nginx_updates_skipped_total.labels(operation="reload").inc()
             return True
 
         # Rate-limit reload signals. nginx needs time for worker processes to
@@ -2307,8 +2304,8 @@ class NginxConfigService:
                 logger.info("No enabled virtual servers found")
                 return ""
 
+            from common.auth.oauth_metadata import build_per_server_prm_url
             from registry.api.wellknown_routes import virtual_server_needs_per_server_prm
-            from registry.auth.oauth_metadata import build_per_server_prm_url
 
             location_blocks = []
             for vs in virtual_servers:
@@ -2649,7 +2646,7 @@ class NginxConfigService:
                 redact_url(target_url),
                 type(e).__name__,
             )
-            GATEWAY_GENERIC_BLOCKS_DROPPED.labels(reason="invalid").inc()
+            gateway_generic_blocks_dropped_total.labels(reason="invalid").inc()
             return None
 
     async def _generate_generic_proxy_blocks(
@@ -2701,7 +2698,7 @@ class NginxConfigService:
                     res["path"],
                     sorted(collision),
                 )
-                GATEWAY_GENERIC_BLOCKS_DROPPED.labels(reason="collision").inc()
+                gateway_generic_blocks_dropped_total.labels(reason="collision").inc()
                 continue
             claimed_paths |= block_paths
             blocks.append(block)
@@ -3568,7 +3565,7 @@ class NginxConfigService:
 
         obo_resource_metadata = ""
         if server_info and server_needs_per_server_prm(server_info.get("egress_auth_mode")):
-            from registry.auth.oauth_metadata import build_per_server_prm_url
+            from common.auth.oauth_metadata import build_per_server_prm_url
 
             try:
                 append_mcp = server_info.get("append_mcp_path") is not False

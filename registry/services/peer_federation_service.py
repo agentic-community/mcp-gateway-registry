@@ -17,13 +17,14 @@ from datetime import UTC, datetime
 from threading import Lock as ThreadingLock
 from typing import Any, Literal, Optional
 
+from common.exceptions import AssetIdConflictError
+
 from ..constants import DeploymentType
-from ..core.metrics import (
-    ASSET_ID_FEDERATION_CONFLICT_TOTAL,
-    PEER_SYNC_DURATION_SECONDS,
-    PEER_SYNC_FAILURES,
+from ..observability.meters import (
+    peer_sync_duration_seconds,
+    peer_sync_failures_total,
+    registry_asset_id_federation_conflict_total,
 )
-from ..exceptions import AssetIdConflictError
 from ..repositories.factory import (
     get_peer_federation_repository,
     get_search_repository,
@@ -74,7 +75,7 @@ def _resolves_only_to_public_ips(
     """
     from urllib.parse import urlparse
 
-    from ..utils.url_guard import _Allowlist, _is_blocked_ip
+    from common.url_guard import _Allowlist, _is_blocked_ip
 
     # Federation grants NO allowlist bypass: an empty allowlist means every
     # private/loopback/link-local/reserved/metadata address is blocked outright,
@@ -745,7 +746,7 @@ class PeerFederationService:
             )
 
             # Record success metrics
-            PEER_SYNC_DURATION_SECONDS.labels(peer_id=peer_id, success="true").set(duration_seconds)
+            peer_sync_duration_seconds.labels(peer_id=peer_id, success="true").set(duration_seconds)
 
             return SyncResult(
                 success=True,
@@ -799,8 +800,8 @@ class PeerFederationService:
             elif "failed to fetch" in error_msg.lower():
                 failure_type = "fetch_error"
 
-            PEER_SYNC_FAILURES.labels(peer_id=peer_id, failure_type=failure_type).inc()
-            PEER_SYNC_DURATION_SECONDS.labels(peer_id=peer_id, success="false").set(
+            peer_sync_failures_total.labels(peer_id=peer_id, failure_type=failure_type).inc()
+            peer_sync_duration_seconds.labels(peer_id=peer_id, success="false").set(
                 duration_seconds
             )
 
@@ -1516,7 +1517,9 @@ class PeerFederationService:
                                 f"Federation: skipping server from peer '{peer_id}' "
                                 f"- id '{server_data.get('id')}' already exists locally"
                             )
-                            ASSET_ID_FEDERATION_CONFLICT_TOTAL.labels(asset_type="server").inc()
+                            registry_asset_id_federation_conflict_total.labels(
+                                asset_type="server"
+                            ).inc()
                         else:
                             logger.error(f"Failed to register server: {prefixed_path}")
 
@@ -1628,7 +1631,7 @@ class PeerFederationService:
                         f"Federation: skipping agent from peer '{peer_id}' "
                         f"- id '{agent_data.get('id')}' already exists locally"
                     )
-                    ASSET_ID_FEDERATION_CONFLICT_TOTAL.labels(asset_type="agent").inc()
+                    registry_asset_id_federation_conflict_total.labels(asset_type="agent").inc()
                 except ValueError as e:
                     # Validation errors
                     logger.error(f"Validation error storing agent '{prefixed_path}': {e}")

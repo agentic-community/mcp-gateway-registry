@@ -10,7 +10,7 @@ from datetime import UTC
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from registry.audit.models import (
+from common.audit.models import (
     SENSITIVE_QUERY_PARAMS,
     Identity,
     RegistryApiAccessRecord,

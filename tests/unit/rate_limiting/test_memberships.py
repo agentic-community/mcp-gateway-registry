@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError
 
-from registry.rate_limiting.memberships_repository import MembershipsRepository
-from registry.rate_limiting.models import RateLimitMembership
+from common.rate_limiting.memberships_repository import MembershipsRepository
+from common.rate_limiting.models import RateLimitMembership
 
 
 class TestRateLimitMembershipModel:

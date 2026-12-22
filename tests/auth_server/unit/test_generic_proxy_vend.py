@@ -55,11 +55,11 @@ def _patch_client(client):
     way ``_patch_vend_httpx`` in test_server.py does, so both vend test files
     agree on what they are standing in for.
     """
-    return patch("registry.utils.url_guard.shared_plain_async_client", return_value=client)
+    return patch("common.url_guard.shared_plain_async_client", return_value=client)
 
 
 def _patch_mint(**kwargs):
-    return patch("registry.auth.internal.generate_internal_token", **kwargs)
+    return patch("common.auth.internal.generate_internal_token", **kwargs)
 
 
 async def test_mint_failure_returns_none():

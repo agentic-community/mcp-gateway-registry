@@ -12,8 +12,8 @@ from unittest.mock import MagicMock, patch
 import certifi
 import pytest
 
+from common import url_guard
 from registry.core import mcp_client
-from registry.utils import url_guard
 
 
 @pytest.fixture(autouse=True)

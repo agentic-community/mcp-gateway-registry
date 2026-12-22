@@ -2,12 +2,12 @@
 
 import pytest
 
+from common.egress_auth.schemas import OAuthProviderConfig, TokenEndpointAuthStyle
 from registry.egress_auth.providers import (
     PROVIDER_REGISTRY,
     list_provider_names,
     resolve_provider,
 )
-from registry.egress_auth.schemas import OAuthProviderConfig, TokenEndpointAuthStyle
 
 
 @pytest.mark.unit

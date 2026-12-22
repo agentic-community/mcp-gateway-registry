@@ -491,7 +491,7 @@ class TestReverseProxyFlagDefault:
 
     def test_flag_defaults_to_disabled(self):
         """A2A_REVERSE_PROXY_ENABLED defaults to False (opt-in)."""
-        from registry.core.config import Settings
+        from common.config import Settings
 
         assert Settings.model_fields["a2a_reverse_proxy_enabled"].default is False
 

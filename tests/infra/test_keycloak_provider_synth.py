@@ -60,6 +60,7 @@ def synth_app(tmp_path_factory):
             "baseDomain": DOMAIN,
             "enableRoute53Dns": dns,
             "cloudfront": {"enabled": cloudfront},
+            "ingressCidrBlocks": ["203.0.113.10/32"],
             "keycloakAdminCidrBlocks": admin_cidrs,
             "enableObservability": False,
             "monitoring": {"enabled": False},
@@ -280,7 +281,7 @@ def test_provider_switch_preserves_database_and_credential_resource_addresses(sy
     "cloudfront,dns,cidrs,error",
     [
         (False, False, None, "Keycloak needs a public HTTPS front"),
-        (True, False, ["203.0.113.10/32"], "keycloakAdminCidrBlocks cannot be enforced"),
+        (True, False, ["198.51.100.10/32"], "keycloakAdminCidrBlocks cannot be enforced"),
     ],
 )
 def test_active_keycloak_still_rejects_unreachable_or_unenforceable_config(

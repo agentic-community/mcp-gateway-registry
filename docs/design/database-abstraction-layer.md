@@ -213,9 +213,11 @@ async def add_server_to_multiple_scopes(
 async def load_all() -> None  # Load/reload from storage
 ```
 
-**Implementations:**
-- `registry/repositories/file/scope_repository.py` - File-based (YAML)
-- [`registry/repositories/documentdb/scope_repository.py`](../../registry/repositories/documentdb/scope_repository.py) - DocumentDB/MongoDB
+**Implementation:** [`common/scopes/documentdb.py`](../../common/scopes/documentdb.py) —
+DocumentDB/MongoDB. The scope store lives in `common/` rather than in the
+registry's repository layer because the auth-server reads it on every
+`/validate` (groups -> scopes) and must not import the registry to do so; the
+singleton is [`common/scopes/factory.py`](../../common/scopes/factory.py).
 
 ---
 
@@ -396,12 +398,12 @@ DocumentDB/MongoDB Cluster
 **Implementation Classes:**
 - [`DocumentDBServerRepository`](../../registry/repositories/documentdb/server_repository.py)
 - [`DocumentDBAgentRepository`](../../registry/repositories/documentdb/agent_repository.py)
-- [`DocumentDBScopeRepository`](../../registry/repositories/documentdb/scope_repository.py)
+- [`DocumentDBScopeRepository`](../../common/scopes/documentdb.py)
 - [`DocumentDBSecurityScanRepository`](../../registry/repositories/documentdb/security_scan_repository.py)
 - [`DocumentDBSearchRepository`](../../registry/repositories/documentdb/search_repository.py)
 - [`DocumentDBFederationConfigRepository`](../../registry/repositories/documentdb/federation_config_repository.py)
 
-**DocumentDB Client:** [`registry/repositories/documentdb/client.py`](../../registry/repositories/documentdb/client.py)
+**DocumentDB Client:** [`common/storage/client.py`](../../common/storage/client.py)
 
 Provides:
 - Async MongoDB client singleton
@@ -485,7 +487,7 @@ def get_server_repository() -> ServerRepositoryBase:
 
 ### Backend Selection Logic
 
-Backend selection is controlled by the `storage_backend` setting in [`registry/core/config.py`](../../registry/core/config.py):
+Backend selection is controlled by the `storage_backend` setting in [`common/config.py`](../../common/config.py):
 
 ```python
 storage_backend: str = "file"  # Options: "file", "documentdb"
@@ -673,7 +675,7 @@ registry/repositories/
 
 ### Configuration
 
-Backend selection and DocumentDB/MongoDB settings in [`registry/core/config.py`](../../registry/core/config.py):
+Backend selection and DocumentDB/MongoDB settings in [`common/config.py`](../../common/config.py):
 
 ```python
 # Backend selection
@@ -726,7 +728,7 @@ documentdb_namespace: str = "default"
 - Isolated test environments
 - Customer separation in SaaS deployments
 
-**Implementation:** [`registry/repositories/documentdb/client.py`](../../registry/repositories/documentdb/client.py)
+**Implementation:** [`common/storage/client.py`](../../common/storage/client.py)
 
 ```python
 def get_index_name(base_name: str) -> str:

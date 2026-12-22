@@ -300,7 +300,7 @@ exposition form** (after the OTel exporter appends the unit suffix).
 | `mcpgw_registry_logout_id_token_hint_missing_total` | registry | — | Logouts without id_token hint |
 | `mcpgw_registry_logout_jwt_validation_failed_total` | registry | — | Logout JWT validation failures |
 | `mcpgw_registry_logout_url_length_warning_total` | registry | — | Logout URLs over recommended length |
-| `mcpgw_registry_session_store_resolve_total` | registry | `result` | Session store lookups |
+| `mcpgw_registry_session_store_resolve_total` | registry, auth-server | `result` | Session store lookups (`common/session/store.py` resolves in both processes) |
 | `m2m_management_requests_total` | registry | `operation`, `outcome` | Direct M2M client API calls |
 | `mcpgw_registry_metrics_emission_path_total` | registry, auth-server, mcpgw | `path` (`otel`/`legacy`) | Migration self-observability |
 | `mcpgw_registry_deployment_mode_info` (Gauge) | registry | `deployment_mode`, `registry_mode` | Current deployment mode (always 1, observed each cycle) |
@@ -484,7 +484,7 @@ warm cache.
 | `federation-static`, `network-trusted` | Constant-time compare against a configured token | none (`auth_server/server.py:3465`, `:3050`) |
 | `self_signed` | Local HS256 verify with the app secret | none (`auth_server/server.py:2733`) |
 | `session_cookie` | Session-store lookup through `validate_session_cookie` | **yes** (`auth_server/server.py:3637` calls it; the store read is `:1600`). Already metered by `mcpgw_registry_session_store_resolve_total` |
-| `keycloak`, `cognito`, `entra`, `okta`, `auth0`, `pingfederate` | RS256 against a cached JWKS, then `map_groups_to_scopes` against a cached scope map | none while both caches are warm (`auth_server/server.py:3703`, `:3885`; JWKS cache `auth_server/providers/keycloak.py:322`, scope cache `registry/repositories/documentdb/scope_repository.py:211`) |
+| `keycloak`, `cognito`, `entra`, `okta`, `auth0`, `pingfederate` | RS256 against a cached JWKS, then `map_groups_to_scopes` against a cached scope map | none while both caches are warm (`auth_server/server.py:3703`, `:3885`; JWKS cache `common/providers/keycloak.py:322`, scope cache `common/scopes/documentdb.py:211`) |
 | `jwt` | Legacy Cognito path; same cost as `cognito` (`auth_server/server.py:2830`) | none while warm (JWKS cache `:2537`) |
 | `boto3` | AWS SDK credential check — a live Cognito `GetUser` call | **yes** (`auth_server/server.py:2675`) |
 | `unknown` | No path completed; the request failed before or during validation | n/a |
@@ -1032,7 +1032,7 @@ With tracing on, OpenTelemetry writes the current trace context into outgoing re
 | Security scans of MCP servers and agents, which run the `mcp-scanner` and `a2a-scanner` tools as subprocesses | Never. The registry starts them with `OTEL_SDK_DISABLED=true`, because a subprocess inherits the `opentelemetry-instrument` environment and would otherwise trace and send trace context on its own. The registry still records its own span for the scan. |
 | Internal calls between gateway services (for example the auth server's call to the registry for an egress token) | Yes, as before, so one trace still covers the gateway's own services. |
 
-The rule is enforced in the guarded transports every call to a registrant URL goes through (`registry/utils/url_guard.py`, `registry/utils/url_guard_httpx2.py`) and around the registry's MCP discovery session, using `registry/utils/outbound_trace_context.py`. The scanner subprocesses get the same result from their environment. The gateway still records its own spans for these calls, including the httpx client spans and `http.client.*` metrics for calls other than the `/mcp-proxy` hop. Only the trace context written into the request changes. The setting is listed in [unified-parameter-reference.md](unified-parameter-reference.md).
+The rule is enforced in the guarded transports every call to a registrant URL goes through (`common/url_guard.py`, `registry/utils/url_guard_httpx2.py`) and around the registry's MCP discovery session, using `common/observability/outbound_trace_context.py`. The scanner subprocesses get the same result from their environment. The gateway still records its own spans for these calls, including the httpx client spans and `http.client.*` metrics for calls other than the `/mcp-proxy` hop. Only the trace context written into the request changes. The setting is listed in [unified-parameter-reference.md](unified-parameter-reference.md).
 
 ## Adding a graphical trace UI
 

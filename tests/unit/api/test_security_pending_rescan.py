@@ -226,7 +226,7 @@ async def test_scan_server_names_the_appended_mcp_path():
     service._scan_repo = AsyncMock()
     service.get_scan_config = lambda: SecurityScanConfig(enabled=True)
     with (
-        patch("registry.utils.url_guard.validate_url", lambda *a, **k: None),
+        patch("common.url_guard.validate_url", lambda *a, **k: None),
         patch(
             "registry.services.security_scanner.ensure_llm_analyzer_available",
             lambda *a, **k: None,

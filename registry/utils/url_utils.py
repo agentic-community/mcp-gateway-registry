@@ -12,7 +12,7 @@ from urllib.parse import (
     urlparse,
 )
 
-from registry.common.log_redaction import redact_url
+from common.log_redaction import redact_url
 
 # Configure logging
 logging.basicConfig(

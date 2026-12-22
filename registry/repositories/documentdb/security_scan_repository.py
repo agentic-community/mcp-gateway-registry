@@ -6,8 +6,9 @@ from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorCollection
 
+from common.storage.client import get_collection_name, get_documentdb_client
+
 from ..interfaces import SecurityScanRepositoryBase
-from .client import get_collection_name, get_documentdb_client
 
 logger = logging.getLogger(__name__)
 

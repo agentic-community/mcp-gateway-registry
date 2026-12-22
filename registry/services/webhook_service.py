@@ -21,7 +21,7 @@ from datetime import (
 
 import httpx
 
-from registry.core.config import settings
+from common.config import settings
 
 logging.basicConfig(
     level=logging.INFO,

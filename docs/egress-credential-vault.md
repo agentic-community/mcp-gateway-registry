@@ -112,15 +112,15 @@ graph TB
 | `registry/egress_auth/providers.py` | `PROVIDER_REGISTRY` (GitHub, Google, Atlassian, Atlassian Rovo MCP, Microsoft, Slack) + `resolve_provider` for custom OIDC. |
 | `registry/egress_auth/state_codec.py` | AEAD (AES-256-GCM) encrypt/decrypt of the short-lived OAuth `state` blob — hides the PKCE verifier from the URL/logs. |
 | `registry/egress_auth/browser_binding.py` | The per-consent cookie that binds a consent to the browser that started it: secret, digest, cookie name, set, compare, clear. |
-| `registry/egress_auth/fallback_key.py` | `username_fallback_key`, the namespaced vault `user_id` for a login with no account id; only the auth-server's login callback calls it, and it stores the result on the subject-less session. |
-| `registry/egress_auth/session_vault_user.py` | `session_vault_user_id`, the one reader of a session's vault key, used by the auth-server's cookie path, the token mint and the registry's `enhanced_auth`. |
+| `common/egress_auth/fallback_key.py` | `username_fallback_key`, the namespaced vault `user_id` for a login with no account id; only the auth-server's login callback calls it, and it stores the result on the subject-less session. |
+| `common/egress_auth/session_vault_user.py` | `session_vault_user_id`, the one reader of a session's vault key, used by the auth-server's cookie path, the token mint and the registry's `enhanced_auth`. |
 | `registry/egress_auth/as_facade.py` | Helpers to test whether a server is egress-configured. |
 | `registry/egress_auth/factory.py` | Singleton service wiring; binds the Mongo replay-guard + cross-replica refresh lease (falls back to in-process for single-replica dev). |
-| `registry/secrets/interfaces.py` | `SecretStoreBase` ABC: `put_token` / `get_token` / `delete_token` / `list_for_user`. |
-| `registry/secrets/keys.py` | Deterministic, collision-free vault-key canonicalization (NFC + base64url). |
-| `registry/secrets/factory.py` | Selects and builds the configured backend. |
-| `registry/secrets/openbao/store.py` | OpenBao KV v2 backend (one entry per connection; re-auth on token expiry). |
-| `registry/secrets/secrets_manager/store.py` | AWS Secrets Manager backend (one JSON-map secret per principal; read-merge-write-verify). |
+| `common/secrets/interfaces.py` | `SecretStoreBase` ABC: `put_token` / `get_token` / `delete_token` / `list_for_user`. |
+| `common/secrets/keys.py` | Deterministic, collision-free vault-key canonicalization (NFC + base64url). |
+| `common/secrets/factory.py` | Selects and builds the configured backend. |
+| `common/secrets/openbao/store.py` | OpenBao KV v2 backend (one entry per connection; re-auth on token expiry). |
+| `common/secrets/secrets_manager/store.py` | AWS Secrets Manager backend (one JSON-map secret per principal; read-merge-write-verify). |
 | `registry/api/egress_auth_routes.py` | Vend endpoint, server-config CRUD, consent initiate, OAuth callback, connections list/delete. |
 | `registry/api/egress_oauth_facade_routes.py` | `GET /oauth2/egress/connect` — the session-verified consent front door. |
 
@@ -278,7 +278,7 @@ expiry, scopes, status, client_id). Two backends implement the same
 The vault key is the tuple `(auth_method, user_id, provider, server_path)`. Raw
 values are not safe as path/map segments (Auth0 `sub` contains `|`, Keycloak
 usernames contain spaces/accents, `server_path` contains `/`). Every backend
-builds keys through `registry/secrets/keys.py`, which applies **one** canonical
+builds keys through `common/secrets/keys.py`, which applies **one** canonical
 encoding: NFC-normalize, then **base64url (unpadded)**, so each segment contains
 only `[A-Za-z0-9_-]` — never `/`, `|`, `%`, or `=`.
 
@@ -335,7 +335,7 @@ next account that holds it.
 | PingFederate | token `sub` | The deployment decides what `sub` holds. Map it to the same immutable attribute (for example the directory object GUID) in both the OpenID Connect policy, which builds the id_token, and the access token manager, which builds the bearer token. Different attributes split the browser and bearer paths; a mutable one such as email gives a renamed user's connections to the next holder of the address. |
 | GitHub, Google | userinfo `id` (`subject_claim: "id"`) | Their userinfo endpoints have no `sub`. |
 
-The auth-server derives the canonical id (`_canonical_egress_user`: the Okta account id on an Okta bearer, else `sub`; a bearer with neither gets no key) and carries it to the registry as an `egress_user` claim on the internal tokens. A browser session gets its key once, at login: the callback stores the account id, or for a login with none the username fallback key, on the session record as `egress_user`. The browser consent-write path reaches the registry through the cookie session rather than an internal token, so every reader of a session's key reads that stored field through one function, `session_vault_user_id` (`registry/egress_auth/session_vault_user.py`): the auth-server's cookie path, the token mint and the registry's `enhanced_auth`. The two services read the session record through separate session stores, and since no other session field feeds the key, a field that one store returns and the other does not cannot split it. All four identity points (vend, consent initiate, the OAuth callback's account-swap guard, and list/disconnect) key on this one value.
+The auth-server derives the canonical id (`_canonical_egress_user`: the Okta account id on an Okta bearer, else `sub`; a bearer with neither gets no key) and carries it to the registry as an `egress_user` claim on the internal tokens. A browser session gets its key once, at login: the callback stores the account id, or for a login with none the username fallback key, on the session record as `egress_user`. The browser consent-write path reaches the registry through the cookie session rather than an internal token, so every reader of a session's key reads that stored field through one function, `session_vault_user_id` (`common/egress_auth/session_vault_user.py`): the auth-server's cookie path, the token mint and the registry's `enhanced_auth`. The two services read the session record through separate session stores, and since no other session field feeds the key, a field that one store returns and the other does not cannot split it. All four identity points (vend, consent initiate, the OAuth callback's account-swap guard, and list/disconnect) key on this one value.
 
 A caller whose login yields no account id falls back to a namespaced username key; see [When the key falls back to the username](#when-the-key-falls-back-to-the-username) for who reaches that step and what it costs.
 The registry never applies a fallback of its own to an internal token: `vault_principal` reads `egress_user` alone, so a caller the auth-server gives an empty key is refused by every registry vault route as well as by the vend.
@@ -439,7 +439,7 @@ unchanged.
 
 ### When the key falls back to the username
 
-The auth-server's login callback computes this key once for a session that carries no stable account id and stores it on the session as `egress_user`. Every reader of the session takes it from there (see [The canonical `user_id`](#the-canonical-user_id-oidc-sub)), so the consent the callback writes lands where the vend reads. The callback is the only caller of `username_fallback_key` (`registry/egress_auth/fallback_key.py`), so the `<provider>` part of every fallback key is a login provider key from `oauth2_providers.yml`. Before the vault keyed on `sub`, every user was keyed on the username; the fallback kept those callers on a key built from it when `sub` keying arrived. `vault_principal`, which every registry vault route uses, has no fallback.
+The auth-server's login callback computes this key once for a session that carries no stable account id and stores it on the session as `egress_user`. Every reader of the session takes it from there (see [The canonical `user_id`](#the-canonical-user_id-oidc-sub)), so the consent the callback writes lands where the vend reads. The callback is the only caller of `username_fallback_key` (`common/egress_auth/fallback_key.py`), so the `<provider>` part of every fallback key is a login provider key from `oauth2_providers.yml`. Before the vault keyed on `sub`, every user was keyed on the username; the fallback kept those callers on a key built from it when `sub` keying arrived. `vault_principal`, which every registry vault route uses, has no fallback.
 
 The key is `name:<provider>:<username>`, with the provider percent-encoded so it cannot contain `:`. Every identity provider shares the `(oauth2, user_id)` namespace, and a bare username could equal an account id another provider issues (a PingFederate `sub` that holds an email, or a GitHub login made of digits). The prefix keeps fallback keys apart from every account id, and the encoding keeps two providers' users apart. Account ids are never prefixed.
 
@@ -517,7 +517,7 @@ prefix; the AS facade is mounted at root and registered only when
 
 ## Environment variables
 
-All settings live in `registry/core/config.py`. The registry owns the **full**
+All settings live in `common/config.py`. The registry owns the **full**
 set; the auth-server needs only `EGRESS_AUTH_ENABLED`, `EGRESS_REGISTRY_INTERNAL_URL`,
 and `AUTH_SERVER_NGINX_MARKER_SECRET`.
 
@@ -966,7 +966,7 @@ Set it with the checkbox in the server edit form, `registry_management.py egress
 - **Application-layer credential encryption (optional, defense in depth).** When
   `EGRESS_CREDENTIAL_ENCRYPTION_KEY` is set, the whole `StoredToken` (access
   token, refresh token, client_id, scopes, expiry/status metadata) is AES-256-GCM
-  encrypted in a common codec (`registry/secrets/credential_codec.py`) before it
+  encrypted in a common codec (`common/secrets/credential_codec.py`) before it
   reaches either backend, so Secrets Manager / OpenBao contain a versioned
   ciphertext envelope, not usable credentials. A per-`(auth_method, user_id)`
   key is derived from the root key with HKDF-SHA256 (the root key is never used

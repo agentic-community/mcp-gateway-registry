@@ -9,7 +9,7 @@ import pytest
 class TestAuthServerHopProfile:
     def test_container_identity_selects_the_openapi_profile(self):
         from auth_server.server import _egress_upstream_profile
-        from registry.utils import url_guard
+        from common import url_guard
 
         settings = SimpleNamespace(
             openapi_mcp_enabled=True,
@@ -48,7 +48,7 @@ class TestOrdinaryHopProfile:
     """
 
     def test_own_endpoint_selects_the_openapi_profile(self):
-        from registry.utils import url_guard
+        from common import url_guard
 
         with patch.object(url_guard, "settings", OPENAPI_SETTINGS):
             plain = url_guard.proxy_profile_for_mcp_hop(
@@ -62,8 +62,8 @@ class TestOrdinaryHopProfile:
         assert slash is url_guard.BUILTIN_OPENAPI_MCP_PROFILE
 
     def test_another_slug_on_the_container_is_refused(self):
-        from registry.exceptions import UrlValidationError
-        from registry.utils import url_guard
+        from common import url_guard
+        from common.exceptions import UrlValidationError
 
         with (
             patch.object(url_guard, "settings", OPENAPI_SETTINGS),
@@ -74,7 +74,7 @@ class TestOrdinaryHopProfile:
             )
 
     def test_lookalike_path_gets_the_ordinary_profile(self):
-        from registry.utils import url_guard
+        from common import url_guard
 
         with patch.object(url_guard, "settings", OPENAPI_SETTINGS):
             chosen = url_guard.proxy_profile_for_mcp_hop(

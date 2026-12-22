@@ -16,8 +16,8 @@ import pytest
 from starlette.requests import Request
 from starlette.responses import Response
 
+from common.config import settings
 from registry.auth.session_cookie import clear_session_cookie
-from registry.core.config import settings
 from registry.egress_auth.browser_binding import (
     clear_consent_cookie,
     consent_cookie_name,

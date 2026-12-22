@@ -131,7 +131,7 @@ jobs:
           # Extract env var names from app code at each tag
           extract_env_vars() {
             local ref="$1"
-            git show "${ref}:registry/core/config.py" 2>/dev/null | \
+            git show "${ref}:common/config.py" 2>/dev/null | \
               grep -oP '(?:env=")[A-Z_][A-Z0-9_]*(?:")' | sed 's/env="//;s/"//' || true
             for f in auth_server/server.py servers/mcpgw/server.py; do
               git show "${ref}:${f}" 2>/dev/null | \

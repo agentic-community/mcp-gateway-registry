@@ -596,8 +596,8 @@ mcp-servers-restricted/execute:
 #### Issue 3: Scope Configuration Not Loading
 
 **Symptoms:**
-- All access is allowed (fallback behavior)
-- Scope validation logs show "No scopes configuration loaded"
+- Group-based requests lose access or receive `403`.
+- The auth server reports missing mappings or an error reading the scope store.
 
 **Diagnosis:**
 1. Confirm the `mcp_scopes` collection in DocumentDB is populated (the init
@@ -665,16 +665,14 @@ db.mcp_scopes_default.find({}, {_id: 1, group_mappings: 1}).forEach(function(d) 
 
 ### Performance Considerations
 
-- **Scope Caching**: Scope configurations are loaded once at startup
+- **Scope reads**: The auth server and registry read the current scope data from the primary on each authorization check that uses group mappings.
 - **Validation Efficiency**: Validation stops at first matching scope
-- **Memory Usage**: Large scope configurations may impact memory usage
 - **Logging Overhead**: Verbose logging can impact performance in production
 
 For production deployments, consider:
 - Reducing log verbosity
 - Monitoring validation performance
 - Optimizing scope configuration structure
-- Implementing scope configuration caching strategies
 
 ---
 

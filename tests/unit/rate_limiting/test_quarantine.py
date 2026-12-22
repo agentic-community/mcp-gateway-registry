@@ -5,9 +5,9 @@ deny-does-not-consume, the global off-switch (disabled sentinel), and the
 fail-open / opt-in fail-closed policy on a backend error.
 """
 
-from registry.rate_limiting.backend import IncrResult, RateLimiterBackend
-from registry.rate_limiting.limiter import RateLimiter
-from registry.rate_limiting.models import (
+from common.rate_limiting.backend import IncrResult, RateLimiterBackend
+from common.rate_limiting.limiter import RateLimiter
+from common.rate_limiting.models import (
     QUARANTINE_CALLER_GROUP,
 )
 

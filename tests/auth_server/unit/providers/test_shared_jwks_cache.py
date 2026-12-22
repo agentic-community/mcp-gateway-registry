@@ -12,12 +12,12 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from auth_server.providers import base
-from auth_server.providers.entra import EntraIdProvider
-from auth_server.providers.factory import get_auth_provider
-from auth_server.providers.pingfederate import PingFederateProvider
+from common.providers import base
+from common.providers.entra import EntraIdProvider
+from common.providers.factory import get_auth_provider
+from common.providers.pingfederate import PingFederateProvider
 
-REQUESTS_GET = "auth_server.providers.entra.requests.get"
+REQUESTS_GET = "common.providers.entra.requests.get"
 
 
 def _public_jwk(kid: str) -> dict:

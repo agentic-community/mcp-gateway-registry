@@ -42,9 +42,9 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 import registry.auth.dependencies as registry_dependencies
+from common.config import Settings
+from common.session_cookie import session_cookie_signing_salt
 from registry.auth.session_cookie import clear_session_cookie
-from registry.common.session_cookie import session_cookie_signing_salt
-from registry.core.config import Settings
 from tests.auth_server.unit.test_egress_vault_identity_properties import (
     _COLLIDING_PROFILE,
     _client,
@@ -159,7 +159,7 @@ def _registry_sees_browser_session(
     )
     with (
         patch.object(registry_dependencies, "signer", server_module.signer),
-        patch("registry.auth.session_store._get_collection", AsyncMock(return_value=store)),
+        patch("common.session.store._get_collection", AsyncMock(return_value=store)),
         patch(
             "registry.auth.dependencies.map_cognito_groups_to_scopes",
             AsyncMock(return_value=[]),
@@ -549,7 +549,7 @@ def _registry_accepts(
     """Return whether the registry's ``resolve_session_from_cookie`` accepts ``cookie``."""
     with (
         patch.object(registry_dependencies, "signer", server_module.signer),
-        patch("registry.auth.session_store._get_collection", AsyncMock(return_value=store)),
+        patch("common.session.store._get_collection", AsyncMock(return_value=store)),
     ):
         record = asyncio.run(registry_dependencies.resolve_session_from_cookie(cookie))
     return record is not None

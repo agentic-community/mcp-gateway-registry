@@ -82,7 +82,7 @@ def _origin(
     """Return scheme://host:port for a URL, lower-cased with the port made explicit.
 
     This script runs outside the registry package, so it cannot import
-    registry.utils.url_guard.normalize_url_identity. It applies the parts of
+    common.url_guard.normalize_url_identity. It applies the parts of
     that rule an origin needs: lower-case scheme and host, an explicit default
     port, http or https only, and no userinfo.
 

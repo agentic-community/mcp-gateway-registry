@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from registry.core.config import RegistryMode
+from common.config import RegistryMode
 from registry.middleware.mode_filter import (
     _get_path_category,
     _is_path_allowed,
@@ -185,7 +185,7 @@ class TestMiddlewareIntegration:
 
     @pytest.mark.asyncio
     @patch("registry.middleware.mode_filter.settings")
-    @patch("registry.middleware.mode_filter.MODE_BLOCKED_REQUESTS")
+    @patch("registry.middleware.mode_filter.mode_blocked_requests_total")
     async def test_middleware_blocks_disabled_endpoint(
         self,
         mock_metrics,
@@ -217,7 +217,7 @@ class TestMiddlewareIntegration:
 
     @pytest.mark.asyncio
     @patch("registry.middleware.mode_filter.settings")
-    @patch("registry.middleware.mode_filter.MODE_BLOCKED_REQUESTS")
+    @patch("registry.middleware.mode_filter.mode_blocked_requests_total")
     async def test_middleware_allows_enabled_endpoint(
         self,
         mock_metrics,

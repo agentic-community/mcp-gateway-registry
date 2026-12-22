@@ -2,7 +2,7 @@
 
 import pytest
 
-from registry.core.config import Settings
+from common.config import Settings
 
 
 @pytest.fixture(autouse=True)

@@ -26,13 +26,15 @@ The same set of variables is set across all three deployment modes; only the fil
 | OAuth client ID for M2M tokens (optional) | `PINGFEDERATE_M2M_CLIENT_ID` | `pingfederate_m2m_client_id` | `pingfederate.m2mClientId` |
 | OAuth client secret for M2M (**secret**) | `PINGFEDERATE_M2M_CLIENT_SECRET` | `pingfederate_m2m_client_secret` | `pingfederate.m2mClientSecret` (or `pingfederate.m2mClientSecretExistingSecret`) |
 | Static audience override (optional) | `PINGFEDERATE_APPLICATION_ID_URI` | `pingfederate_application_id_uri` | `pingfederate.applicationIdUri` |
-| JWT claim name for groups | `PINGFEDERATE_GROUPS_CLAIM` | `pingfederate_groups_claim` | `pingfederate.groupsClaim` |
+| Group claim for UserInfo and tokens (defaults to `groups`) | `PINGFEDERATE_GROUPS_CLAIM` | `pingfederate_groups_claim` | `pingfederate.groupsClaim` |
 | Admin API URL (registry creates clients/users) | `PF_ADMIN_URL` | `pf_admin_url` | `pingfederateAdmin.url` |
 | Admin API username | `PF_ADMIN_USER` | `pf_admin_user` | `pingfederateAdmin.user` |
 | Admin API password (**secret**) | `PF_ADMIN_PASS` | `pf_admin_pass` | `pingfederateAdmin.password` (or `pingfederateAdmin.passwordExistingSecret`) |
 | User-to-group fallback allowlist | `IDP_USER_GROUP_FALLBACK_ENABLED_PROVIDERS=pingfederate` | `idp_user_group_fallback_enabled_providers = "pingfederate"` | `idpUserGroupFallbackEnabledProviders: "pingfederate"` (registry + auth-server) |
 
 Note on the provider switch: Docker (`AUTH_PROVIDER`) and Helm (`authProvider.type`) take a provider-name string. The Terraform module has no `auth_provider` variable; you enable exactly one provider by setting its boolean `*_enabled` flag to true (leave the others false), and the module derives the `AUTH_PROVIDER` value for the containers. If you enable none, Keycloak is the default. So for Terraform, `pingfederate_enabled = true` is the only switch needed.
+
+If `PINGFEDERATE_GROUPS_CLAIM` is unset or blank, the gateway reads `groups` in UserInfo, verified ID tokens, and bearer tokens. A claim set explicitly in `auth_server/oauth2_providers.yml` takes precedence for UserInfo.
 
 The "secret" rows must be sourced from a secrets store in production (AWS Secrets Manager for Terraform, a Kubernetes Secret for Helm via `*ExistingSecret`). Don't paste secrets into `terraform.tfvars` or `values.yaml` checked into git.
 

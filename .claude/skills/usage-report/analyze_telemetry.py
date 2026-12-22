@@ -909,7 +909,7 @@ def _compute_instance_lifetime(
 INTERNAL_CLASSIFICATION_SINCE_RELEASE = "1.24.5"
 
 # The internal deployment types we expect (matches InternalDeploymentType in
-# registry/core/config.py). "none" means not an internal deployment.
+# common/config.py). "none" means not an internal deployment.
 INTERNAL_DEPLOYMENT_TYPES = ("dev", "workshop", "other")
 
 

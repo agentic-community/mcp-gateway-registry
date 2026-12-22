@@ -14,10 +14,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from common import url_guard
+from common.exceptions import UrlValidationError
+from common.url_guard import PROXY_PROFILE
 from registry.core import mcp_client
-from registry.exceptions import UrlValidationError
-from registry.utils import url_guard
-from registry.utils.url_guard import PROXY_PROFILE
 from registry.utils.url_guard_httpx2 import GuardedHttpx2AsyncTransport
 
 pytestmark = pytest.mark.unit

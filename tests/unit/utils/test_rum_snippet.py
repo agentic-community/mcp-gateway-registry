@@ -104,7 +104,7 @@ class TestRumTrustBoundary:
         This is the trust-boundary guarantee: the value comes only from the
         process environment, never from a request body or a mutable store.
         """
-        from registry.core.config import Settings
+        from common.config import Settings
 
         assert "rum_snippet_b64" in Settings.model_fields
         assert Settings.model_fields["rum_snippet_b64"].default == ""

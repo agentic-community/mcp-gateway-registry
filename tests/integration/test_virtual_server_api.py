@@ -174,7 +174,7 @@ class TestCreateVirtualServer:
 
     def test_create_validation_error(self, client, mock_auth_admin, mock_vs_service):
         """Test creating with invalid data returns 400."""
-        from registry.exceptions import VirtualServerValidationError
+        from common.exceptions import VirtualServerValidationError
 
         mock_vs_service.create_virtual_server.side_effect = VirtualServerValidationError(
             "Backend server '/nonexistent' does not exist"
@@ -194,7 +194,7 @@ class TestCreateVirtualServer:
 
     def test_create_duplicate_path_returns_409(self, client, mock_auth_admin, mock_vs_service):
         """Test creating virtual server with duplicate path returns 409."""
-        from registry.exceptions import VirtualServerAlreadyExistsError
+        from common.exceptions import VirtualServerAlreadyExistsError
 
         mock_vs_service.create_virtual_server.side_effect = VirtualServerAlreadyExistsError(
             "/virtual/dev-essentials"
@@ -313,7 +313,7 @@ class TestDeleteVirtualServer:
 
     def test_delete_not_found(self, client, mock_auth_admin, mock_vs_service):
         """Test deleting a nonexistent virtual server."""
-        from registry.exceptions import VirtualServerNotFoundError
+        from common.exceptions import VirtualServerNotFoundError
 
         mock_vs_service.delete_virtual_server.side_effect = VirtualServerNotFoundError(
             "/virtual/nonexistent"
@@ -365,7 +365,7 @@ class TestToggleVirtualServer:
 
     def test_toggle_not_found(self, client, mock_auth_admin, mock_vs_service):
         """Test toggling a nonexistent virtual server returns 404."""
-        from registry.exceptions import VirtualServerNotFoundError
+        from common.exceptions import VirtualServerNotFoundError
 
         mock_vs_service.toggle_virtual_server.side_effect = VirtualServerNotFoundError(
             "/virtual/nonexistent"
@@ -384,7 +384,7 @@ class TestToggleVirtualServer:
 
     def test_toggle_validation_error(self, client, mock_auth_admin, mock_vs_service):
         """Test toggling with validation error returns 400."""
-        from registry.exceptions import VirtualServerValidationError
+        from common.exceptions import VirtualServerValidationError
 
         mock_vs_service.toggle_virtual_server.side_effect = VirtualServerValidationError(
             "Cannot enable virtual server with no tool mappings"
@@ -435,7 +435,7 @@ class TestVirtualServerTools:
 
     def test_get_tools_not_found(self, client, mock_auth_admin, mock_vs_service):
         """Test getting tools for nonexistent server returns 404."""
-        from registry.exceptions import VirtualServerNotFoundError
+        from common.exceptions import VirtualServerNotFoundError
 
         mock_vs_service.resolve_tools.side_effect = VirtualServerNotFoundError(
             "/virtual/nonexistent"
@@ -474,7 +474,7 @@ class TestUpdateVirtualServerErrors:
 
     def test_update_not_found(self, client, mock_auth_admin, mock_vs_service):
         """Test updating a nonexistent virtual server returns 404."""
-        from registry.exceptions import VirtualServerNotFoundError
+        from common.exceptions import VirtualServerNotFoundError
 
         mock_vs_service.update_virtual_server.side_effect = VirtualServerNotFoundError(
             "/virtual/nonexistent"
@@ -493,7 +493,7 @@ class TestUpdateVirtualServerErrors:
 
     def test_update_validation_error(self, client, mock_auth_admin, mock_vs_service):
         """Test updating with invalid data returns 400."""
-        from registry.exceptions import VirtualServerValidationError
+        from common.exceptions import VirtualServerValidationError
 
         mock_vs_service.update_virtual_server.side_effect = VirtualServerValidationError(
             "Tool mapping validation failed"
@@ -655,7 +655,7 @@ class TestRateVirtualServer:
 
     def test_rate_not_found(self, client, mock_auth_user, mock_vs_service):
         """Test rating a nonexistent virtual server returns 404."""
-        from registry.exceptions import VirtualServerNotFoundError
+        from common.exceptions import VirtualServerNotFoundError
 
         mock_vs_service.rate_virtual_server.side_effect = VirtualServerNotFoundError(
             "/virtual/nonexistent"
@@ -733,7 +733,7 @@ class TestGetVirtualServerRating:
 
     def test_get_rating_not_found(self, client, mock_auth_user, mock_vs_service):
         """Test getting rating for nonexistent virtual server returns 404."""
-        from registry.exceptions import VirtualServerNotFoundError
+        from common.exceptions import VirtualServerNotFoundError
 
         mock_vs_service.get_virtual_server_rating.side_effect = VirtualServerNotFoundError(
             "/virtual/nonexistent"

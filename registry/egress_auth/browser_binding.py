@@ -29,9 +29,9 @@ from fastapi import (
     Response,
 )
 
-from registry.common.session_cookie import session_cookie_secure_flag
-from registry.core.config import settings
-from registry.utils.request_utils import is_request_https
+from common.config import settings
+from common.request_utils import is_request_https
+from common.session_cookie import session_cookie_secure_flag
 
 # Every consent cookie's name starts with this; the rest is a short digest.
 CONSENT_COOKIE_PREFIX: str = "egress_consent_"

@@ -10,7 +10,7 @@ from typing import (
     Any,
 )
 
-from ..common.log_redaction import redact_url
+from common.log_redaction import redact_url
 
 logger = logging.getLogger(__name__)
 

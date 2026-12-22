@@ -664,7 +664,7 @@ needs so it does not fall back to loading and counting in Python.}
 
 ### Settings Class Updates
 
-Add to `registry/core/config.py`:
+Add to `common/config.py`:
 
 ```python
     # Feature-specific settings
@@ -1646,7 +1646,7 @@ uv run python registry_management.py {command} --invalid-flag bad-value
 
 ## 4. Deployment Surface Tests (Docker, ECS, Helm)
 
-*Include this section whenever the feature adds or modifies ANY config parameter (env var, setting, Terraform variable, Helm value, secret). Otherwise replace with: "**Not Applicable** - feature introduces no new config parameters. Verified by reviewing diff of `registry/core/config.py`."*
+*Include this section whenever the feature adds or modifies ANY config parameter (env var, setting, Terraform variable, Helm value, secret). Otherwise replace with: "**Not Applicable** - feature introduces no new config parameters. Verified by reviewing diff of `common/config.py`."*
 
 ### 4.0 Unified Parameter Reference Updated
 

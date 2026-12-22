@@ -1,4 +1,4 @@
-"""Unit tests for registry/utils/logging_setup.py and mongodb_log_handler.py."""
+"""Unit tests for common/logging_setup.py and mongodb_log_handler.py."""
 
 import json
 import logging
@@ -15,14 +15,14 @@ class TestSetupLogging:
     """Test the shared setup_logging function."""
 
     def test_creates_console_handler(self, tmp_path):
-        with patch("registry.core.config.settings") as mock_settings:
+        with patch("common.config.settings") as mock_settings:
             mock_settings.app_log_level = "INFO"
             mock_settings.app_log_max_bytes = 50 * 1024 * 1024
             mock_settings.app_log_backup_count = 5
             mock_settings.app_log_centralized_enabled = False
             mock_settings.log_dir = tmp_path
 
-            from registry.utils.logging_setup import setup_logging
+            from common.logging_setup import setup_logging
 
             setup_logging(service_name="test-service", log_file=tmp_path / "test.log")
 
@@ -31,14 +31,14 @@ class TestSetupLogging:
             assert logging.StreamHandler in handler_types
 
     def test_creates_rotating_file_handler(self, tmp_path):
-        with patch("registry.core.config.settings") as mock_settings:
+        with patch("common.config.settings") as mock_settings:
             mock_settings.app_log_level = "INFO"
             mock_settings.app_log_max_bytes = 50 * 1024 * 1024
             mock_settings.app_log_backup_count = 5
             mock_settings.app_log_centralized_enabled = False
             mock_settings.log_dir = tmp_path
 
-            from registry.utils.logging_setup import setup_logging
+            from common.logging_setup import setup_logging
 
             log_path = setup_logging(
                 service_name="test-service",
@@ -52,14 +52,14 @@ class TestSetupLogging:
             assert RotatingFileHandler in handler_types
 
     def test_rotating_handler_uses_settings(self, tmp_path):
-        with patch("registry.core.config.settings") as mock_settings:
+        with patch("common.config.settings") as mock_settings:
             mock_settings.app_log_level = "WARNING"
             mock_settings.app_log_max_bytes = 10 * 1024 * 1024
             mock_settings.app_log_backup_count = 3
             mock_settings.app_log_centralized_enabled = False
             mock_settings.log_dir = tmp_path
 
-            from registry.utils.logging_setup import setup_logging
+            from common.logging_setup import setup_logging
 
             setup_logging(service_name="test-service", log_file=tmp_path / "test.log")
 
@@ -70,33 +70,33 @@ class TestSetupLogging:
             assert rotating_handlers[0].backupCount == 3
 
     def test_default_log_file_path(self, tmp_path):
-        with patch("registry.core.config.settings") as mock_settings:
+        with patch("common.config.settings") as mock_settings:
             mock_settings.app_log_level = "INFO"
             mock_settings.app_log_max_bytes = 50 * 1024 * 1024
             mock_settings.app_log_backup_count = 5
             mock_settings.app_log_centralized_enabled = False
             mock_settings.log_dir = tmp_path
 
-            from registry.utils.logging_setup import setup_logging
+            from common.logging_setup import setup_logging
 
             log_path = setup_logging(service_name="registry")
 
             assert log_path == tmp_path / "registry.log"
 
     def test_mongodb_handler_not_added_when_disabled(self, tmp_path):
-        with patch("registry.core.config.settings") as mock_settings:
+        with patch("common.config.settings") as mock_settings:
             mock_settings.app_log_level = "INFO"
             mock_settings.app_log_max_bytes = 50 * 1024 * 1024
             mock_settings.app_log_backup_count = 5
             mock_settings.app_log_centralized_enabled = False
             mock_settings.log_dir = tmp_path
 
-            from registry.utils.logging_setup import setup_logging
+            from common.logging_setup import setup_logging
 
             setup_logging(service_name="test", log_file=tmp_path / "test.log")
 
             root = logging.getLogger()
-            from registry.utils.mongodb_log_handler import MongoDBLogHandler
+            from common.storage.log_handler import MongoDBLogHandler
 
             mongo_handlers = [h for h in root.handlers if isinstance(h, MongoDBLogHandler)]
             assert len(mongo_handlers) == 0
@@ -107,14 +107,14 @@ class TestSetupLogging:
         root.addHandler(dummy_handler)
         initial_count = len(root.handlers)
 
-        with patch("registry.core.config.settings") as mock_settings:
+        with patch("common.config.settings") as mock_settings:
             mock_settings.app_log_level = "INFO"
             mock_settings.app_log_max_bytes = 50 * 1024 * 1024
             mock_settings.app_log_backup_count = 5
             mock_settings.app_log_centralized_enabled = False
             mock_settings.log_dir = tmp_path
 
-            from registry.utils.logging_setup import setup_logging
+            from common.logging_setup import setup_logging
 
             setup_logging(service_name="test", log_file=tmp_path / "test.log")
 
@@ -149,18 +149,16 @@ class TestJsonlFormatter:
         )
 
     def test_mandatory_fields_present(self):
-        from registry.utils.logging_setup import JsonlFormatter
+        from common.logging_setup import JsonlFormatter
 
         formatter = JsonlFormatter(service_name="registry")
-        rec = self._make_record(
-            name="registry.core.config", msg="Starting on port %d", args=(8000,)
-        )
+        rec = self._make_record(name="common.config", msg="Starting on port %d", args=(8000,))
         out = formatter.format(rec)
         payload = json.loads(out)
 
         assert payload["service"] == "registry"
         assert payload["level"] == "INFO"
-        assert payload["logger"] == "registry.core.config"
+        assert payload["logger"] == "common.config"
         assert payload["filename"] == "example.py"
         assert payload["lineno"] == 42
         assert payload["message"] == "Starting on port 8000"
@@ -169,7 +167,7 @@ class TestJsonlFormatter:
         assert {"exc_type", "exc_message", "stack_trace"}.isdisjoint(payload)
 
     def test_timestamp_iso_utc_with_offset(self):
-        from registry.utils.logging_setup import JsonlFormatter
+        from common.logging_setup import JsonlFormatter
 
         formatter = JsonlFormatter(service_name="auth-server")
         out = formatter.format(self._make_record())
@@ -178,7 +176,7 @@ class TestJsonlFormatter:
         assert dt.tzinfo is not None
 
     def test_exception_fields_populated(self):
-        from registry.utils.logging_setup import JsonlFormatter
+        from common.logging_setup import JsonlFormatter
 
         formatter = JsonlFormatter(service_name="registry")
         try:
@@ -196,7 +194,7 @@ class TestJsonlFormatter:
         assert "Traceback" in payload["stack_trace"]
 
     def test_output_is_single_line(self):
-        from registry.utils.logging_setup import JsonlFormatter
+        from common.logging_setup import JsonlFormatter
 
         formatter = JsonlFormatter(service_name="registry")
         rec = self._make_record(msg="line1\nline2")
@@ -207,7 +205,7 @@ class TestJsonlFormatter:
         assert payload["message"] == "line1\nline2"
 
     def test_utf8_preserved(self):
-        from registry.utils.logging_setup import JsonlFormatter
+        from common.logging_setup import JsonlFormatter
 
         formatter = JsonlFormatter(service_name="registry")
         rec = self._make_record(msg="café résumé 中文")
@@ -220,7 +218,7 @@ class TestSetupLoggingFileFormatSelection:
     """Tests that APP_LOG_FILE_FORMAT selects the file handler formatter."""
 
     def test_json_format_uses_jsonl_formatter(self, tmp_path):
-        with patch("registry.core.config.settings") as mock_settings:
+        with patch("common.config.settings") as mock_settings:
             mock_settings.app_log_level = "INFO"
             mock_settings.app_log_max_bytes = 50 * 1024 * 1024
             mock_settings.app_log_backup_count = 5
@@ -228,7 +226,7 @@ class TestSetupLoggingFileFormatSelection:
             mock_settings.app_log_file_format = "json"
             mock_settings.log_dir = tmp_path
 
-            from registry.utils.logging_setup import JsonlFormatter, setup_logging
+            from common.logging_setup import JsonlFormatter, setup_logging
 
             setup_logging(service_name="registry", log_file=tmp_path / "registry.log")
 
@@ -238,7 +236,7 @@ class TestSetupLoggingFileFormatSelection:
             assert isinstance(rotating[0].formatter, JsonlFormatter)
 
     def test_text_format_uses_plain_formatter(self, tmp_path):
-        with patch("registry.core.config.settings") as mock_settings:
+        with patch("common.config.settings") as mock_settings:
             mock_settings.app_log_level = "INFO"
             mock_settings.app_log_max_bytes = 50 * 1024 * 1024
             mock_settings.app_log_backup_count = 5
@@ -246,7 +244,7 @@ class TestSetupLoggingFileFormatSelection:
             mock_settings.app_log_file_format = "text"
             mock_settings.log_dir = tmp_path
 
-            from registry.utils.logging_setup import JsonlFormatter, setup_logging
+            from common.logging_setup import JsonlFormatter, setup_logging
 
             setup_logging(service_name="registry", log_file=tmp_path / "registry.log")
 
@@ -260,7 +258,7 @@ class TestSetupLoggingFileFormatSelection:
     def test_jsonl_output_is_parseable_end_to_end(self, tmp_path):
         log_path = tmp_path / "registry.log"
 
-        with patch("registry.core.config.settings") as mock_settings:
+        with patch("common.config.settings") as mock_settings:
             mock_settings.app_log_level = "INFO"
             mock_settings.app_log_max_bytes = 50 * 1024 * 1024
             mock_settings.app_log_backup_count = 5
@@ -268,7 +266,7 @@ class TestSetupLoggingFileFormatSelection:
             mock_settings.app_log_file_format = "json"
             mock_settings.log_dir = tmp_path
 
-            from registry.utils.logging_setup import setup_logging
+            from common.logging_setup import setup_logging
 
             setup_logging(service_name="registry", log_file=log_path)
 
@@ -294,7 +292,7 @@ class TestMongoDBLogHandler:
     """Test the MongoDBLogHandler class."""
 
     def test_emit_buffers_record(self):
-        with patch("registry.core.config.settings") as mock_settings:
+        with patch("common.config.settings") as mock_settings:
             mock_settings.documentdb_namespace = "test"
             mock_settings.documentdb_host = "localhost"
             mock_settings.documentdb_port = 27017
@@ -307,7 +305,7 @@ class TestMongoDBLogHandler:
             mock_settings.documentdb_database = "test_db"
             mock_settings.storage_backend = "mongodb-ce"
 
-            from registry.utils.mongodb_log_handler import MongoDBLogHandler
+            from common.storage.log_handler import MongoDBLogHandler
 
             handler = MongoDBLogHandler(
                 service_name="test-service",
@@ -336,7 +334,7 @@ class TestMongoDBLogHandler:
             handler._closed = True
 
     def test_emit_ignored_when_closed(self):
-        with patch("registry.core.config.settings") as mock_settings:
+        with patch("common.config.settings") as mock_settings:
             mock_settings.documentdb_namespace = "test"
             mock_settings.documentdb_host = "localhost"
             mock_settings.documentdb_port = 27017
@@ -349,7 +347,7 @@ class TestMongoDBLogHandler:
             mock_settings.documentdb_database = "test_db"
             mock_settings.storage_backend = "mongodb-ce"
 
-            from registry.utils.mongodb_log_handler import MongoDBLogHandler
+            from common.storage.log_handler import MongoDBLogHandler
 
             handler = MongoDBLogHandler(
                 service_name="test",
@@ -374,8 +372,8 @@ class TestMongoDBLogHandler:
 
     def test_flush_triggers_at_buffer_size(self):
         with (
-            patch("registry.core.config.settings") as mock_settings,
-            patch("registry.utils.mongodb_log_handler.MongoDBLogHandler._flush") as mock_flush,
+            patch("common.config.settings") as mock_settings,
+            patch("common.storage.log_handler.MongoDBLogHandler._flush") as mock_flush,
         ):
             mock_settings.documentdb_namespace = "test"
             mock_settings.documentdb_host = "localhost"
@@ -389,7 +387,7 @@ class TestMongoDBLogHandler:
             mock_settings.documentdb_database = "test_db"
             mock_settings.storage_backend = "mongodb-ce"
 
-            from registry.utils.mongodb_log_handler import MongoDBLogHandler
+            from common.storage.log_handler import MongoDBLogHandler
 
             handler = MongoDBLogHandler(
                 service_name="test",

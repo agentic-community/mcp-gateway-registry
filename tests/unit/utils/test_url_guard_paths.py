@@ -1,4 +1,4 @@
-"""Unit tests for the URL path confinement helpers in registry.utils.url_guard.
+"""Unit tests for the URL path confinement helpers in common.url_guard.
 
 path_escapes_base refuses "." and ".." segments in plain and percent-encoded
 form, plus backslashes. decoded_subpath_reject_reason applies the stricter rule
@@ -8,7 +8,7 @@ left, and no control character, "?" or "#".
 
 import pytest
 
-from registry.utils.url_guard import (
+from common.url_guard import (
     decoded_subpath_reject_reason,
     path_escapes_base,
 )

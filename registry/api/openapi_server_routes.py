@@ -25,10 +25,11 @@ from fastapi.responses import (
     Response,
 )
 
+from common.config import settings
+
 from ..audit.context import set_audit_action
 from ..auth.csrf import verify_csrf_token_flexible
 from ..auth.dependencies import nginx_proxied_auth
-from ..core.config import settings
 from ..schemas.openapi_server_models import (
     SLUG_PATTERN,
     TARGET_NAME_PATTERN,

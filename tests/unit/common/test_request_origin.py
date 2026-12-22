@@ -1,8 +1,8 @@
-"""Tests for registry/common/request_origin.py."""
+"""Tests for common/request_origin.py."""
 
 import pytest
 
-from registry.common.request_origin import (
+from common.request_origin import (
     ORIGIN_MALFORMED,
     ORIGIN_MISSING,
     ORIGIN_NULL,

@@ -25,17 +25,14 @@ from urllib.parse import urlencode, urlparse, urlunparse
 
 import httpx
 
-from registry.common.log_redaction import redact_url
-from registry.egress_auth.schemas import (
+from common.egress_auth.schemas import (
     OAuthProviderConfig,
     StoredToken,
     TokenEndpointAuthStyle,
 )
-from registry.exceptions import UrlValidationError
-from registry.utils.url_guard import (
-    CREDENTIALED_OAUTH_PROFILE,
-    shared_guarded_async_client,
-)
+from common.exceptions import UrlValidationError
+from common.log_redaction import redact_url
+from common.url_guard import CREDENTIALED_OAUTH_PROFILE, shared_guarded_async_client
 
 logger = logging.getLogger(__name__)
 

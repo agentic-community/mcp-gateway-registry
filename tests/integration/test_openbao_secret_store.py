@@ -25,8 +25,8 @@ import os
 
 import pytest
 
-from registry.egress_auth.schemas import StoredToken
-from registry.secrets import keys
+from common.egress_auth.schemas import StoredToken
+from common.secrets import keys
 
 hvac = pytest.importorskip("hvac")
 
@@ -73,7 +73,7 @@ def _token(access: str = "gho_real_access") -> StoredToken:
 
 @pytest.fixture
 def store():
-    from registry.secrets.openbao.store import OpenBaoStore
+    from common.secrets.openbao.store import OpenBaoStore
 
     client = hvac.Client(url=OPENBAO_ADDR, token=OPENBAO_TOKEN)
     s = OpenBaoStore(client=client, mount_point=OPENBAO_MOUNT, prefix=_TEST_PREFIX)

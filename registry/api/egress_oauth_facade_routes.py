@@ -34,8 +34,8 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
+from common.config import settings
 from registry.auth.dependencies import browser_session_context
-from registry.core.config import settings
 from registry.egress_auth import as_facade
 from registry.egress_auth.browser_binding import (
     new_browser_binding,

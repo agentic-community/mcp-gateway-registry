@@ -5,11 +5,11 @@ import random
 import pytest
 from pydantic import ValidationError
 
-from registry.constants import HealthStatus
-from registry.core.config import (
+from common.config import (
     Settings,
     settings,
 )
+from registry.constants import HealthStatus
 from registry.health.service import HealthMonitoringService
 
 SERVER_COUNT: int = 300

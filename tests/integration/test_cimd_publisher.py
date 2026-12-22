@@ -15,8 +15,8 @@ CIMD_PATH = "/oauth/client-metadata.json"
 
 
 def _app(monkeypatch, **overrides) -> FastAPI:
+    from common.auth import oauth_metadata as om
     from registry.api import wellknown_routes as wkr
-    from registry.auth import oauth_metadata as om
 
     class _Stub:
         registry_url = TEST_URL
@@ -130,8 +130,8 @@ def test_client_id_path_matches_actual_router_mount():
     import re
     from pathlib import Path
 
+    from common.auth.oauth_metadata import CIMD_PATH
     from registry.api.wellknown_routes import cimd_router
-    from registry.auth.oauth_metadata import CIMD_PATH
 
     route_paths = [
         r.path for r in cimd_router.routes if getattr(r, "name", "") == "get_oauth_client_metadata"
@@ -165,7 +165,7 @@ def test_client_id_has_exactly_one_construction_site():
     import re
     from pathlib import Path
 
-    from registry.auth.oauth_metadata import CIMD_PATH
+    from common.auth.oauth_metadata import CIMD_PATH
 
     registry_root = Path(__file__).resolve().parents[2] / "registry"
 

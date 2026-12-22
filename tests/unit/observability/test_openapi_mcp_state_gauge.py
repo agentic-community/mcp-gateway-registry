@@ -6,7 +6,7 @@ documented "container_reachable stays at 0" alert fire on every deployment.
 
 from unittest.mock import patch
 
-from registry.core.config import settings
+from common.config import settings
 from registry.observability import meters
 from registry.services import openapi_mcp_reconciler as reconciler
 

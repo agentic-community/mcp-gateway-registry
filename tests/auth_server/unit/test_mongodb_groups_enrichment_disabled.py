@@ -9,8 +9,9 @@ regardless of its ``enabled`` field.
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
-import mongodb_groups_enrichment as enrichment
 import pytest
+
+from auth_server import mongodb_groups_enrichment as enrichment
 
 
 def _make_collection(docs: list[dict[str, Any]]):

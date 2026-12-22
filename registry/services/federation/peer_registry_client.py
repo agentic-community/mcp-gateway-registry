@@ -70,25 +70,41 @@ class PeerRegistryClient(BaseFederationClient):
         # Fall back to global OAuth2 auth manager
         return self._auth_manager.get_token()
 
-    def fetch_servers(self, since_generation: int | None = None) -> list[dict[str, Any]] | None:
-        """
-        Fetch servers from peer registry.
+    def _fetch_collection(
+        self,
+        *,
+        path: str,
+        noun: str,
+        since_generation: int | None = None,
+        incremental: bool = True,
+    ) -> list[dict[str, Any]] | None:
+        """Fetch one federation collection from this peer.
+
+        The three public fetchers (servers, agents, security scans) differ only in
+        the endpoint, the noun they log, and whether the endpoint supports
+        incremental sync. Everything that matters -- how a missing or failed auth
+        token is handled, the header set, and how the peer's response envelope is
+        demuxed -- is one implementation so the three cannot drift apart.
 
         Args:
-            since_generation: Optional generation number for incremental sync.
-                            If provided, only returns servers updated since that generation.
+            path: Endpoint segment under /api/federation (e.g. "servers").
+            noun: Plural noun for log messages (e.g. "security scans").
+            since_generation: Generation watermark for an incremental fetch.
+            incremental: Whether this endpoint takes since_generation at all.
+                Security scans do not: the peer filters them by server visibility.
 
         Returns:
-            List of server dictionaries or None if fetch fails
+            The fetched items, or None if the fetch failed. None and [] are
+            DISTINCT to callers: peer_federation_service treats None as "peer
+            unreachable / refused" and [] as "peer has none", so a failure must
+            never be flattened into an empty list.
         """
-        # Build URL
-        url = f"{self.endpoint}/api/federation/servers"
+        url = f"{self.endpoint}/api/federation/{path}"
 
-        # Get authentication token
         try:
             token = self._get_auth_token()
         except ValueError as e:
-            logger.error(f"Cannot fetch servers: {e}")
+            logger.error(f"Cannot fetch {noun}: {e}")
             return None
 
         if not token:
@@ -97,48 +113,51 @@ class PeerRegistryClient(BaseFederationClient):
             )
             return None
 
-        # Build headers
         headers = {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
 
-        # Build query parameters
-        params = {}
-        if since_generation is not None:
-            params["since_generation"] = since_generation
-
-        # Make request
-        logger.info(
-            f"Fetching servers from peer '{self.peer_config.peer_id}' "
-            f"(since_generation={since_generation})"
-        )
-
-        response = self._make_request(url, headers=headers, params=params)
+        if incremental:
+            params = {}
+            if since_generation is not None:
+                params["since_generation"] = since_generation
+            logger.info(
+                f"Fetching {noun} from peer '{self.peer_config.peer_id}' "
+                f"(since_generation={since_generation})"
+            )
+            response = self._make_request(url, headers=headers, params=params)
+        else:
+            logger.info(f"Fetching {noun} from peer '{self.peer_config.peer_id}'")
+            response = self._make_request(url, headers=headers)
 
         if not response:
-            logger.error(f"Failed to fetch servers from peer '{self.peer_config.peer_id}'")
+            logger.error(f"Failed to fetch {noun} from peer '{self.peer_config.peer_id}'")
             return None
 
-        # Extract items from response
-        # Expected format: {"items": [...], "sync_generation": N, ...}
+        # Expected envelope: {"items": [...], "sync_generation": N, ...}; some
+        # peers answer with a bare list.
         if isinstance(response, dict):
             items = response.get("items", [])
-            sync_generation = response.get("sync_generation", 0)
             total_count = response.get("total_count", len(items))
-
-            logger.info(
-                f"Successfully fetched {len(items)} servers from peer "
-                f"'{self.peer_config.peer_id}' (generation={sync_generation}, "
-                f"total={total_count})"
-            )
+            if incremental:
+                logger.info(
+                    f"Successfully fetched {len(items)} {noun} from peer "
+                    f"'{self.peer_config.peer_id}' "
+                    f"(generation={response.get('sync_generation', 0)}, "
+                    f"total={total_count})"
+                )
+            else:
+                logger.info(
+                    f"Successfully fetched {len(items)} {noun} from peer "
+                    f"'{self.peer_config.peer_id}' (total={total_count})"
+                )
             return items
 
         elif isinstance(response, list):
-            # Handle direct list response
             logger.info(
-                f"Successfully fetched {len(response)} servers from peer "
+                f"Successfully fetched {len(response)} {noun} from peer "
                 f"'{self.peer_config.peer_id}' (direct list response)"
             )
             return response
@@ -149,155 +168,29 @@ class PeerRegistryClient(BaseFederationClient):
                 f"{type(response)}"
             )
             return None
+
+    def fetch_servers(self, since_generation: int | None = None) -> list[dict[str, Any]] | None:
+        """Fetch servers from peer registry, optionally since a generation."""
+        return self._fetch_collection(
+            path="servers", noun="servers", since_generation=since_generation
+        )
 
     def fetch_security_scans(self) -> list[dict[str, Any]] | None:
+        """Fetch security scan results from peer registry.
+
+        The peer filters these by server visibility, so there is no incremental
+        watermark to pass: what this client may see can change without any scan
+        being rewritten.
         """
-        Fetch security scan results from peer registry.
-
-        Security scans are filtered by the peer based on server visibility,
-        so only scans for servers visible to this client are returned.
-
-        Returns:
-            List of security scan dictionaries or None if fetch fails
-        """
-        # Build URL
-        url = f"{self.endpoint}/api/federation/security-scans"
-
-        # Get authentication token
-        try:
-            token = self._get_auth_token()
-        except ValueError as e:
-            logger.error(f"Cannot fetch security scans: {e}")
-            return None
-
-        if not token:
-            logger.error(
-                f"Failed to obtain authentication token for peer '{self.peer_config.peer_id}'"
-            )
-            return None
-
-        # Build headers
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        }
-
-        # Make request
-        logger.info(f"Fetching security scans from peer '{self.peer_config.peer_id}'")
-
-        response = self._make_request(url, headers=headers)
-
-        if not response:
-            logger.error(f"Failed to fetch security scans from peer '{self.peer_config.peer_id}'")
-            return None
-
-        # Extract items from response
-        # Expected format: {"items": [...], "sync_generation": N, ...}
-        if isinstance(response, dict):
-            items = response.get("items", [])
-            total_count = response.get("total_count", len(items))
-
-            logger.info(
-                f"Successfully fetched {len(items)} security scans from peer "
-                f"'{self.peer_config.peer_id}' (total={total_count})"
-            )
-            return items
-
-        elif isinstance(response, list):
-            # Handle direct list response
-            logger.info(
-                f"Successfully fetched {len(response)} security scans from peer "
-                f"'{self.peer_config.peer_id}' (direct list response)"
-            )
-            return response
-
-        else:
-            logger.error(
-                f"Unexpected response format from peer '{self.peer_config.peer_id}': "
-                f"{type(response)}"
-            )
-            return None
-
-    def fetch_agents(self, since_generation: int | None = None) -> list[dict[str, Any]] | None:
-        """
-        Fetch agents from peer registry.
-
-        Args:
-            since_generation: Optional generation number for incremental sync.
-                            If provided, only returns agents updated since that generation.
-
-        Returns:
-            List of agent dictionaries or None if fetch fails
-        """
-        # Build URL
-        url = f"{self.endpoint}/api/federation/agents"
-
-        # Get authentication token
-        try:
-            token = self._get_auth_token()
-        except ValueError as e:
-            logger.error(f"Cannot fetch agents: {e}")
-            return None
-
-        if not token:
-            logger.error(
-                f"Failed to obtain authentication token for peer '{self.peer_config.peer_id}'"
-            )
-            return None
-
-        # Build headers
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        }
-
-        # Build query parameters
-        params = {}
-        if since_generation is not None:
-            params["since_generation"] = since_generation
-
-        # Make request
-        logger.info(
-            f"Fetching agents from peer '{self.peer_config.peer_id}' "
-            f"(since_generation={since_generation})"
+        return self._fetch_collection(
+            path="security-scans", noun="security scans", incremental=False
         )
 
-        response = self._make_request(url, headers=headers, params=params)
-
-        if not response:
-            logger.error(f"Failed to fetch agents from peer '{self.peer_config.peer_id}'")
-            return None
-
-        # Extract items from response
-        # Expected format: {"items": [...], "sync_generation": N, ...}
-        if isinstance(response, dict):
-            items = response.get("items", [])
-            sync_generation = response.get("sync_generation", 0)
-            total_count = response.get("total_count", len(items))
-
-            logger.info(
-                f"Successfully fetched {len(items)} agents from peer "
-                f"'{self.peer_config.peer_id}' (generation={sync_generation}, "
-                f"total={total_count})"
-            )
-            return items
-
-        elif isinstance(response, list):
-            # Handle direct list response
-            logger.info(
-                f"Successfully fetched {len(response)} agents from peer "
-                f"'{self.peer_config.peer_id}' (direct list response)"
-            )
-            return response
-
-        else:
-            logger.error(
-                f"Unexpected response format from peer '{self.peer_config.peer_id}': "
-                f"{type(response)}"
-            )
-            return None
+    def fetch_agents(self, since_generation: int | None = None) -> list[dict[str, Any]] | None:
+        """Fetch agents from peer registry, optionally since a generation."""
+        return self._fetch_collection(
+            path="agents", noun="agents", since_generation=since_generation
+        )
 
     def check_peer_health(self) -> bool:
         """
@@ -318,8 +211,8 @@ class PeerRegistryClient(BaseFederationClient):
         # FEDERATION profile (no allowlist bypass) as the pinned transport that
         # backs self.client. Fail closed. The authoritative, rebinding-safe block
         # still happens inside the guarded transport at connect time.
-        from ...exceptions import UrlValidationError
-        from ...utils.url_guard import FEDERATION_PROFILE, validate_url
+        from common.exceptions import UrlValidationError
+        from common.url_guard import FEDERATION_PROFILE, validate_url
 
         try:
             validate_url(health_url, profile=FEDERATION_PROFILE)

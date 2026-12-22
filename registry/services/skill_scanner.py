@@ -15,12 +15,16 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ..core.config import settings
+from common.config import settings
+
 from ..repositories.factory import get_skill_security_scan_repository
 from ..schemas.skill_security import SkillSecurityScanConfig, SkillSecurityScanResult
-from .scanner_llm_analyzer import (
-    ensure_llm_analyzer_available,
+from .scan_analysis import (
+    analyze_scan_findings,
+    latest_scan_result,
+    latest_scan_summaries,
 )
+from .scanner_llm_analyzer import ensure_llm_analyzer_available
 
 logger = logging.getLogger(__name__)
 
@@ -257,7 +261,7 @@ class SkillScannerService:
                 metadata target, bad scheme, or DNS rebinding at fetch time).
             httpx.HTTPError: If download fails.
         """
-        from ..utils.url_guard import guarded_client, validate_url
+        from common.url_guard import guarded_client, validate_url
 
         # Fail-closed pre-check for a clear early rejection; the guarded client
         # additionally pins the resolved public IP so the fetch cannot rebind to
@@ -311,81 +315,35 @@ class SkillScannerService:
         return raw_output
 
     def _analyze_scan_results(self, raw_output: dict) -> tuple[bool, int, int, int, int]:
-        """
-        Analyze scan results and extract severity counts.
+        """Tally findings by severity and decide the verdict.
 
         Args:
-            raw_output: Parsed scanner output dict
+            raw_output: Parsed scanner output.
 
         Returns:
-            Tuple of (is_safe, critical_count, high_count, medium_count, low_count)
+            Tuple of (is_safe, critical_count, high_count, medium_count, low_count).
         """
-        critical = high = medium = low = 0
-
-        analysis_results = raw_output.get("analysis_results", {})
-        for analyzer_data in analysis_results.values():
-            if isinstance(analyzer_data, dict):
-                for finding in analyzer_data.get("findings", []):
-                    severity = finding.get("severity", "").lower()
-                    if severity == "critical":
-                        critical += 1
-                    elif severity == "high":
-                        high += 1
-                    elif severity == "medium":
-                        medium += 1
-                    elif severity == "low":
-                        low += 1
-
-        is_safe = critical == 0 and high == 0
-
-        logger.info(
-            f"Skill security analysis: Critical={critical}, High={high}, Medium={medium}, Low={low}"
-        )
-        return is_safe, critical, high, medium, low
+        return analyze_scan_findings(raw_output, entity_label="skill")
 
     async def get_scan_summaries(self) -> dict[str, dict]:
-        """
-        Bulk-load lightweight scan summaries for all skills.
-
-        Returns a path -> summary map (scan_failed + per-severity counts) so the
-        skills list endpoint can attach icon data inline instead of forcing the
-        frontend to fetch each skill's scan individually (N+1).
+        """Bulk-load lightweight scan summaries for every skill.
 
         Returns:
-            Mapping of skill path to its lightweight scan summary. Empty on error.
+            Mapping of skill path to its summary, so the list endpoint can attach
+            icon data inline instead of forcing an N+1 fetch. Empty on error.
         """
-        from .scan_summary import build_scan_summary_map
-
-        try:
-            # list_latest() collapses scan history to one (newest) doc per path
-            # at the data layer, so we don't transfer the full history. The map
-            # builder still dedups defensively in case a backend returns dupes.
-            scans = await self.scan_repo.list_latest()
-            return build_scan_summary_map(scans)
-        except Exception:
-            logger.exception("Failed to bulk-load skill security scan summaries")
-            return {}
+        return await latest_scan_summaries(self.scan_repo, entity_label="skill")
 
     async def get_scan_result(self, skill_path: str) -> dict | None:
-        """
-        Get the latest scan result for a skill.
+        """Get the latest scan result for one skill.
 
         Args:
-            skill_path: Skill path (e.g., /skills/pdf-processing)
+            skill_path: Entity path (e.g. "/cloudflare-docs").
 
         Returns:
-            Dictionary containing scan results, or None if no scan found
+            The scan as a dict, or None when never scanned or unreadable.
         """
-        try:
-            scan_result = await self.scan_repo.get_latest(skill_path)
-            if scan_result:
-                if hasattr(scan_result, "model_dump"):
-                    return scan_result.model_dump()
-                return scan_result
-            return None
-        except Exception:
-            logger.exception(f"Error loading skill scan results for {skill_path}")
-            return None
+        return await latest_scan_result(self.scan_repo, skill_path, entity_label="skill")
 
 
 # Global singleton instance

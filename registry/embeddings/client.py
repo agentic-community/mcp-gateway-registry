@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ..utils.embeddings_provider import (
+from common.embeddings_provider import (
     PROVIDER_AZURE,
     PROVIDER_BEDROCK_COHERE,
     PROVIDER_BEDROCK_TITAN,
@@ -28,6 +28,7 @@ from ..utils.embeddings_provider import (
     RemoteModel,
     resolve_remote_model,
 )
+
 from .adapters import (
     AZURE_DEFAULT_API_VERSION,
     _extract_raw_array,

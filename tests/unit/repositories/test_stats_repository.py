@@ -28,14 +28,14 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from registry.repositories.stats_repository import (
+from common.storage.stats_repository import (
     _reset_stale_windows,
     get_auth_path_counts,
     increment_auth_path_counters,
     increment_search_counter,
 )
 
-CLIENT_TARGET = "registry.repositories.documentdb.client.get_documentdb_client"
+CLIENT_TARGET = "common.storage.client.get_documentdb_client"
 
 
 def _get_path(doc: dict, path: str):

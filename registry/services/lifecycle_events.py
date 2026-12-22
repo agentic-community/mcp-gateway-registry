@@ -9,7 +9,8 @@ and dispatch it fire-and-forget.
 import asyncio
 import logging
 
-from ..core.config import settings
+from common.config import settings
+
 from ..schemas.agent_security import AgentSecurityScanResult
 from ..schemas.security import SecurityScanResult
 

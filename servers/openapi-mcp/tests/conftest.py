@@ -14,7 +14,7 @@ import hubs  # noqa: E402
 import pytest  # noqa: E402
 from settings import GuardSettings  # noqa: E402
 
-from registry.utils import url_guard  # noqa: E402
+from common import url_guard  # noqa: E402
 
 SYNC_SECRET: str = os.environ["OPENAPI_MCP_SYNC_SECRET"]
 

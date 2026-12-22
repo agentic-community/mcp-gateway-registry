@@ -29,7 +29,7 @@ locals {
   }
 
   # Storage backend classification (issue #955).
-  # Keep mongodb_compatible_backends in sync with registry/core/config.py
+  # Keep mongodb_compatible_backends in sync with common/config.py
   # ALLOWED_STORAGE_BACKENDS / MONGODB_BACKENDS (issue #954).
   #
   # - is_aws_documentdb:     true only when Terraform should provision AWS DocumentDB.

@@ -12,9 +12,7 @@ import re
 import stat
 from pathlib import Path
 
-# First URL path segment the branding route owns. Servers and agents cannot be
-# registered under it (see url_guard.validate_server_path and agent_models).
-BRANDING_PATH_SEGMENT: str = "branding"
+from common.branding import BRANDING_PATH_SEGMENT as BRANDING_PATH_SEGMENT
 
 # A bare file name: no leading dot (Kubernetes ConfigMap volumes contain
 # "..data" and "..<timestamp>" entries that must never be served), no slash.

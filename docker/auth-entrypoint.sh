@@ -147,9 +147,9 @@ FORWARDED_ALLOW_IPS="127.0.0.1,::1"
 H11_MAX_INCOMPLETE_EVENT_SIZE=2097152
 if [ -n "${OTEL_EXPORTER_OTLP_ENDPOINT}" ] && command -v opentelemetry-instrument >/dev/null 2>&1; then
     echo "Using OTEL_EXPORTER_OTLP_ENDPOINT at ${OTEL_EXPORTER_OTLP_ENDPOINT}"
-    UVICORN_CMD="opentelemetry-instrument uvicorn server:app --host $BIND_HOST --port $AUTH_LISTEN_PORT --proxy-headers --forwarded-allow-ips=$FORWARDED_ALLOW_IPS --h11-max-incomplete-event-size=$H11_MAX_INCOMPLETE_EVENT_SIZE"
+    UVICORN_CMD="opentelemetry-instrument uvicorn auth_server.server:app --host $BIND_HOST --port $AUTH_LISTEN_PORT --proxy-headers --forwarded-allow-ips=$FORWARDED_ALLOW_IPS --h11-max-incomplete-event-size=$H11_MAX_INCOMPLETE_EVENT_SIZE"
 else
     echo "OTEL_EXPORTER_OTLP_ENDPOINT not found, not using OTEL"
-    UVICORN_CMD="uvicorn server:app --host $BIND_HOST --port $AUTH_LISTEN_PORT --proxy-headers --forwarded-allow-ips=$FORWARDED_ALLOW_IPS --h11-max-incomplete-event-size=$H11_MAX_INCOMPLETE_EVENT_SIZE"
+    UVICORN_CMD="uvicorn auth_server.server:app --host $BIND_HOST --port $AUTH_LISTEN_PORT --proxy-headers --forwarded-allow-ips=$FORWARDED_ALLOW_IPS --h11-max-incomplete-event-size=$H11_MAX_INCOMPLETE_EVENT_SIZE"
 fi
 exec $UVICORN_CMD

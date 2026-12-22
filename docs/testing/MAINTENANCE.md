@@ -50,7 +50,7 @@ Name                              Stmts   Miss  Cover   Missing
 ---------------------------------------------------------------
 registry/services/server.py          45      3    93%   12, 45-47
 registry/api/routes.py              120     15    88%   78-82, 156-162
-registry/core/config.py              25      0   100%
+common/config.py              25      0   100%
 ---------------------------------------------------------------
 TOTAL                               450     35    92%
 ```

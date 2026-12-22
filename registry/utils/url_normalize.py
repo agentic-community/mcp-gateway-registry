@@ -10,7 +10,7 @@ import logging
 from typing import Literal
 from urllib.parse import urlparse
 
-from registry.common.log_redaction import redact_url
+from common.log_redaction import redact_url
 
 logger = logging.getLogger(__name__)
 

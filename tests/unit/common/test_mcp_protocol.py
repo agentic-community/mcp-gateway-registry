@@ -1,8 +1,8 @@
-"""Tests for the shared MCP 2026-07-28 helpers in registry/common/mcp_protocol.py."""
+"""Tests for the shared MCP 2026-07-28 helpers in common/mcp_protocol.py."""
 
 import pytest
 
-from registry.common.mcp_protocol import (
+from common.mcp_protocol import (
     DENIED_BY_SCOPES,
     DENIED_NO_SCOPES,
     DENIED_ORIGIN,

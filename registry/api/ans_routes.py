@@ -17,10 +17,10 @@ from fastapi import (
     status,
 )
 
+from common.config import settings
 from registry.audit import set_audit_action
 from registry.auth.csrf import verify_csrf_token_flexible
 from registry.auth.dependencies import nginx_proxied_auth
-from registry.core.config import settings
 from registry.schemas.ans_models import LinkANSRequest
 from registry.services.ans_service import (
     get_ans_metrics,
