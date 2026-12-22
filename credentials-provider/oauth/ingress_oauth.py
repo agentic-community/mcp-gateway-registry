@@ -135,7 +135,9 @@ def _get_cognito_domain(user_pool_id: str, region: str) -> str:
     """Generate Cognito domain from user pool ID."""
     # Use user pool ID without underscores as domain (standard Cognito format)
     domain = user_pool_id.replace("_", "")
-    return f"https://{domain}.auth.{region}.amazoncognito.com"
+    # GovCloud serves the hosted UI only at auth-fips; custom domains do not exist there.
+    auth_host = "auth-fips" if region.startswith("us-gov-") else "auth"
+    return f"https://{domain}.{auth_host}.{region}.amazoncognito.com"
 
 
 def _perform_keycloak_m2m_authentication(

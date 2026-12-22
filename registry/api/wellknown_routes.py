@@ -202,9 +202,9 @@ async def _auto_initialize_registry_card():
                     f"https://cognito-idp.{aws_region}.amazonaws.com/{cognito_user_pool_id}"
                 )
             if cognito_domain:
-                oauth2_token_endpoint = (
-                    f"https://{cognito_domain}.auth.{aws_region}.amazoncognito.com/oauth2/token"
-                )
+                # GovCloud serves the hosted UI only at auth-fips; custom domains do not exist there.
+                auth_host = "auth-fips" if aws_region.startswith("us-gov-") else "auth"
+                oauth2_token_endpoint = f"https://{cognito_domain}.{auth_host}.{aws_region}.amazoncognito.com/oauth2/token"
 
         from registry.schemas.registry_card import RegistryAuthConfig
 

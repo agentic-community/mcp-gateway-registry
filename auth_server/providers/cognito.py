@@ -136,7 +136,9 @@ class CognitoProvider(AuthProvider):
 
         # Cognito endpoints
         domain_prefix = resolve_cognito_domain_prefix(domain, user_pool_id)
-        self.cognito_domain = f"https://{domain_prefix}.auth.{region}.amazoncognito.com"
+        # GovCloud serves the hosted UI only at auth-fips; custom domains do not exist there.
+        auth_host = "auth-fips" if region.startswith("us-gov-") else "auth"
+        self.cognito_domain = f"https://{domain_prefix}.{auth_host}.{region}.amazoncognito.com"
 
         self.token_url = f"{self.cognito_domain}/oauth2/token"
         self.auth_url = f"{self.cognito_domain}/oauth2/authorize"

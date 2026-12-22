@@ -24,6 +24,15 @@ DERIVED_HOST: str = f"{DERIVED_PREFIX}.auth.us-east-1.amazoncognito.com"
 PROVIDERS_YML: Path = Path(__file__).resolve().parents[3] / "auth_server" / "oauth2_providers.yml"
 
 
+def _resolved_cognito() -> dict:
+    """The YAML's cognito block after the loader resolves its host placeholder."""
+    from auth_server.server import _resolve_cognito_endpoints
+
+    config = yaml.safe_load(PROVIDERS_YML.read_text())
+    _resolve_cognito_endpoints(config)
+    return config["providers"]["cognito"]
+
+
 def _hostname_of(
     url: str,
 ) -> str:
@@ -89,7 +98,7 @@ class TestOauthProvidersYmlCognitoUrls:
         monkeypatch.setenv("COGNITO_DOMAIN", configured)
         monkeypatch.setenv("COGNITO_USER_POOL_ID", POOL_ID)
         monkeypatch.setenv("AWS_REGION", "us-east-1")
-        cognito = yaml.safe_load(PROVIDERS_YML.read_text())["providers"]["cognito"]
+        cognito = _resolved_cognito()
 
         for field in ("auth_url", "token_url", "user_info_url", "logout_url"):
             assert _hostname_of(substitute_env_vars(cognito[field])) == expected_host, field
@@ -100,6 +109,30 @@ class TestOauthProvidersYmlCognitoUrls:
         monkeypatch.delenv("COGNITO_DOMAIN", raising=False)
         monkeypatch.setenv("COGNITO_USER_POOL_ID", POOL_ID)
         monkeypatch.setenv("AWS_REGION", "us-east-1")
-        cognito = yaml.safe_load(PROVIDERS_YML.read_text())["providers"]["cognito"]
+        cognito = _resolved_cognito()
 
         assert _hostname_of(substitute_env_vars(cognito["auth_url"])) == DERIVED_HOST
+
+    @pytest.mark.parametrize(
+        ("region", "expected_auth_host"),
+        [
+            ("us-east-1", "auth"),
+            ("us-west-2", "auth"),
+            ("us-gov-west-1", "auth-fips"),
+            ("us-gov-east-1", "auth-fips"),
+        ],
+    )
+    def test_login_urls_use_the_host_the_region_serves(
+        self, monkeypatch, region, expected_auth_host
+    ):
+        """GovCloud serves the hosted UI only at auth-fips; auth has no DNS there."""
+        from auth_server.server import substitute_env_vars
+
+        monkeypatch.setenv("COGNITO_DOMAIN", "my-pool")
+        monkeypatch.setenv("COGNITO_USER_POOL_ID", POOL_ID)
+        monkeypatch.setenv("AWS_REGION", region)
+        cognito = _resolved_cognito()
+
+        for field in ("auth_url", "token_url", "user_info_url", "logout_url"):
+            host = _hostname_of(substitute_env_vars(cognito[field]))
+            assert host == f"my-pool.{expected_auth_host}.{region}.amazoncognito.com", field
