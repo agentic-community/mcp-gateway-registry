@@ -496,7 +496,9 @@ curl -sS -H "Authorization: Bearer $GW" \
   "$REGISTRY_URL/gateway/a2a_agent/<name>/.well-known/agent.json"
 ```
 
-Two limits today. An agent takes no `proxy_streaming` and no `custom_headers` through the API, so it gets a route and nothing more. And because the target falls back to `url`, changing `url` repoints the backend: the registry re-validates the new target, re-pins its addresses, and clears stored upstream headers so a credential registered for the old host cannot reach the new one.
+For token-streaming or SSE agents, add `proxy_streaming: true` at registration or with `PATCH`.
+
+Two limits today. An agent takes no `custom_headers` through the API, so the gateway adds no upstream credential to its requests. And because the target falls back to `url`, changing `url` repoints the backend: the registry re-validates the new target, re-pins its addresses, and clears stored upstream headers so a credential registered for the old host cannot reach the new one.
 
 A2A itself is untouched. Proxying an agent adds a route; how the registry invokes agents and serves their cards elsewhere stays the same.
 

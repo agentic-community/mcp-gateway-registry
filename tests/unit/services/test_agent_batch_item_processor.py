@@ -832,6 +832,23 @@ class TestBuildCardFromRequest:
         assert card.registered_by == "origowner"
         assert card.num_stars == 4.5
 
+    @pytest.mark.parametrize(
+        "stored,sent,expected",
+        [(None, True, True), (False, True, True), (True, False, False), (True, None, False)],
+    )
+    def test_build_proxy_streaming(self, stored, sent, expected):
+        """Taken from the request like is_proxied; a replace that omits it resets it (#2020)."""
+        data = dict(REGISTER_CARD)
+        if sent is not None:
+            data["proxy_streaming"] = sent
+        request = _item({"op": "register", "card": data}).card
+        existing = None
+        if stored is not None:
+            existing = _existing()
+            existing.proxy_streaming = stored
+        card = proc._build_card_from_request(request, "/agents/new", existing=existing)
+        assert card.proxy_streaming is expected
+
     def test_comma_separated_tags_split(self):
         data = {**REGISTER_CARD, "tags": "a, b, c"}
         request = _item({"op": "register", "card": data}).card

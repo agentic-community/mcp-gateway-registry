@@ -1604,6 +1604,7 @@ async def register_agent(
             # Gateway-proxy opt-in (validated on the request model; carried through).
             is_proxied=request.is_proxied,
             proxy_target_url=request.proxy_target_url,
+            proxy_streaming=request.proxy_streaming,
             **optional_card_kwargs,
         )
 
@@ -2867,6 +2868,10 @@ async def update_agent(
             # else an unrelated edit would silently reset the opt-in to defaults.
             is_proxied=request.is_proxied,
             proxy_target_url=request.proxy_target_url,
+            # Kept when omitted: clients such as the UI edit form do not send it.
+            proxy_streaming=request.proxy_streaming
+            if "proxy_streaming" in request.model_fields_set
+            else existing_agent.proxy_streaming,
             registered_by=existing_agent.registered_by,
             registered_at=existing_agent.registered_at,
             is_enabled=existing_agent.is_enabled,
