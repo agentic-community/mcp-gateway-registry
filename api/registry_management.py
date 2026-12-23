@@ -2836,6 +2836,14 @@ def cmd_agent_register(args: argparse.Namespace) -> int:
         with open(config_path) as f:
             config = json.load(f)
 
+        # A2A agent cards spell multi-word keys in camelCase; use the field names here.
+        field_names = {
+            field.alias: name
+            for name, field in AgentRegistration.model_fields.items()
+            if field.alias
+        }
+        config = {field_names.get(key, key): value for key, value in config.items()}
+
         # Convert skills list of dicts to Skill objects
         # Handle both 'input_schema' and 'parameters' field names
         # Also handle 'id' vs 'name' field for skill identifier
@@ -2921,11 +2929,10 @@ def cmd_agent_register(args: argparse.Namespace) -> int:
             "skills",
             "tags",
             "visibility",
+            "allowed_groups",
             "license",
             "supported_protocol",
-            "supportedProtocol",
             "trust_level",
-            "trustLevel",
         }
         config = {k: v for k, v in config.items() if k in valid_fields}
 
