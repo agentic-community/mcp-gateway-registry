@@ -9,6 +9,8 @@ import {
   LABEL,
 } from '../../formFields';
 import Button from '../../Button';
+import ToolSelector from '../../ToolSelector';
+import type { AllowedTool } from '../../../types/skill';
 
 /**
  * Shape of the skill form state, owned by the Dashboard. This modal handles
@@ -24,6 +26,7 @@ export interface SkillForm {
   visibility: 'public' | 'private' | 'group';
   tags: string;
   target_agents: string;
+  allowed_tools: AllowedTool[];
   metadata: string;
   status: 'active' | 'draft' | 'deprecated' | 'beta';
   auth_scheme: 'none' | 'global_credentials' | 'bearer' | 'api_key';
@@ -272,6 +275,33 @@ const SkillFormModal: React.FC<SkillFormModalProps> = ({
             <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
               Comma-separated list of compatible coding assistants
             </p>
+          </div>
+
+          <div>
+            <span className={LABEL}>Tools</span>
+            <p className="mb-2 text-xs text-gray-500 dark:text-gray-400">
+              Registered tools this skill uses. Leave empty to use the ones its SKILL.md lists.
+            </p>
+            <ToolSelector
+              namesOnly
+              selectedTools={form.allowed_tools.map((tool) => ({
+                tool_name: tool.tool_name,
+                backend_server_path: tool.server_path || '',
+              }))}
+              onToolsChange={(picked) =>
+                setForm((prev) => ({
+                  ...prev,
+                  allowed_tools: picked.map(
+                    ({ tool_name, backend_server_path }) =>
+                      prev.allowed_tools.find(
+                        (tool) =>
+                          tool.tool_name === tool_name &&
+                          (tool.server_path || '') === backend_server_path,
+                      ) || { tool_name, server_path: backend_server_path },
+                  ),
+                }))
+              }
+            />
           </div>
 
           {/* Source Authentication */}
