@@ -37,6 +37,7 @@ def _skill(
         skill_md_raw_url=RAW_URL,
         content_integrity=None,
         resource_manifest=manifest,
+        allowed_tools=[],
         is_enabled=True,
         owner=None,
         path=SKILL_PATH,

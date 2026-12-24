@@ -17,7 +17,11 @@ from ..auth.asset_permissions import (
     user_can_discover_asset,
 )
 from ..auth.dependencies import nginx_proxied_auth
-from ..auth.tool_filter import filter_tools_for_user, tool_allowed_for_user
+from ..auth.tool_filter import (
+    filter_tools_for_user,
+    tool_allowed_for_user,
+    visible_skill_tools,
+)
 from ..constants import DeploymentType
 from ..core.config import DeploymentMode, RegistryMode, settings
 from ..repositories.factory import get_search_repository, get_skill_repository
@@ -357,6 +361,9 @@ class SkillSearchResult(BaseModel):
     tags: list[str] = Field(default_factory=list)
     skill_md_url: str | None = None
     skill_md_raw_url: str | None = None
+    allowed_tools: list[dict[str, str]] = Field(
+        default_factory=list, description="MCP server tools the skill uses that the caller may see"
+    )
     version: str | None = None
     author: str | None = None
     visibility: str | None = None
@@ -729,22 +736,24 @@ def _skill_health_from_record(
 async def _apply_skill_records(
     skills: list[SkillSearchResult],
     metadata_paths: list[str] | None,
+    user_context: dict,
 ) -> None:
-    """Overlay health and projected metadata from the skills collection.
+    """Overlay health, tools and projected metadata from the skills collection.
 
-    One batch read covers both: health always, metadata only when the caller
-    requested a projection (Issue #1277). Reading health here, not from the
+    One batch read covers them: health and tools always, metadata only when the
+    caller requested a projection (Issue #1277). Reading health here, not from the
     search index, keeps search in step with the UI and the health endpoint,
     which use the same collection (issue #1952).
 
     Args:
         skills: Skill results that passed the access checks; updated in place.
         metadata_paths: Validated metadata projection paths, or None.
+        user_context: The caller, used to leave out tools they may not see.
     """
     if not skills:
         return
 
-    fields = list(SKILL_HEALTH_FIELDS)
+    fields = [*SKILL_HEALTH_FIELDS, "allowed_tools"]
     if metadata_paths is not None:
         fields.append("metadata")
 
@@ -755,6 +764,7 @@ async def _apply_skill_records(
     for skill in skills:
         record = records.get(skill.path, {})
         skill.health_status, skill.last_checked_time = _skill_health_from_record(record)
+        skill.allowed_tools = visible_skill_tools(record.get("allowed_tools") or [], user_context)
         if metadata_paths is not None:
             raw_meta = record.get("metadata")
             skill.metadata = project_metadata(
@@ -1143,7 +1153,7 @@ async def semantic_search(
             )
         )
 
-    await _apply_skill_records(filtered_skills, _metadata_paths)
+    await _apply_skill_records(filtered_skills, _metadata_paths, user_context)
 
     # Process virtual servers
     filtered_virtual_servers: list[VirtualServerSearchResult] = []
