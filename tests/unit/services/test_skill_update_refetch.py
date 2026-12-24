@@ -287,6 +287,7 @@ class TestListedTools:
         assert "allowed_tools" not in saved
 
 
+@pytest.mark.asyncio
 class TestFetchLimits:
     async def test_too_many_files_is_refused_before_fetching(self) -> None:
         manifest = SkillResourceManifest(
