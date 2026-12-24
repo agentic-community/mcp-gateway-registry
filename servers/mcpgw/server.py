@@ -1002,6 +1002,9 @@ async def get_skill_content(
     instructions you can follow to execute the workflow. Some skills also
     have companion resources (reference docs, scripts, configs) listed in
     the manifest that you can fetch with the resource_path parameter.
+    allowed_tools names the MCP server tools the skill uses, by server_path and
+    tool_name; search_registry gives the endpoint_url and inputSchema of those
+    this registry has.
 
     Text companion resources, including text assets such as templates and
     schemas, return their text in content. Binary assets (for example images
@@ -1115,6 +1118,8 @@ async def get_skill_content(
             manifest = data.get("resource_manifest")
             if manifest:
                 result["resources"] = manifest
+            if data.get("allowed_tools"):
+                result["allowed_tools"] = data["allowed_tools"]
         return result
 
     except httpx.HTTPStatusError as e:
@@ -1238,7 +1243,9 @@ async def search_registry(
       "unknown" (not checked yet; not a failure, treat it like healthy) or
       "unhealthy" (SKILL.md was gone or blocked when last checked, so
       get_skill_content is likely to fail). Prefer healthy or unknown skills; a
-      successful get_skill_content call marks an unhealthy skill healthy again
+      successful get_skill_content call marks an unhealthy skill healthy again.
+      allowed_tools names the MCP server tools a skill uses, by server_path and
+      tool_name
     - Custom: records of a catalog type the registry administrator defined, each
       naming its type in entity_type. These are catalogued assets rather than
       endpoints. The search result carries name, description, tags, owner and

@@ -291,6 +291,28 @@ def tool_visible_without_audit(
     return tool_name in allow
 
 
+def visible_skill_tools(
+    tools: list[dict[str, Any]],
+    user_context: dict,
+) -> list[dict[str, str]]:
+    """Return the MCP server tools a skill lists that this caller may see.
+
+    Args:
+        tools: The skill's ``allowed_tools`` as dicts.
+        user_context: A user context with ``accessible_tools``.
+
+    Returns:
+        ``server_path`` and ``tool_name`` of each visible tool. Tools that name
+        no server are left out, because no allowlist covers them.
+    """
+    return [
+        {"server_path": tool["server_path"], "tool_name": tool["tool_name"]}
+        for tool in tools
+        if tool.get("server_path")
+        and tool_visible_without_audit(tool["server_path"], tool["tool_name"], user_context)
+    ]
+
+
 def tool_allowed_for_user(
     server_name: str,
     tool_name: str,

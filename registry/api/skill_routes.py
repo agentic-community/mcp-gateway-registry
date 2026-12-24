@@ -47,6 +47,7 @@ from ..auth.ownership import (
     is_owner_or_admin,
     owner_fields_for_create,
 )
+from ..auth.tool_filter import visible_skill_tools
 from ..core.config import settings
 from ..core.metrics import ASSET_ID_SUPPLIED_TOTAL
 from ..exceptions import (
@@ -893,7 +894,8 @@ async def get_skill_content(
     ``content_base64``, ``encoding``, ``size_bytes`` and ``path`` holding the
     exact bytes, after the same access, drift, manifest and size checks.
 
-    Without ``resource``: returns SKILL.md markdown and the resource manifest.
+    Without ``resource``: returns SKILL.md markdown, the resource manifest and
+    the MCP server tools the skill uses that the caller may see.
     With ``include_frontmatter=true`` the SKILL.md response also carries two
     fields for display. ``frontmatter`` is the leading ``---`` block parsed
     with the loader registration uses: a mapping of strings, lists and nested
@@ -952,6 +954,7 @@ async def get_skill_content(
         )
 
     _refuse_held_content(skill, user_context)
+    tools = visible_skill_tools([t.model_dump() for t in skill.allowed_tools], user_context)
 
     # For federated skills with inline content, serve directly from DB. Serving
     # it is a successful SKILL.md read, so record that as health too.
@@ -972,6 +975,7 @@ async def get_skill_content(
             "content": skill.skill_md_content,
             "source": "inline",
             "path": normalized_path,
+            "allowed_tools": tools,
             **(await _skill_md_display_fields(skill.skill_md_content, include_frontmatter)),
         }
 
@@ -1071,6 +1075,7 @@ async def get_skill_content(
         result: dict[str, Any] = {
             "content": text,
             "url": str(raw_url),
+            "allowed_tools": tools,
             **(await _skill_md_display_fields(text, include_frontmatter)),
         }
         if skill.resource_manifest:
