@@ -321,7 +321,6 @@ const ToolSelector: React.FC<ToolSelectorProps> = ({
                   <div className="flex items-center gap-1">
                     {!namesOnly && (
                       <button
-                        type="button"
                         onClick={() =>
                           setEditingAlias(editingAlias === index ? null : index)
                         }
