@@ -56,6 +56,25 @@ class TestValidateToolsAvailable:
         assert result.available_tools == ["Read"]
         assert result.mcp_servers_required == ["/servers/fs"]
 
+    async def test_named_server_must_have_the_tool(self, service, mock_repo):
+        mock_repo.list_all.return_value = {
+            "/github": {"tool_list": [{"name": "search"}]},
+            "/jira/": {"tool_list": [{"name": "search"}, {"name": "comment"}]},
+        }
+        mock_repo.get_all_states.return_value = {"/github": True, "/jira/": True}
+
+        skill = _make_skill(
+            [
+                ToolReference(tool_name="search", server_path="/jira"),
+                ToolReference(tool_name="comment", server_path="/github"),
+            ]
+        )
+        result = await service.validate_tools_available(skill)
+
+        assert result.available_tools == ["search"]
+        assert result.missing_tools == ["comment"]
+        assert result.mcp_servers_required == ["/jira/"]
+
     async def test_missing_tool_reported(self, service, mock_repo):
         mock_repo.list_all.return_value = {
             "/servers/fs": {"tool_list": [{"name": "Read"}]},

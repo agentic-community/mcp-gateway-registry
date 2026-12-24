@@ -77,7 +77,6 @@ class ToolValidationService:
         logger.debug(f"Retrieved {len(servers_dict)} servers from repository")
 
         # Build index of available tools
-        available_tools: set[str] = set()
         server_tool_map: dict = {}
 
         for server_path, server_info in servers_dict.items():
@@ -93,7 +92,6 @@ class ToolValidationService:
             for tool in tool_list:
                 tool_name = tool.get("name", "")
                 if tool_name:
-                    available_tools.add(tool_name)
                     tool_names_in_server.append(tool_name)
                     if tool_name not in server_tool_map:
                         server_tool_map[tool_name] = []
@@ -111,10 +109,14 @@ class ToolValidationService:
 
         for tool_ref in skill.allowed_tools:
             tool_name = tool_ref.tool_name
+            servers = server_tool_map.get(tool_name, [])
+            if tool_ref.server_path:
+                named = tool_ref.server_path.strip("/")
+                servers = [path for path in servers if path.strip("/") == named]
 
-            if tool_name in available_tools:
+            if servers:
                 found.append(tool_name)
-                required_servers.update(server_tool_map.get(tool_name, []))
+                required_servers.update(servers)
                 logger.debug(f"Tool '{tool_name}' is available")
             else:
                 missing.append(tool_name)
