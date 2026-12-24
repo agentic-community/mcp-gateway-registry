@@ -24,6 +24,7 @@ from registry.schemas.skill_models import (
     SkillCard,
     SkillResource,
     SkillResourceManifest,
+    ToolReference,
 )
 from registry.services import skill_service
 from registry.services.skill_service import (
@@ -254,6 +255,38 @@ class TestAcceptNewContent:
 
 
 @pytest.mark.asyncio
+class TestListedTools:
+    @staticmethod
+    async def _accept(
+        monkeypatch: pytest.MonkeyPatch,
+        before: list[ToolReference],
+        listed_before: str,
+        listed_now: str,
+    ) -> dict:
+        monkeypatch.setattr(_REFETCH, True)
+        existing = _skill()
+        existing.allowed_tools = before
+        existing.content_integrity.skill_md_frontmatter = {"allowed-tools": listed_before}
+        service = _service(existing)
+        skill_md = f"---\nname: pdf\ndescription: d\nallowed-tools: {listed_now}\n---\n# PDF\n"
+        p1, p2, p3, p4 = _fetch_patches(skill_md.encode())
+        with p1, p2, p3, p4:
+            await service.update_skill("pdf", {}, accept_new_content=True)
+        return service._repo.update.call_args.args[1]
+
+    async def test_tools_from_the_file_follow_the_new_file(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        old = ToolReference(tool_name="old", server_path="/github")
+        saved = await self._accept(monkeypatch, [old], "github/old", "github/new")
+        assert [t["tool_name"] for t in saved["allowed_tools"]] == ["new"]
+
+    async def test_tools_set_by_hand_are_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        by_hand = ToolReference(tool_name="by_hand", server_path="/github")
+        saved = await self._accept(monkeypatch, [by_hand], "github/old", "github/new")
+        assert "allowed_tools" not in saved
+
+
 class TestFetchLimits:
     async def test_too_many_files_is_refused_before_fetching(self) -> None:
         manifest = SkillResourceManifest(
