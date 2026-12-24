@@ -226,6 +226,17 @@ const normalizeAgentStatus = (status?: string | null): Agent['status'] => {
   return 'unknown';
 };
 
+// Tools a saved skill lists that no enabled server has. A failed check says nothing.
+const missingToolsNote = async (skillPath: string): Promise<string> => {
+  try {
+    const { data } = await axios.get(`/api/skills/${skillPath.replace(/^\/skills\//, '')}/tools`);
+    const missing: string[] = data.missing_tools || [];
+    return missing.length ? ` Tools not available in the registry: ${missing.join(', ')}` : '';
+  } catch {
+    return '';
+  }
+};
+
 const buildAgentAuthHeaders = (token?: string | null) =>
   token ? { Authorization: `Bearer ${token}` } : undefined;
 
@@ -601,6 +612,7 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
     visibility: 'public' as 'public' | 'private' | 'group',
     tags: '',  // Raw string, parsed on save
     target_agents: '',  // Raw string, parsed on save
+    allowed_tools: [],
     metadata: '',  // JSON string for custom metadata
     status: 'draft' as 'active' | 'draft' | 'deprecated' | 'beta',
     auth_scheme: 'none' as 'none' | 'global_credentials' | 'bearer' | 'api_key',
@@ -1968,6 +1980,7 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
         visibility: skill.visibility || 'public',
         tags: (skill.tags || []).join(', '),
         target_agents: (skill.target_agents || []).join(', '),
+        allowed_tools: skill.allowed_tools || [],
         metadata: skill.metadata?.extra ? JSON.stringify(skill.metadata.extra, null, 2) : '',
         status: (skill.status || 'active') as 'active' | 'draft' | 'deprecated' | 'beta',
         auth_scheme: (skill.auth_scheme || 'none') as 'none' | 'global_credentials' | 'bearer' | 'api_key',
@@ -1998,6 +2011,7 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
         visibility: 'public',
         tags: '',
         target_agents: '',
+        allowed_tools: [],
         metadata: '',
         status: 'draft',
         auth_scheme: 'none',
@@ -2112,6 +2126,11 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
         visibility: skillForm.visibility,
         tags: parseTags(skillForm.tags),
         target_agents: parseTags(skillForm.target_agents),
+        // Left out when untouched, so tools read from SKILL.md keep following it.
+        allowed_tools:
+          skillForm.allowed_tools === editingSkill?.allowed_tools
+            ? undefined
+            : skillForm.allowed_tools,
         metadata: parsedMetadata,
         status: skillForm.status,
         auth_scheme: skillForm.auth_scheme,
@@ -2160,15 +2179,15 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
             custom_headers: upstreamHeaders,
           });
         }
-        showToast('Skill updated successfully!', 'success');
+        showToast(`Skill updated successfully!${await missingToolsNote(editingSkill.path)}`, 'success');
         notifyDataChanged();
       } else {
         // Create new skill (custom_headers accepted on the create payload).
         if (upstreamHeaders.length > 0) {
           payload.custom_headers = upstreamHeaders;
         }
-        await axios.post('/api/skills', payload);
-        showToast('Skill registered successfully!', 'success');
+        const { data } = await axios.post('/api/skills', payload);
+        showToast(`Skill registered successfully!${await missingToolsNote(data.path)}`, 'success');
         notifyDataChanged();
       }
 

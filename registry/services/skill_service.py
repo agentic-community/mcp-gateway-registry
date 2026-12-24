@@ -2117,6 +2117,7 @@ class SkillService:
                 metadata=s.metadata,
                 compatibility=s.compatibility,
                 target_agents=s.target_agents,
+                allowed_tools=s.allowed_tools,
                 is_enabled=s.is_enabled,
                 visibility=s.visibility,
                 allowed_groups=s.allowed_groups,

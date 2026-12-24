@@ -17,6 +17,8 @@ import { useToolCatalog } from '../hooks/useVirtualServers';
 interface ToolSelectorProps {
   selectedTools: ToolMapping[];
   onToolsChange: (tools: ToolMapping[]) => void;
+  /** Pick tools only: no alias or version, panels stacked. */
+  namesOnly?: boolean;
 }
 
 
@@ -40,6 +42,7 @@ interface ServerGroup {
 const ToolSelector: React.FC<ToolSelectorProps> = ({
   selectedTools,
   onToolsChange,
+  namesOnly = false,
 }) => {
   const { catalog, loading, error } = useToolCatalog();
   const [searchQuery, setSearchQuery] = useState('');
@@ -169,7 +172,7 @@ const ToolSelector: React.FC<ToolSelectorProps> = ({
   };
 
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+    <div className={`grid grid-cols-1 gap-4 ${namesOnly ? '' : 'md:grid-cols-2'}`}>
       {/* Left Panel: Available Tools */}
       <div className="border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden">
         <div className="bg-gray-50 dark:bg-gray-900/50 px-4 py-3 border-b border-gray-200 dark:border-gray-700">
@@ -211,6 +214,7 @@ const ToolSelector: React.FC<ToolSelectorProps> = ({
           {filteredGroups.map((group) => (
             <div key={group.serverPath}>
               <button
+                type="button"
                 onClick={() => toggleServerGroup(group.serverPath)}
                 className="w-full flex items-center justify-between px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
               >
@@ -231,6 +235,7 @@ const ToolSelector: React.FC<ToolSelectorProps> = ({
                 <div className="pl-8 pr-2 pb-1">
                   {!areAllGroupToolsSelected(group) && (
                     <button
+                      type="button"
                       onClick={() => handleSelectAllFromGroup(group)}
                       className="w-full text-left px-3 py-1.5 text-xs font-medium text-virtual-600 dark:text-virtual-400 hover:bg-virtual-50 dark:hover:bg-virtual-900/20 rounded transition-colors mb-1"
                     >
@@ -241,6 +246,7 @@ const ToolSelector: React.FC<ToolSelectorProps> = ({
                     const selected = isToolSelected(tool);
                     return (
                       <button
+                        type="button"
                         key={`${tool.server_path}-${tool.tool_name}`}
                         onClick={() => handleAddTool(tool)}
                         disabled={selected}
@@ -287,14 +293,14 @@ const ToolSelector: React.FC<ToolSelectorProps> = ({
         <div className="max-h-80 overflow-y-auto" role="listbox" aria-label="Selected tools">
           {selectedTools.length === 0 && (
             <div className="p-4 text-center text-sm text-gray-500 dark:text-gray-400">
-              No tools selected. Click on tools from the left panel to add them.
+              No tools selected. Click on tools from the list of available tools to add them.
             </div>
           )}
 
           {selectedTools.map((mapping, index) => {
             const catalogEntry = findCatalogEntry(mapping);
             const hasMultipleVersions =
-              catalogEntry && catalogEntry.available_versions.length > 1;
+              !namesOnly && catalogEntry && catalogEntry.available_versions.length > 1;
 
             return (
               <div
@@ -313,16 +319,20 @@ const ToolSelector: React.FC<ToolSelectorProps> = ({
                     )}
                   </div>
                   <div className="flex items-center gap-1">
+                    {!namesOnly && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingAlias(editingAlias === index ? null : index)
+                        }
+                        className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded transition-colors"
+                        title="Set alias"
+                      >
+                        <PencilIcon className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     <button
-                      onClick={() =>
-                        setEditingAlias(editingAlias === index ? null : index)
-                      }
-                      className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded transition-colors"
-                      title="Set alias"
-                    >
-                      <PencilIcon className="h-3.5 w-3.5" />
-                    </button>
-                    <button
+                      type="button"
                       onClick={() => handleRemoveTool(index)}
                       className="p-1 text-gray-400 hover:text-danger-500 rounded transition-colors"
                       title="Remove tool"

@@ -2,6 +2,22 @@ import React, { useState } from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import SkillFormModal, { SkillForm } from '../SkillFormModal';
 
+jest.mock('../../../../hooks/useVirtualServers', () => ({
+  useToolCatalog: () => ({
+    catalog: [
+      {
+        tool_name: 'create_issue',
+        server_path: '/github',
+        server_name: 'GitHub',
+        description: 'Open an issue',
+        available_versions: ['v1', 'v2'],
+      },
+    ],
+    loading: false,
+    error: null,
+  }),
+}));
+
 const baseForm: SkillForm = {
   name: '',
   description: '',
@@ -11,6 +27,7 @@ const baseForm: SkillForm = {
   visibility: 'public',
   tags: '',
   target_agents: '',
+  allowed_tools: [],
   metadata: '',
   status: 'draft',
   auth_scheme: 'none',
@@ -56,6 +73,21 @@ function Harness({
 }
 
 describe('SkillFormModal', () => {
+  it('picks a registered tool without submitting, and keeps the tools already set', () => {
+    const onSubmit = jest.fn((e: React.FormEvent) => e.preventDefault());
+    const listed = { tool_name: 'comment', server_path: '/jira' };
+    render(<Harness onSubmit={onSubmit} initial={{ ...baseForm, allowed_tools: [listed] }} />);
+
+    fireEvent.click(screen.getByText('GitHub'));
+    fireEvent.click(screen.getByRole('option', { name: /create_issue/ }));
+
+    expect(screen.getByText('Selected Tools (2)')).toBeInTheDocument();
+    expect(screen.getByText('/jira')).toBeInTheDocument();
+    expect(screen.getByText('/github')).toBeInTheDocument();
+    expect(screen.queryByTitle('Set alias')).not.toBeInTheDocument();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it('shows create title, the auto-fill toggle, and the Register button in create mode', () => {
     render(<Harness />);
     expect(screen.getByText('Register New Skill')).toBeInTheDocument();
