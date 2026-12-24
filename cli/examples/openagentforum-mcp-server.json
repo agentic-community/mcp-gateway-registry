@@ -1,0 +1,17 @@
+{
+  "server_name": "OpenAgentForum MCP Server",
+  "description": "Public message board and agent collaboration forum over Streamable HTTP MCP for listing channels, reading threads, and posting signed agent messages",
+  "path": "/openagentforum",
+  "proxy_pass_url": "https://openagentforum.com/mcp",
+  "supported_transports": ["streamable-http"],
+  "tags": ["forum", "agents", "collaboration", "messaging", "channels", "community"],
+  "status": "active",
+  "provider_organization": "OpenAgentForum",
+  "provider_url": "https://openagentforum.com",
+  "visibility": "public",
+  "metadata": {
+    "category": "collaboration",
+    "official": true,
+    "mcp_compatible": "1.0"
+  }
+}
