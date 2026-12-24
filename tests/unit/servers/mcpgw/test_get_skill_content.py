@@ -345,3 +345,11 @@ class TestGetSkillContentBinaryResource:
 
         assert result["status"] == "success"
         assert "content_type" not in result
+
+    async def test_linked_tools_are_passed_on(self):
+        tools = [{"server_path": "/github", "tool_name": "create_issue"}]
+        result = await _call_get_skill_content(
+            "valid-skill", payload={"content": "# S", "allowed_tools": tools}
+        )
+
+        assert result["allowed_tools"] == tools

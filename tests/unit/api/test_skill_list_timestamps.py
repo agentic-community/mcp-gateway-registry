@@ -5,7 +5,8 @@ record changed without fetching each one. Skill list items are built as
 ``SkillInfo``, which did not carry the SkillCard's ``created_at`` and
 ``updated_at``: every list item came back without them, while
 ``GET /api/skills/{path}`` returned both. These tests cover both list paths,
-the admin fast path and the filtered path every non-admin takes.
+the admin fast path and the filtered path every non-admin takes. The tools a
+skill uses have to reach the list the same way.
 """
 
 import logging
@@ -20,7 +21,7 @@ from unittest.mock import (
 import pytest
 from fastapi.testclient import TestClient
 
-from registry.schemas.skill_models import SkillCard, VisibilityEnum
+from registry.schemas.skill_models import SkillCard, ToolReference, VisibilityEnum
 from registry.services.skill_service import SkillService
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,7 @@ def _skill_card() -> SkillCard:
         visibility=VisibilityEnum.PUBLIC,
         created_at=CREATED,
         updated_at=UPDATED,
+        allowed_tools=[ToolReference(tool_name="create_issue", server_path="/github")],
     )
 
 
@@ -122,6 +124,7 @@ class TestSkillListEndpointTimestamps:
         [item] = data["skills"]
         assert _parsed(item["created_at"]) == CREATED
         assert _parsed(item["updated_at"]) == UPDATED
+        assert item["allowed_tools"][0]["server_path"] == "/github"
 
     def test_admin_fast_path_list_items_carry_timestamps(self, mock_settings):
         """The admin fast path builds its items separately; it returns them too."""
@@ -145,3 +148,4 @@ class TestSkillListEndpointTimestamps:
         [item] = data["skills"]
         assert _parsed(item["created_at"]) == CREATED
         assert _parsed(item["updated_at"]) == UPDATED
+        assert item["allowed_tools"][0]["server_path"] == "/github"

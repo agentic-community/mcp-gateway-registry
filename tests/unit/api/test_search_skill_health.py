@@ -55,6 +55,7 @@ def _search_repo_with_skill() -> AsyncMock:
 async def _search(
     skill_records: dict[str, dict[str, Any]],
     metadata_fields: str | None = None,
+    user_context: dict[str, Any] | None = None,
 ) -> Any:
     skill_repo = Mock()
     skill_repo.list_by_paths = AsyncMock(return_value=skill_records)
@@ -64,7 +65,7 @@ async def _search(
         response = await semantic_search(
             http_request,
             SemanticSearchRequest(query="pdf", metadata_fields=metadata_fields),
-            _admin_context(),
+            user_context or _admin_context(),
             _search_repo_with_skill(),
         )
     return response
@@ -93,6 +94,28 @@ async def test_search_reports_unknown_for_an_unrecognised_stored_value():
     response = await _search({SKILL_PATH: {"health_status": "checking"}})
 
     assert response.skills[0].health_status == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_search_returns_only_the_linked_tools_the_caller_may_see():
+    listed = [
+        {"tool_name": "create_issue", "server_path": "/github", "capabilities": []},
+        {"tool_name": "delete_repo", "server_path": "/github"},
+        {"tool_name": "search", "server_path": "/jira"},
+        {"tool_name": "Read", "server_path": None},
+    ]
+    caller = {
+        "username": "dev",
+        "groups": ["dev"],
+        "accessible_servers": ["github"],
+        "accessible_tools": {"github": {"create_issue"}},
+        "ui_permissions": {"list_skills": ["all"]},
+    }
+    response = await _search({SKILL_PATH: {"allowed_tools": listed}}, user_context=caller)
+
+    assert response.skills[0].allowed_tools == [
+        {"server_path": "/github", "tool_name": "create_issue"}
+    ]
 
 
 @pytest.mark.asyncio

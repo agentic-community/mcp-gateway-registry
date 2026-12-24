@@ -408,6 +408,7 @@ class SkillInfo(BaseModel):
     metadata: SkillMetadata | None = None
     compatibility: str | None = None
     target_agents: list[str] = Field(default_factory=list)
+    allowed_tools: list[ToolReference] = Field(default_factory=list)
     is_enabled: bool = True
     visibility: VisibilityEnum = VisibilityEnum.PUBLIC
     allowed_groups: list[str] = Field(default_factory=list)
