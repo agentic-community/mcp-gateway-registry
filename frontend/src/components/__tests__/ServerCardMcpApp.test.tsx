@@ -48,6 +48,16 @@ function _server(
 }
 
 
+it('shows the route hold until the scan completes', () => {
+  const { rerender } = render(
+    <ServerCard server={_server({ security_scan_pending: true })} onToggle={noop} />
+  );
+  expect(screen.getByText('Waiting for security scan')).toBeInTheDocument();
+  rerender(<ServerCard server={_server({ security_scan_pending: false })} onToggle={noop} />);
+  expect(screen.queryByText('Waiting for security scan')).not.toBeInTheDocument();
+});
+
+
 describe('ServerCard MCP Apps badge', () => {
   it('shows MCP APP when the server has tools with a page', () => {
     render(<ServerCard server={_server({ num_mcp_app_tools: 1 })} onToggle={noop} />);

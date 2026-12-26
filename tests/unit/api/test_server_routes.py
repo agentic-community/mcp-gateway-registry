@@ -457,6 +457,31 @@ class TestGetServersJSON:
             skip=0, limit=20, exclude_tool_list=False, metadata_paths=None
         )
 
+    def test_pending_route_hides_previous_url_scan_summary(
+        self, test_client_admin, mock_server_service, mock_security_scanner_service
+    ):
+        mock_server_service.get_servers_paginated = AsyncMock(
+            return_value=(
+                {
+                    "/server1": {
+                        "server_name": "Server 1",
+                        "proxy_pass_url": "https://example.com/mcp",
+                        "security_scan_pending": True,
+                    }
+                },
+                1,
+            )
+        )
+        mock_security_scanner_service.get_scan_summaries.return_value = {
+            "/server1": {"is_safe": True}
+        }
+        response = test_client_admin.get("/api/servers")
+        assert response.status_code == 200
+        server = response.json()["servers"][0]
+        assert server["security_scan_pending"] is True
+        assert server["security_scan"] is None
+        assert "pending_route_scan_id" not in server
+
     def test_list_response_includes_local_server_fields(
         self, test_client_admin, mock_server_service
     ):
@@ -4308,6 +4333,7 @@ class TestScanFailureDoesNotDisableServer:
         scanner = MagicMock()
         scanner.get_scan_config.return_value = scan_config
         scanner.scan_server = AsyncMock(return_value=scan_result)
+        scanner.save_scan_result = AsyncMock()
 
         service = MagicMock(
             update_server=AsyncMock(return_value=True),

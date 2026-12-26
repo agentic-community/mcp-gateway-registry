@@ -118,6 +118,7 @@ export interface Server {
   rating_details?: Array<{ user: string; rating: number }>;
   // Lightweight scan summary from the list payload, used to colour the shield
   // icon without a per-card /security-scan fetch. Undefined if not yet scanned.
+  security_scan_pending?: boolean;
   security_scan?: {
     scan_failed?: boolean;
     critical_issues?: number;
@@ -546,7 +547,10 @@ const ServerCard: React.FC<ServerCardProps> = React.memo(({ server, onToggle, on
     // this the prop-sync effect would revert the badge to the stale list value
     // when the modal closes.
     setSecurityScanResult(response.data);
-    onServerUpdate?.(server.path, { security_scan: toScanSummary(response.data) });
+    onServerUpdate?.(server.path, {
+      security_scan: toScanSummary(response.data),
+      security_scan_pending: false,
+    });
   }, [server.path, authToken, onServerUpdate]);
 
   const handleRefreshServerData = useCallback(async () => {
@@ -710,6 +714,11 @@ const ServerCard: React.FC<ServerCardProps> = React.memo(({ server, onToggle, on
                   >
                     LOCAL
                   </span>
+                )}
+                {server.security_scan_pending && (
+                  <Badge tone="amber" title="Gateway routing waits for the security scan to finish">
+                    Waiting for security scan
+                  </Badge>
                 )}
                 {server.official && (
                   <Badge tone="purple">OFFICIAL</Badge>

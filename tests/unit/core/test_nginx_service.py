@@ -2962,6 +2962,42 @@ def test_api_auth_request_markers_without_markers_leave_template_unchanged(caplo
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pending", [True, False])
+async def test_scan_hold_outweighs_health_and_releases_route(
+    nginx_service, sample_servers, mock_health_service, mock_atomic_write, pending
+):
+    template = "{{LOCATION_BLOCKS}}\n{{VIRTUAL_SERVER_BLOCKS}}\n{{AGENT_LOCATION_BLOCKS}}"
+    sample_servers["/test-server"]["security_scan_pending"] = pending
+    mock_health_service.server_health_status = {
+        "/test-server": HealthStatus.HEALTHY,
+        "/test-server-2": HealthStatus.HEALTHY,
+    }
+    with (
+        patch.object(nginx_service.nginx_template_path, "exists", return_value=True),
+        patch("builtins.open", mock_open(read_data=template)),
+        patch("registry.health.service.health_service", mock_health_service),
+        patch.object(nginx_service, "get_additional_server_names", return_value=""),
+        patch.object(nginx_service, "reload_nginx", return_value=True),
+    ):
+        assert await nginx_service.generate_config_async(sample_servers)
+    rendered = mock_atomic_write.call_args_list[0][0][1]
+    assert "/test-server-2" in rendered
+    assert ("/test-server/" in rendered) is not pending
+
+
+@pytest.mark.asyncio
+async def test_held_version_is_not_a_pinned_virtual_or_direct_target(nginx_service):
+    active = {"version": "v1"}
+    pending = {"version": "v2", "pending_route_scan_id": "new"}
+    with patch(
+        "registry.core.nginx_service.registered_versions",
+        AsyncMock(return_value=[("", active), ("/sample:v2", pending)]),
+    ):
+        routes = await nginx_service._resolve_version_routes("/sample", active)
+    assert [r.label for r in routes] == ["v1"]
+
+
+@pytest.mark.asyncio
 async def test_one_unroutable_server_does_not_drop_the_others(
     nginx_service, sample_servers, mock_health_service, mock_atomic_write
 ):

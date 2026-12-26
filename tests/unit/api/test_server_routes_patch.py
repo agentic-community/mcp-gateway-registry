@@ -374,6 +374,7 @@ class TestServerPatch:
 
         assert response.status_code == 200
         mock_scan.assert_called_once()
+        assert svc.update_server.call_args.kwargs["scan_on_registration"] is True
         scan_args = mock_scan.call_args[0]
         assert scan_args[0] == "/test-server"
         assert scan_args[1] == "http://new:9000"
