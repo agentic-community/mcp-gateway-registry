@@ -969,6 +969,10 @@ async def lifespan(app: FastAPI):
 
         await nginx_reload_scheduler.start()
 
+        from registry.api.server_routes import resume_pending_server_scans
+
+        await resume_pending_server_scans()
+
         # OpenAPI MCP servers (issue #2022): keep the container in step.
         from registry.services import openapi_mcp_reconciler
 

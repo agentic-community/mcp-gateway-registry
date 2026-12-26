@@ -599,6 +599,8 @@ spec:
             - name: UI_BRANDING_DIR
               value: {{ .Values.branding.mountPath | quote }}
             {{- end }}
+            - name: SECURITY_SCAN_HOLD_ROUTE_ENABLED
+              value: {{ .Values.app.securityScanHoldRouteEnabled | toString | quote }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

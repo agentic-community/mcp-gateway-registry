@@ -8,7 +8,7 @@ from ..core.metrics import ASSET_ID_CONFLICT_TOTAL
 from ..exceptions import AssetIdConflictError
 from ..repositories.factory import get_server_repository
 from ..repositories.interfaces import ServerRepositoryBase
-from ..schemas.security import ToolOverride
+from ..schemas.security import SecurityScanConfig, SecurityScanResult, ToolOverride
 from ..utils.credential_encryption import (
     _migrate_auth_type_to_auth_scheme,
     strip_credentials_from_dict,
@@ -25,6 +25,8 @@ from .openapi_ownership import (
     openapi_mcp_feature_on,
     without_hidden_records,
 )
+from .security_pending import SECURITY_PENDING_TAG, tags_after_passing_scan
+from .server_scan_hold import hold_routes_enabled, new_scan_id, route_scan_pending
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +165,9 @@ class ServerService:
         _migrate_auth_type_to_auth_scheme(prepared)
         if not include_credentials:
             prepared = strip_credentials_from_dict(prepared)
+            if "pending_route_scan_id" in prepared:
+                prepared["security_scan_pending"] = route_scan_pending(prepared)
+                prepared.pop("pending_route_scan_id")
         return prepared
 
     async def load_servers_and_state(self):
@@ -174,6 +179,8 @@ class ServerService:
         self,
         server_info: dict[str, Any],
         is_version_registration: bool = False,
+        *,
+        scan_on_registration: bool = False,
     ) -> dict[str, Any]:
         """
         Register a new server or a new version of an existing server.
@@ -185,6 +192,7 @@ class ServerService:
         Args:
             server_info: Server configuration dict
             is_version_registration: Internal flag, True when called recursively for version
+            scan_on_registration: This caller schedules a local security scan.
 
         Returns:
             Dict with 'success', 'message', and optionally 'is_new_version' keys
@@ -290,8 +298,24 @@ class ServerService:
                 server_info["proxy_resolved_ips"] = pin["proxy_resolved_ips"]
                 server_info["proxy_target_host"] = pin["proxy_target_host"]
 
+        # Only registration paths which also schedule a scan can hold a route.
+        # Federation and bulk import do not scan locally.
+        server_info.pop("security_scan_pending", None)
+        server_info.pop("pending_route_scan_id", None)
+        stored = server_info
+        if scan_on_registration and proxy_pass_url and server_info.get("deployment") != "local":
+            if scan_id := new_scan_id():
+                stored = {**server_info, "pending_route_scan_id": scan_id}
+
         try:
-            result = await self._repo.create(server_info)
+            result = await self._repo.create(stored)
+            if stored is not server_info:
+                # Preserve create()'s generated timestamps and initial state on
+                # the caller's card, but never expose the internal scan id.
+                server_info.update(
+                    {k: v for k, v in stored.items() if k != "pending_route_scan_id"}
+                )
+                server_info["security_scan_pending"] = True
         except AssetIdConflictError as e:
             # Lost the insert race after the pre-check (#1276).
             logger.warning(f"Server registration id conflict (race): {e}")
@@ -401,10 +425,12 @@ class ServerService:
         *,
         updated_fields: list[str] | None = None,
         expected_updated_at: str | None = None,
+        scan_on_registration: bool = False,
     ) -> bool:
         """Update an existing server.
 
         Args:
+            scan_on_registration: The caller schedules a scan on a backend URL change.
             updated_fields: When given, only these fields and their derived
                 fields are persisted. Concurrent writes to other fields survive.
                 None writes every field. Search indexes the stored document
@@ -428,6 +454,10 @@ class ServerService:
             helper that returns the names it wrote (see
             ``clear_upstream_headers_on_repoint``) over restating them here.
         """
+        # A full-card edit must never restore an old hold or release a new one.
+        server_info.pop("security_scan_pending", None)
+        server_info.pop("pending_route_scan_id", None)
+        caller_card = server_info
         if updated_fields is not None:
             # A caller snapshot may contain stale context. Only selected fields
             # can trigger derived writes; read target context from storage below.
@@ -456,6 +486,20 @@ class ServerService:
                 server_path=path,
                 registered_target_url=registered_target,
             )
+            if (
+                scan_on_registration
+                and "proxy_pass_url" in server_info
+                and registered_target
+                and merged.get("deployment") != "local"
+            ):
+                # A writer that saw an unchanged URL must not restore it
+                # after a simultaneous repoint without starting a scan.
+                if hold_routes_enabled() and expected_updated_at is None:
+                    expected_updated_at = (existing or {}).get("updated_at")
+                if registered_target != (existing or {}).get("proxy_pass_url"):
+                    server_info = {**server_info, "pending_route_scan_id": new_scan_id()}
+                    if updated_fields is not None:
+                        updated_fields = [*updated_fields, "pending_route_scan_id"]
         # Gateway-proxy SSRF layer 2 on the MERGED state. This is the single choke
         # point for every server-update call site (PATCH, version swap, etc.), so
         # a hostname proxy target that resolves to a metadata/private IP is rejected
@@ -502,6 +546,10 @@ class ServerService:
         )
 
         if result:
+            if server_info.get("pending_route_scan_id"):
+                # The stored URL may have changed since the handler read it.
+                # Make sure it queues a scan even in that case.
+                caller_card["security_scan_pending"] = True
             # Update search index
             try:
                 is_enabled = await self._repo.get_state(path)
@@ -646,7 +694,18 @@ class ServerService:
         Returns the new overrides map (also written to the repository).
         """
         existing = await self._repo.get_tool_overrides(path)
-        unsafe = self._extract_unsafe_tools(raw_output)
+        new_overrides = self._scan_tool_overrides(existing, raw_output)
+        await self._repo.replace_tool_overrides(path, new_overrides)
+        return new_overrides
+
+    @classmethod
+    def _scan_tool_overrides(
+        cls,
+        existing: dict[str, Any],
+        raw_output: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Reconcile findings against the current admin decisions."""
+        unsafe = cls._extract_unsafe_tools(raw_output)
 
         new_overrides: dict[str, Any] = {}
 
@@ -670,8 +729,90 @@ class ServerService:
 
         # Anything previously auto-blocked but no longer flagged simply is not
         # carried forward, which clears the block.
-        await self._repo.replace_tool_overrides(path, new_overrides)
         return new_overrides
+
+    @classmethod
+    def _scan_changes(
+        cls,
+        current: dict[str, Any],
+        result: SecurityScanResult,
+        config: SecurityScanConfig,
+        previous_scan: dict | None,
+    ) -> dict[str, Any]:
+        """Release the hold together with every restriction from the verdict."""
+        changes: dict[str, Any] = {"pending_route_scan_id": None}
+        tags = list(current.get("tags") or [])
+        if result.is_safe:
+            # Only a manual rescan clears an earlier warning. A first
+            # registration must retain tags supplied by the registrant.
+            if previous_scan is not None:
+                remaining = tags_after_passing_scan(tags, previous_scan)
+                if remaining is not None:
+                    changes["tags"] = remaining
+        elif config.add_security_pending_tag and SECURITY_PENDING_TAG not in tags:
+            changes["tags"] = [*tags, SECURITY_PENDING_TAG]
+
+        if not config.block_unsafe_servers:
+            return changes
+        if config.allow_unsafe_servers and not result.scan_failed:
+            changes["tool_overrides"] = cls._scan_tool_overrides(
+                current.get("tool_overrides") or {}, result.raw_output
+            )
+        if (
+            not result.is_safe
+            and (not result.scan_failed or config.block_on_scan_failure)
+            and not changes.get("tool_overrides")
+        ):
+            changes["is_enabled"] = False
+        return changes
+
+    async def finish_route_scan(
+        self,
+        path: str,
+        scanned: dict[str, Any],
+        result: SecurityScanResult,
+        config: SecurityScanConfig,
+        previous_scan: dict | None = None,
+    ) -> bool | None:
+        """Atomically apply a held scan. Return disabled, or None for a stale result.
+
+        Retry a concurrent health or admin edit against the latest tags and
+        overrides. Another scan, a delete or a URL change invalidates this scan.
+        """
+        from ..core.nginx_service import nginx_reload_scheduler
+
+        for _ in range(5):
+            current = await self._repo.get(path)
+            if (
+                not current
+                or current.get("proxy_pass_url") != scanned.get("proxy_pass_url")
+                or not current.get("pending_route_scan_id")
+                or current["pending_route_scan_id"] != scanned.get("pending_route_scan_id")
+            ):
+                return None
+            changes = self._scan_changes(current, result, config, previous_scan)
+            if await self._repo.update(
+                path,
+                changes,
+                updated_fields=list(changes),
+                expected_updated_at=current["updated_at"],
+            ):
+                # Reflect the committed verdict in the completion webhook.
+                scanned.update(changes)
+                scanned.pop("pending_route_scan_id")
+                scanned["security_scan_pending"] = False
+                # A disable must also flush any pre-existing route.
+                nginx_reload_scheduler.mark_dirty()
+                try:
+                    fresh = await self.get_server_info(path)
+                    if fresh:
+                        await self._search_repo.index_server(
+                            path, fresh, fresh.get("is_enabled", False)
+                        )
+                except Exception:
+                    logger.exception("Could not index server after registration scan for %s", path)
+                return changes.get("is_enabled") is False
+        raise RuntimeError("Concurrent server updates prevented scan completion")
 
     async def get_server_info(
         self,

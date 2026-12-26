@@ -852,6 +852,7 @@ class Settings(BaseSettings):
     # Security scanning settings (MCP Servers)
     security_scan_enabled: bool = True
     security_scan_on_registration: bool = True
+    security_scan_hold_route_enabled: bool = True
     security_block_unsafe_servers: bool = True
 
     # When true, a server failing its scan stays enabled with its HIGH/CRITICAL

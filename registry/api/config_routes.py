@@ -237,6 +237,7 @@ CONFIG_GROUPS: dict[str, dict[str, Any]] = {
             ("security_scan_on_registration", "Scan on Registration", False),
             ("security_block_unsafe_servers", "Block Unsafe", False),
             ("security_allow_unsafe_servers", "Allow Unsafe, Block Tools", False),
+            ("security_scan_hold_route_enabled", "Hold MCP Routes During Registration Scan", False),
             ("security_block_on_scan_failure", "Block on Scan Failure (all asset types)", False),
             ("security_analyzers", "Analyzers", False),
             ("security_scan_timeout", "Scan Timeout", False),

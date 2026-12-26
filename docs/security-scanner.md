@@ -89,7 +89,23 @@ sequenceDiagram
 
 ## Security Scanning During Server Registration
 
-When adding a new MCP server to the registry, a security scan is automatically performed as part of the registration workflow. This pre-deployment scanning prevents vulnerable or malicious servers from being exposed to AI agents.
+The registry scans a new remote MCP server before nginx routes requests to it.
+Changing `proxy_pass_url` through PUT, PATCH or the edit form starts a new scan.
+The server card shows “Waiting for security scan” and the API reports
+`security_scan_pending: true`. The server can pass a health check during that
+time, but nginx omits its route and virtual servers skip the backend.
+
+A passing scan lets the usual health and enablement checks decide when to route.
+An unsafe verdict applies the existing server or tool blocks. If the scanner
+cannot finish, `SECURITY_BLOCK_ON_SCAN_FAILURE` controls the outcome. The registry
+ignores a result for a superseded address and retries interrupted scans on startup.
+An admin can rescan a waiting server. Rescanning an unchanged server that already
+has a route does not put it on hold.
+
+Existing servers keep their routes on upgrade. This setting only affects local
+registration scans. It does not start scans for federated records. Turning off
+scanning or setting `SECURITY_SCAN_HOLD_ROUTE_ENABLED=false` lets traffic reach
+a healthy, enabled server before the scan returns.
 
 ### Command Format
 
@@ -105,7 +121,8 @@ uv run python api/registry_management.py --token-file .oauth-tokens/ingress.json
 **Environment Variables for Security Scanning:**
 - `SECURITY_SCAN_ENABLED=true` - Enable/disable security scanning (default: true)
 - `SECURITY_SCAN_ON_REGISTRATION=true` - Scan during registration (default: true)
-- `SECURITY_SCAN_BLOCK_UNSAFE_SERVERS=true` - Auto-disable unsafe servers (default: true)
+- `SECURITY_SCAN_HOLD_ROUTE_ENABLED=true` - Wait for the registration scan before routing (default: true)
+- `SECURITY_BLOCK_UNSAFE_SERVERS=true` - Auto-disable unsafe servers (default: true)
 - `SECURITY_ANALYZERS=yara` - Comma-separated list of analyzers (default: yara). The `llm` analyzer is currently unavailable; see [LLM Analyzer](#llm-analyzer).
 - `SECURITY_SCAN_TIMEOUT=60` - Scan timeout in seconds (default: 60)
 - `MCP_SCANNER_LLM_API_KEY=<key>` - API key for LLM analyzer (optional)

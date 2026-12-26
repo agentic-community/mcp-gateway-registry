@@ -119,6 +119,25 @@ tests:
             name: SECURITY_BLOCK_ON_SCAN_FAILURE
             value: "false"
 
+  - it: holds new MCP routes until their security scan completes by default
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SECURITY_SCAN_HOLD_ROUTE_ENABLED
+            value: "true"
+
+  - it: lets operators disable the route hold
+    set:
+      app:
+        securityScanHoldRouteEnabled: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SECURITY_SCAN_HOLD_ROUTE_ENABLED
+            value: "false"
+
   - it: appends extraEnv entries after chart-managed env vars
     set:
       extraEnv:
@@ -371,9 +390,12 @@ tests:
           value: OPENAPI_MCP_RECONCILE_INTERVAL_SECONDS
       - equal:
           path: spec.template.spec.containers[0].env[71].name
-          value: MY_FLAG
+          value: SECURITY_SCAN_HOLD_ROUTE_ENABLED
       - equal:
           path: spec.template.spec.containers[0].env[72].name
+          value: MY_FLAG
+      - equal:
+          path: spec.template.spec.containers[0].env[73].name
           value: MY_SECRET_VAR
 
   - it: appends extraEnvFrom entries after chart-managed envFrom sources
