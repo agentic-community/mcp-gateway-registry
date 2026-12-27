@@ -56,5 +56,8 @@ class WWWAuthenticateMiddleware(BaseHTTPMiddleware):
         if not _MCP_PATH_PATTERN.match(request.url.path):
             return response
 
-        response.headers["WWW-Authenticate"] = self._header_value
+        challenge = self._header_value
+        if request.headers.get("authorization", "").lower().startswith("bearer "):
+            challenge += ', error="invalid_token"'
+        response.headers["WWW-Authenticate"] = challenge
         return response
