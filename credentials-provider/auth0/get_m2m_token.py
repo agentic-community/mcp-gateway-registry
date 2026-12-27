@@ -115,22 +115,31 @@ def _request_m2m_token(
     }
 
     try:
+        # A token endpoint must never redirect a credential-bearing POST:
+        # following a 3xx could replay the client secret to another endpoint
+        # (and requests rewrites some redirected POSTs to GET). Fail closed
+        # on every non-200 instead of treating the body as a token.
         response = requests.post(
             token_url,
             data=data,
             headers=headers,
             timeout=30,
+            allow_redirects=False,
         )
 
-        # Log only the standard OAuth error code, not the full body: a
-        # token-endpoint error response can echo the client_id or partial
-        # credential context in error_description.
         if response.status_code != 200:
+            # Log only the standard OAuth error code, not the full body: a
+            # token-endpoint error response can echo the client_id or partial
+            # credential context in error_description. The code itself is
+            # attacker-influenced, so keep only a short token-shaped value.
             try:
                 error_data = response.json()
+                _raw_err = error_data.get("error") if isinstance(error_data, dict) else None
                 _err = (
-                    error_data.get("error", "unknown")
-                    if isinstance(error_data, dict)
+                    _raw_err
+                    if isinstance(_raw_err, str)
+                    and 0 < len(_raw_err) <= 64
+                    and all(c.isascii() and (c.isalnum() or c in "_.-") for c in _raw_err)
                     else "unknown"
                 )
                 logger.error(f"Auth0 token error (status {response.status_code}): error={_err}")
@@ -138,13 +147,26 @@ def _request_m2m_token(
                 logger.error(
                     f"Auth0 token error (status {response.status_code}): non-JSON body omitted"
                 )
+            raise ValueError(f"Auth0 token request failed with HTTP {response.status_code}")
 
-        response.raise_for_status()
+        try:
+            token_data = response.json()
+        except (ValueError, RecursionError) as e:
+            raise ValueError("Auth0 token response was not valid JSON") from e
 
-        token_data = response.json()
-        logger.info(
-            f"Successfully obtained M2M token, expires in {token_data.get('expires_in', 'unknown')} seconds"
-        )
+        access_token = token_data.get("access_token") if isinstance(token_data, dict) else None
+        # A real token is printable ASCII with no spaces or control chars.
+        if (
+            not isinstance(access_token, str)
+            or not access_token
+            or not all(0x21 <= ord(c) <= 0x7E for c in access_token)
+        ):
+            raise ValueError("Auth0 token response did not contain an access_token")
+
+        _expires_in = token_data.get("expires_in")
+        if not isinstance(_expires_in, int) or isinstance(_expires_in, bool):
+            _expires_in = "unknown"
+        logger.info(f"Successfully obtained M2M token, expires in {_expires_in} seconds")
 
         return token_data
 
