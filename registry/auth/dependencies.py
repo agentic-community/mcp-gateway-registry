@@ -3,6 +3,7 @@ from typing import Annotated, Any
 
 from fastapi import Depends, Header, HTTPException, Request, status
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from starlette.requests import HTTPConnection
 
 from ..common.log_redaction import redact_headers, redact_mapping
 from ..core.config import settings
@@ -763,14 +764,25 @@ async def _context_from_internal_token(
     )
 
 
-async def enhanced_auth(
-    request: Request,
-    session: SessionCookie = None,
+async def _session_user_context(
+    connection: HTTPConnection,
+    session: str | None,
 ) -> dict[str, Any]:
-    """
-    Enhanced authentication dependency that returns full user context.
-    Returns username, groups, scopes, and permission flags.
-    Also sets request.state.user_context for audit logging middleware.
+    """Resolve a session cookie value to the full user context.
+
+    Shared by enhanced_auth (HTTP routes) and browser_session_context (HTTP
+    routes and the health WebSocket). Sets connection.state.user_context for
+    the audit logging middleware.
+
+    Args:
+        connection: The request or WebSocket the session cookie came from.
+        session: The session cookie value.
+
+    Returns:
+        The user context: username, groups, scopes and permission flags.
+
+    Raises:
+        HTTPException: 401 when the session is missing, expired or not OAuth2.
     """
     session_data = await get_user_session_data(session)
 
@@ -798,15 +810,27 @@ async def enhanced_auth(
         email=session_data.get("email") or "",
     )
 
-    # Set user context on request state for audit logging middleware
-    request.state.user_context = user_context
+    # Set user context on the connection's state for audit logging middleware
+    connection.state.user_context = user_context
 
     logger.debug(f"Enhanced auth context for {username}: {redact_mapping(user_context)}")
     return user_context
 
 
-async def browser_session_context(
+async def enhanced_auth(
     request: Request,
+    session: SessionCookie = None,
+) -> dict[str, Any]:
+    """
+    Enhanced authentication dependency that returns full user context.
+    Returns username, groups, scopes, and permission flags.
+    Also sets request.state.user_context for audit logging middleware.
+    """
+    return await _session_user_context(request, session)
+
+
+async def browser_session_context(
+    request: HTTPConnection,
 ) -> dict[str, Any] | None:
     """Resolve the browser session the request's own session cookie names.
 
@@ -820,8 +844,11 @@ async def browser_session_context(
     session cookie sent more than once reads as absent, as ``/validate`` also
     refuses it.
 
+    Also called with the health WebSocket, which carries the same session
+    cookie on its handshake.
+
     Args:
-        request: The incoming request.
+        request: The incoming request or WebSocket.
 
     Returns:
         The session's user context, or None when the request carries no usable
@@ -836,7 +863,9 @@ async def browser_session_context(
     if not session:
         return None
     try:
-        return await enhanced_auth(request, session)
+        # enhanced_auth only forwards to _session_user_context, which needs no
+        # more than an HTTPConnection, so a WebSocket works here too.
+        return await enhanced_auth(request, session)  # type: ignore[arg-type]
     except HTTPException:
         return None
 

@@ -29,6 +29,7 @@ from ..core.mcp_apps import (
     count_mcp_app_tools,
 )
 from ..exceptions import UrlValidationError
+from ..services.visibility import ServerListAccess
 from ..utils.tool_list_hash import (
     ToolListChanges,
     compare_tool_lists,
@@ -292,8 +293,12 @@ class HighPerformanceWebSocketManager:
         self.broadcast_count = 0
         self.failed_send_count = 0
 
-    async def add_connection(self, websocket: WebSocket) -> bool:
-        """Add a new WebSocket connection with connection limits."""
+    async def add_connection(
+        self,
+        websocket: WebSocket,
+        list_access: ServerListAccess,
+    ) -> bool:
+        """Accept a connection, record what it may list, and send the first snapshot."""
         try:
             # Connection limit for memory management
             if len(self.connections) >= settings.max_websocket_connections:
@@ -309,6 +314,7 @@ class HighPerformanceWebSocketManager:
                 "client_ip": getattr(websocket.client, "host", "unknown")
                 if websocket.client
                 else "unknown",
+                "list_access": list_access,
             }
 
             logger.debug(f"WebSocket connected: {len(self.connections)} total connections")
@@ -329,13 +335,37 @@ class HighPerformanceWebSocketManager:
 
         logger.debug(f"WebSocket disconnected: {len(self.connections)} total connections")
 
+    def update_access(
+        self,
+        websocket: WebSocket,
+        list_access: ServerListAccess,
+    ) -> None:
+        """Replace a connection's stored access after its session is re-checked."""
+        metadata = self.connection_metadata.get(websocket)
+        if metadata is not None:
+            metadata["list_access"] = list_access
+
+    def _access_for(
+        self,
+        websocket: WebSocket,
+    ) -> ServerListAccess | None:
+        """Return the access recorded for a connection, or None if it has none."""
+        metadata = self.connection_metadata.get(websocket) or {}
+        return metadata.get("list_access")
+
     async def _send_initial_status_optimized(self, websocket: WebSocket):
-        """Send initial status using cached data to avoid blocking."""
+        """Send the cached health map, filtered to what this connection may list."""
         try:
             # Use cached health data to avoid blocking on service calls
             cached_data = await health_service._get_cached_health_data()
-            if cached_data:
-                await websocket.send_text(json.dumps(cached_data))
+            if not cached_data:
+                return
+            list_access = self._access_for(websocket)
+            if list_access is None:
+                logger.warning("Health WebSocket has no recorded access; sending nothing")
+                return
+            visible = list_access.filter_paths(cached_data)
+            await websocket.send_text(json.dumps(visible))
         except Exception as e:
             logger.warning(f"Failed to send initial status type={type(e).__name__}")
             await self.remove_connection(websocket)
@@ -377,26 +407,63 @@ class HighPerformanceWebSocketManager:
             await self._send_to_connections_optimized(broadcast_data)
             self.last_broadcast_time = current_time
 
+    def _messages_for_connections(
+        self,
+        connections: list[WebSocket],
+        data: dict,
+    ) -> list[tuple[WebSocket, str]]:
+        """Pair each connection with the message it may receive.
+
+        Filters and serializes once per distinct ServerListAccess. A connection
+        whose filtered map is empty, or that has no recorded access, gets nothing.
+        Has no await, so a session re-check cannot change a connection's access
+        halfway through building one broadcast.
+
+        Args:
+            connections: A snapshot of the open connections.
+            data: The health map to broadcast, keyed by server path.
+
+        Returns:
+            (connection, message) pairs for the connections that get a message.
+        """
+        message_by_access: dict[ServerListAccess, str | None] = {}
+        outgoing: list[tuple[WebSocket, str]] = []
+        for connection in connections:
+            list_access = self._access_for(connection)
+            if list_access is None:
+                continue
+            if list_access not in message_by_access:
+                visible = list_access.filter_paths(data)
+                message_by_access[list_access] = json.dumps(visible) if visible else None
+            message = message_by_access[list_access]
+            if message is not None:
+                outgoing.append((connection, message))
+        logger.debug(
+            f"Health broadcast: {len(outgoing)} of {len(connections)} connections, "
+            f"{len(message_by_access)} access groups"
+        )
+        return outgoing
+
     async def _send_to_connections_optimized(self, data: dict):
-        """Optimized concurrent sending with automatic cleanup."""
+        """Send each connection its filtered copy of data, 100 connections at a time."""
         if not self.connections:
             return
 
-        message = json.dumps(data)
-        connections_list = list(self.connections)  # Snapshot for safe iteration
+        # Snapshot for safe iteration, then one filtered message per connection.
+        outgoing = self._messages_for_connections(list(self.connections), data)
 
         # Split into chunks for better memory management with many connections
         chunk_size = 100  # Process 100 connections at a time
 
-        for i in range(0, len(connections_list), chunk_size):
-            chunk = connections_list[i : i + chunk_size]
+        for i in range(0, len(outgoing), chunk_size):
+            chunk = outgoing[i : i + chunk_size]
 
             # Send to chunk concurrently
-            tasks = [self._safe_send_message(conn, message) for conn in chunk]
+            tasks = [self._safe_send_message(conn, message) for conn, message in chunk]
             results = await asyncio.gather(*tasks, return_exceptions=True)
 
             # Track failed connections
-            for conn, result in zip(chunk, results, strict=False):
+            for (conn, _message), result in zip(chunk, results, strict=False):
                 if isinstance(result, Exception):
                     self.failed_connections.add(conn)
                     self.failed_send_count += 1
@@ -591,12 +658,24 @@ class HealthMonitoringService:
 
         logger.info("Health monitoring service shutdown complete")
 
-    async def add_websocket_connection(self, websocket: WebSocket):
-        """Add a new WebSocket connection and send initial health status."""
-        success = await self.websocket_manager.add_connection(websocket)
+    async def add_websocket_connection(
+        self,
+        websocket: WebSocket,
+        list_access: ServerListAccess,
+    ) -> bool:
+        """Add a WebSocket connection that may list the servers list_access allows."""
+        success = await self.websocket_manager.add_connection(websocket, list_access)
         if success:
             logger.info(f"WebSocket client connected: {websocket.client}")
         return success
+
+    def update_websocket_access(
+        self,
+        websocket: WebSocket,
+        list_access: ServerListAccess,
+    ) -> None:
+        """Replace a connection's access after its session is re-checked."""
+        self.websocket_manager.update_access(websocket, list_access)
 
     async def remove_websocket_connection(self, websocket: WebSocket):
         """Remove a WebSocket connection."""
@@ -2212,7 +2291,11 @@ class HealthMonitoringService:
             return "failed"
 
     async def get_all_health_status(self) -> dict:
-        """Get health status for all services."""
+        """Get health status for all services.
+
+        Unfiltered: every registered server. A route that serves a user must
+        filter the result with server_list_access.
+        """
         from ..services.server_service import server_service
 
         all_servers = await server_service.get_all_servers()

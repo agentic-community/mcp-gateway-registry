@@ -1609,7 +1609,7 @@ async def intelligent_tool_finder(
 @track_tool()
 async def healthcheck(ctx: Context | None = None) -> dict[str, Any]:
     """
-    Get registry health status and statistics.
+    Get registry health status and statistics for the servers the caller can list.
 
     Returns:
         Dictionary containing health stats and status
