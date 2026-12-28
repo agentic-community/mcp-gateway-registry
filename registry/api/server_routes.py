@@ -5532,9 +5532,12 @@ def _apply_backend_oauth_secret(
         if before[field] != after[field]:
             changed.append(field)
     if changed:
+        # Name the server only: the configs compared here also hold the client
+        # secret, so nothing derived from them is logged. The response names
+        # the changed fields for the caller.
         logger.info(
             f"Refused to keep the stored backend OAuth secret for '{server_path}': "
-            f"{', '.join(changed)} changed"
+            "the client changed"
         )
         return JSONResponse(
             status_code=400,
