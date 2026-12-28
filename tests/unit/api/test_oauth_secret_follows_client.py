@@ -293,7 +293,7 @@ class TestBackendOAuthSecretBinding:
         assert response.status_code == 200, response.text
         assert not store.record["backend_oauth"].get("client_secret_encrypted")
 
-    def test_the_refusal_log_names_fields_only(
+    def test_the_refusal_log_carries_no_client_values(
         self,
         store: _Store,
         caplog: pytest.LogCaptureFixture,

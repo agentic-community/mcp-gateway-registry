@@ -1359,11 +1359,9 @@ def _reusable_prior_secret(
         if before[field] != after[field]:
             changed.append(field)
     if changed:
-        logger.info(
-            "refused to keep a stored OAuth client secret for provider %s: %s changed",
-            eo.get("provider"),
-            ", ".join(changed),
-        )
+        # Log nothing read from the configs: they also hold the client secret.
+        # The 400 below names the changed fields for the caller.
+        logger.info("refused to keep a stored OAuth client secret: the client changed")
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             detail=(
