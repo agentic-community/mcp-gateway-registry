@@ -1642,6 +1642,11 @@ class TestInternalRegister:
             assert data["message"] == "Service registered successfully"
             persisted = mock_server_service.register_server.call_args.args[0]
             assert persisted["auth_credential_encrypted"] == "internal-registration-ciphertext"
+            # An internal service records no registrant name and no account id,
+            # so no user's login can match the record.
+            assert persisted.get("registered_by") is None
+            assert persisted["owner_id"] is None
+            assert persisted["owner_provider"] is None
             serialized = str(data)
             assert "auth_credential_encrypted" not in serialized
             assert "internal-registration-ciphertext" not in serialized
@@ -4982,12 +4987,16 @@ class TestServerOwnerFields:
         assert stored["owner_id"] == OWNER_ACCOUNT_ID
         assert stored["owner_provider"] == "keycloak"
 
-    def test_internal_register_records_internal_caller(
+    def test_internal_register_records_no_registrant(
         self,
         test_client_no_auth,
         mock_server_service,
     ):
-        """POST /api/internal/register names the internal caller, with no owner id."""
+        """POST /api/internal/register stores no registrant name and no owner id.
+
+        The service subject must not become registered_by: a user whose login
+        equals it would then match the record by name.
+        """
         with (
             patch.dict("os.environ", {"SECRET_KEY": "testpass"}),
             patch("registry.utils.scopes_manager.update_server_scopes", new_callable=AsyncMock),
@@ -5005,7 +5014,8 @@ class TestServerOwnerFields:
             )
         assert response.status_code == 201
         stored = self._registered(mock_server_service)
-        assert stored["registered_by"].startswith("test-service@")
+        assert stored.get("registered_by") is None
+        assert "test-service" not in str(stored.get("registered_by"))
         assert stored["owner_id"] is None
         assert stored["owner_provider"] is None
 

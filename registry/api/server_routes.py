@@ -36,6 +36,8 @@ from ..auth.csrf import (
 from ..auth.dependencies import enhanced_auth, nginx_proxied_auth
 from ..auth.internal import validate_internal_auth
 from ..auth.ownership import (
+    OWNER_ID_FIELD,
+    OWNER_PROVIDER_FIELD,
     owner_fields_for_create,
     strip_owner_fields,
 )
@@ -2684,10 +2686,12 @@ async def internal_register_service(
         success = await server_service.update_server(path, server_entry)
         is_new_version = False
     else:
-        # A new record names the internal caller as its registrant. An internal
-        # service has no identity-provider account, so owner_id is None.
-        server_entry["registered_by"] = caller
-        server_entry.update(owner_fields_for_create(None, entity_type="server", path=path))
+        # A record an internal service creates has no registrant name and no
+        # account id, as before owner ids existed: no user's name or account
+        # matches it, so only an admin can change it. The service's identity is
+        # in the audit record, never in registered_by, where a user whose login
+        # equals the service subject would match it.
+        server_entry.update({OWNER_ID_FIELD: None, OWNER_PROVIDER_FIELD: None})
         result = await server_service.register_server(server_entry)
         success = result["success"]
         is_new_version = result.get("is_new_version", False)
