@@ -991,9 +991,9 @@ curl -X DELETE https://registry.example.com/api/servers/my-server \
 
 **Endpoint:** `GET /api/servers/health`
 
-**Purpose:** Get health status for all registered servers
+**Purpose:** Get health status for the servers the caller can list
 
-**Response:** `200 OK` with health data for all servers
+**Response:** `200 OK` with health data for the same servers `GET /api/servers` lists for the caller. Admins and holders of the read-only `view_all` permission get every server. A caller who can list no server gets `{}`.
 
 ---
 
@@ -1196,12 +1196,14 @@ same-origin WebSocket by itself. The endpoint never reads a session from the URL
 to access logs. Without a valid session cookie, or with the cookie sent twice, the server refuses the handshake with
 HTTP 403.
 
-**Messages:** Periodic health status broadcasts
+**Messages:** Health status for the servers the connected user can list, the same servers `GET /api/servers` lists for them. Admins and `view_all` holders get every server. The first message is a snapshot; later messages carry changes, and a change to a server the user cannot list is not sent.
 
 **Features:**
 - Authenticated connections only
-- Ping/pong keep-alive
+- An open connection re-checks its session every 5 minutes and closes with code 1008 once the session has ended
 - Graceful disconnect handling
+
+The shipped nginx configurations do not upgrade WebSocket connections on this path, so a client outside the host cannot reach it through them.
 
 ---
 
@@ -1211,9 +1213,9 @@ HTTP 403.
 
 **Purpose:** Get health status via HTTP (WebSocket fallback)
 
-**Authentication:** None
+**Authentication:** Session cookie. nginx runs no token check on `/api/health`, so a bearer token gets 401; token callers use `GET /api/servers/health`.
 
-**Response:** `200 OK` with health status JSON
+**Response:** `200 OK` with health status JSON for the servers the caller can list, as for `GET /api/servers/health`
 
 ---
 

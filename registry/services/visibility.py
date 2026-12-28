@@ -13,9 +13,11 @@ caller's auth context (``is_admin``, ``accessible_*`` scope lists,
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..auth.asset_permissions import can_view_all
 from ..core.config import DeploymentMode, settings
@@ -36,6 +38,25 @@ _BACKEND_URL_FIELDS: tuple[str, ...] = (
     "mcp_endpoint",
     "sse_endpoint",
 )
+
+
+def _string_grants(
+    value: object,
+) -> list[str]:
+    """Return the string entries of a grant list.
+
+    A value that is not a list counts as no grant, and a non-string entry is
+    dropped, so a malformed context lists less, never more.
+
+    Args:
+        value: A grant list from a user context, or anything else.
+
+    Returns:
+        The string entries, in order.
+    """
+    if not isinstance(value, list):
+        return []
+    return [entry for entry in value if isinstance(entry, str)]
 
 
 def should_redact_backend_urls(
@@ -377,6 +398,121 @@ def can_skip_read_visibility(
     if user_context.get("is_admin"):
         return True
     return can_view_all(user_context)
+
+
+class ServerListAccess(BaseModel):
+    """Which servers one caller may see listed, by the GET /api/servers rule.
+
+    Build it with server_list_access(). Use it on read paths only: it answers
+    "may this caller see this server in a list", never "may this caller call,
+    edit, toggle or run a health check on it". Frozen, so two connections with
+    the same grants hold equal, hashable values.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    sees_every_server: bool = Field(
+        default=False,
+        description=(
+            "True for admins, for view_all holders when the read site opted in, "
+            "and for callers whose server or list_service grant is ['all']."
+        ),
+    )
+    server_grants: frozenset[str] = Field(
+        default_factory=frozenset,
+        description="The caller's accessible_servers entries. '*' grants every path.",
+    )
+    list_grants: frozenset[str] = Field(
+        default_factory=frozenset,
+        description="The caller's list_service names, with slashes stripped.",
+    )
+
+    def allows(
+        self,
+        path: str,
+    ) -> bool:
+        """Return True if GET /api/servers would list the server at this path.
+
+        Args:
+            path: The server's registry path, for example "/currenttime".
+
+        Returns:
+            True when the caller sees every server, or when both a server grant
+            and a list_service grant name the path.
+        """
+        # Local import: server_service imports the repository factory, which
+        # this module must not pull in at load time.
+        from .server_service import path_in_accessible_servers
+
+        if self.sees_every_server:
+            return True
+        if not path_in_accessible_servers(path, list(self.server_grants)):
+            return False
+        return path.strip("/") in self.list_grants
+
+    def filter_paths(
+        self,
+        entries: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Return a new dict with only the entries whose path this caller may list.
+
+        Args:
+            entries: A map keyed by server path, such as the health map.
+
+        Returns:
+            A new dict. The input is not modified.
+        """
+        return {path: value for path, value in entries.items() if self.allows(path)}
+
+
+def server_list_access(
+    user_context: dict | None,
+    *,
+    honor_view_all: bool = False,
+) -> ServerListAccess:
+    """Work out which servers the default GET /api/servers listing shows this caller.
+
+    The rule, in order:
+    - an admin sees every server;
+    - a view_all holder sees every server, only when the read site passes
+      honor_view_all=True;
+    - a caller whose accessible_servers or list_service grant is ["all"] sees
+      every server;
+    - anyone else sees a server only when accessible_servers grants its path
+      ("*" grants every path) and list_service names it.
+
+    Read paths only. Reading cached health status counts as a read; running a
+    health check does not, and keeps its own permission check.
+
+    Args:
+        user_context: The authenticated user context, or None.
+        honor_view_all: True only at named read sites (issue #2099).
+
+    Returns:
+        The caller's ServerListAccess. A missing context lists nothing.
+
+    Example:
+        >>> access = server_list_access({"accessible_servers": ["nasa"],
+        ...                              "accessible_services": ["nasa"]})
+        >>> access.allows("/nasa"), access.allows("/weather")
+        (True, False)
+    """
+    if not user_context:
+        return ServerListAccess()
+    if user_context.get("is_admin"):
+        return ServerListAccess(sees_every_server=True)
+    if honor_view_all and can_view_all(user_context):
+        return ServerListAccess(sees_every_server=True)
+
+    accessible_servers = _string_grants(user_context.get("accessible_servers"))
+    accessible_services = _string_grants(user_context.get("accessible_services"))
+    if "all" in accessible_servers or "all" in accessible_services:
+        return ServerListAccess(sees_every_server=True)
+
+    return ServerListAccess(
+        server_grants=frozenset(accessible_servers),
+        list_grants=frozenset(name.strip("/") for name in accessible_services),
+    )
 
 
 async def user_can_access_server(

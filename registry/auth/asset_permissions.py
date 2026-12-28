@@ -271,8 +271,9 @@ def can_view_all(
 ) -> bool:
     """Return True if this caller may see every asset on read paths.
 
-    Call this ONLY from read paths. Writes, ratings, health checks, token
-    binding, redaction and admin-only routes must never call it.
+    Call this ONLY from read paths. Writes, ratings, running a health check,
+    token binding, redaction and admin-only routes must never call it. Reading
+    cached health status is a read (server_list_access honors it there).
 
     Args:
         user_context: The authenticated request context.

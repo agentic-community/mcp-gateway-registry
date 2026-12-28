@@ -85,6 +85,7 @@ from ..services.visibility import (
     redact_oauth_config_for_non_owner,
     redact_scan_result_for_non_admin,
     redact_server_backend_fields,
+    server_list_access,
     should_redact_backend_urls,
 )
 from ..services.webhook_service import send_registration_webhook
@@ -1164,10 +1165,9 @@ async def read_root(
 
     sorted_server_paths = sorted(all_servers.keys(), key=lambda p: all_servers[p]["server_name"])
 
-    # Filter services based on UI permissions
+    # One rule for every server list and health feed (see server_list_access).
+    list_access = server_list_access(user_context, honor_view_all=True)
     accessible_services = user_context.get("accessible_services", [])
-    # Normalize accessible_services by stripping slashes for comparison
-    normalized_accessible_services = [s.strip("/") for s in accessible_services]
     # Per-user authorization policy (accessible services, UI permissions, scopes)
     # is a verbose trace, kept at DEBUG: this runs on the list-servers path and
     # dumps the caller's full authz policy, which must not land in logs at INFO.
@@ -1180,15 +1180,8 @@ async def read_root(
     for path in sorted_server_paths:
         server_info = all_servers[path]
         server_name = server_info["server_name"]
-        # Extract technical name from path (remove leading and trailing slashes)
-        technical_name = path.strip("/")
-
-        # Check if user can list this service using technical name
-        if (
-            not sees_every_server
-            and "all" not in accessible_services
-            and technical_name not in normalized_accessible_services
-        ):
+        # Check if user can list this service
+        if not list_access.allows(path):
             logger.debug(
                 f"Filtering out service '{server_name}' (path={path}) - user doesn't have list_service permission"
             )
@@ -1341,15 +1334,14 @@ async def get_servers_json(
     # Parse and validate metadata_fields projection (Issue #1277)
     _metadata_paths = parse_and_validate_metadata_fields(metadata_fields)
 
-    # Determine if user has unrestricted access (no servers will be filtered out)
-    is_admin = user_context.get("is_admin", False) if user_context else False
+    # One rule for every server list and health feed (see server_list_access).
+    list_access = server_list_access(user_context, honor_view_all=True)
     accessible_servers_list = user_context.get("accessible_servers", []) if user_context else []
-    accessible_services = user_context.get("accessible_services", []) if user_context else []
-    # Admins and view_all holders (issue #2099) read every server.
-    sees_every_server = is_admin or can_skip_read_visibility(user_context)
-    is_unrestricted = (
-        sees_every_server or "all" in accessible_servers_list or "all" in accessible_services
-    )
+    # The fallback pre-fetch keeps its own input: admins and view_all holders
+    # (issue #2099) load every server, everyone else loads their scoped servers.
+    sees_every_server = can_skip_read_visibility(user_context)
+    # Unrestricted means no server is filtered out of this caller's list.
+    is_unrestricted = list_access.sees_every_server
     # Redaction decision is per-request (admin + deployment mode), so compute
     # it once rather than per server row.
     redact_backend = should_redact_backend_urls(user_context)
@@ -1386,21 +1378,11 @@ async def get_servers_json(
     # ServerCard fetched /servers/{path}/security-scan on mount, an N+1 over the page.
     scan_summaries = await security_scanner_service.get_scan_summaries()
 
-    # Normalize accessible_services by stripping slashes for comparison
-    normalized_accessible_services = [s.strip("/") for s in accessible_services]
-
     for path in sorted_server_paths:
         server_info = all_servers[path]
         server_name = server_info["server_name"]
-        # Extract technical name from path (remove leading and trailing slashes)
-        technical_name = path.strip("/")
-
-        # Check if user can list this service using technical name
-        if (
-            not is_unrestricted
-            and "all" not in accessible_services
-            and technical_name not in normalized_accessible_services
-        ):
+        # Check if user can list this service
+        if not list_access.allows(path):
             continue
 
         # Exact lifecycle status filter (Issue #1330). Missing status is treated
@@ -3033,7 +3015,11 @@ async def internal_healthcheck(
     request: Request,
     caller: Annotated[str, Depends(validate_internal_auth)],
 ):
-    """Internal health check endpoint for mcpgw-server (requires admin authentication)."""
+    """Internal health check endpoint for mcpgw-server (requires admin authentication).
+
+    Unfiltered: it authenticates a service with validate_internal_auth, not a
+    user, so there is no user grant to filter by.
+    """
     from ..health.service import health_service
 
     logger.debug("INTERNAL HEALTHCHECK: Function called - starting execution")
@@ -6392,16 +6378,16 @@ async def healthcheck_api(
     user_context: Annotated[dict, Depends(nginx_proxied_auth)] = None,
 ):
     """
-    Get health status for all registered services via JWT authentication (External API).
+    Get health status for the servers the caller can list (External API).
 
-    This endpoint provides the same functionality as GET /api/internal/healthcheck
-    but uses modern JWT Bearer token authentication.
+    Lists the same servers as GET /api/servers. Admins and view_all holders get
+    every server.
 
     **Authentication:** JWT Bearer token (via nginx X-User header)
     **Authorization:** Requires valid JWT token from auth system
 
     **Response:**
-    Returns health status for all services.
+    Returns health status for the servers the caller can list.
 
     **Example:**
     ```bash
@@ -6415,10 +6401,11 @@ async def healthcheck_api(
         f"API healthcheck request from user '{user_context.get('username') if user_context else 'unknown'}'"
     )
 
-    # Get health status for all servers using JWT authentication
+    list_access = server_list_access(user_context, honor_view_all=True)
     try:
-        health_data = await health_service.get_all_health_status()
-        logger.info(f"Retrieved health status for {len(health_data)} servers")
+        all_health = await health_service.get_all_health_status()
+        health_data = list_access.filter_paths(all_health)
+        logger.info(f"Returning health status for {len(health_data)} of {len(all_health)} servers")
 
         return JSONResponse(status_code=200, content=health_data)
 
