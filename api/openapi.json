@@ -1688,7 +1688,7 @@
           "Server Management"
         ],
         "summary": "Internal Healthcheck",
-        "description": "Internal health check endpoint for mcpgw-server (requires admin authentication).",
+        "description": "Internal health check endpoint for mcpgw-server (requires admin authentication).\n\nUnfiltered: it authenticates a service with validate_internal_auth, not a\nuser, so there is no user grant to filter by.",
         "operationId": "internal_healthcheck_api_internal_healthcheck_post",
         "responses": {
           "200": {
@@ -2769,7 +2769,7 @@
           "Server Management"
         ],
         "summary": "Healthcheck Api",
-        "description": "Get health status for all registered services via JWT authentication (External API).\n\nThis endpoint provides the same functionality as GET /api/internal/healthcheck\nbut uses modern JWT Bearer token authentication.\n\n**Authentication:** JWT Bearer token (via nginx X-User header)\n**Authorization:** Requires valid JWT token from auth system\n\n**Response:**\nReturns health status for all services.\n\n**Example:**\n```bash\ncurl -X GET https://registry.example.com/api/servers/health \\\n  -H \"Authorization: Bearer $JWT_TOKEN\"\n```",
+        "description": "Get health status for the servers the caller can list (External API).\n\nLists the same servers as GET /api/servers. Admins and view_all holders get\nevery server.\n\n**Authentication:** JWT Bearer token (via nginx X-User header)\n**Authorization:** Requires valid JWT token from auth system\n\n**Response:**\nReturns health status for the servers the caller can list.\n\n**Example:**\n```bash\ncurl -X GET https://registry.example.com/api/servers/health \\\n  -H \"Authorization: Bearer $JWT_TOKEN\"\n```",
         "operationId": "healthcheck_api_api_servers_health_get",
         "responses": {
           "200": {
@@ -10981,7 +10981,7 @@
           "Health Monitoring"
         ],
         "summary": "Health Status Http",
-        "description": "HTTP endpoint that returns the same health status data as the WebSocket endpoint.\n\nThis handles cases where health checks are done via HTTP GET instead of WebSocket.\nRequires authentication, matching the WebSocket sibling (which validates the\nsession cookie) so the full server inventory/health is not exposed anonymously.",
+        "description": "Return health status for the servers the caller can list.\n\nLists the same servers as GET /api/servers. Admins and view_all holders\nget every server. Requires authentication, matching the WebSocket sibling,\nwhich validates the session cookie.",
         "operationId": "health_status_http_api_health_ws_health_status_get",
         "responses": {
           "200": {
