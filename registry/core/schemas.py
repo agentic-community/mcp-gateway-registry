@@ -1169,15 +1169,17 @@ class OAuthBackendConfigRequest(BaseModel):
     Sets ``auth_scheme = "oauth"`` and the ``backend_oauth`` config on a server so
     the registry can authenticate to an OAuth-backed MCP server for health checks
     and tool discovery. ``client_secret`` is write-only: blank on edit keeps the
-    stored one.
+    stored one only while token_url, client_id, scopes and resource are
+    unchanged; otherwise the request is refused.
     """
 
     token_url: str = Field(..., description="OAuth2 token endpoint (public HTTPS).")
     client_id: str = Field(..., description="OAuth client_id for the client_credentials grant.")
     client_secret: str | None = Field(
         default=None,
-        description="Client secret (write-only). Blank on edit keeps the stored one. "
-        "Omit for a public client (token_auth_style='none').",
+        description="Client secret (write-only). Blank on edit keeps the stored one "
+        "while token_url, client_id, scopes and resource are unchanged; required "
+        "when any of them changes. Omit for a public client (token_auth_style='none').",
     )
     scopes: list[str] = Field(default_factory=list)
     token_auth_style: str = Field(
@@ -1205,7 +1207,8 @@ class OAuthDiscoveryConfigRequest(BaseModel):
     REQUIRES the egress feature (``EGRESS_AUTH_ENABLED``): the borrowed token lives in
     the per-user OAuth vault and the consent that fills it is served by the egress
     OAuth facade, so the endpoint rejects the request when it is off.
-    ``client_secret`` is write-only: blank on edit keeps the stored one. Provider
+    ``client_secret`` is write-only: blank on edit keeps the stored one only while
+    the provider, client_id and authorize and token URLs are unchanged. Provider
     ``custom`` supplies the authorize/token URLs.
     """
 
@@ -1213,8 +1216,10 @@ class OAuthDiscoveryConfigRequest(BaseModel):
     client_id: str = Field(default="", description="OAuth client_id.")
     client_secret: str | None = Field(
         default=None,
-        description="Client secret (write-only). Blank on edit keeps the stored one. "
-        "Omit for a custom public client (custom_token_auth_style='none').",
+        description="Client secret (write-only). Blank on edit keeps the stored one "
+        "while the provider, client_id and authorize and token URLs are unchanged; "
+        "required when any of them changes. Omit for a custom public client "
+        "(custom_token_auth_style='none').",
     )
     scopes: list[str] = Field(default_factory=list)
     custom_authorize_url: str | None = None

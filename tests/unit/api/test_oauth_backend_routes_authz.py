@@ -453,9 +453,11 @@ class TestDiscoveryDesignationIsNotStolen:
     @pytest.mark.parametrize(
         "override",
         [
-            {"client_id": "a-new-client"},
-            {"provider": "google"},
-            {"custom_token_url": "https://other-idp.example.com/token"},
+            # Each override sends a secret: without one, the blank-secret rule
+            # answers 400 before the stranding guard can answer 409.
+            {"client_id": "a-new-client", "client_secret": "s3cret"},
+            {"provider": "google", "client_secret": "s3cret"},
+            {"custom_token_url": "https://other-idp.example.com/token", "client_secret": "s3cret"},
         ],
     )
     def test_changing_the_bound_client_under_a_foreign_designation_is_refused(

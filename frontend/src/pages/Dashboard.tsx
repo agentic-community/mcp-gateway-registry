@@ -98,6 +98,7 @@ import Pagination from '../components/Pagination';
 import DuplicateCheckModal from '../components/DuplicateCheckModal';
 import { useDuplicateCheck } from '../hooks/useDuplicateCheck';
 import { agentGrantsCoverPath } from '../utils/permissions';
+import { extractErrorDetail } from '../utils/apiError';
 import type { ExistingEntity } from '../types/duplicateCheck';
 
 
@@ -1673,7 +1674,8 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
             {
               token_url: editForm.oauth_token_url.trim(),
               client_id: editForm.oauth_client_id.trim(),
-              // Blank secret on edit keeps the stored one (backend semantics).
+              // A blank secret on edit keeps the stored one while the client is
+              // unchanged; the backend refuses it when token_url, client_id, scopes or resource change.
               client_secret: editForm.oauth_client_secret || undefined,
               scopes: oauthScopes,
               token_auth_style: editForm.oauth_token_auth_style || 'post_body',
@@ -1683,7 +1685,12 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
           );
         } catch (oauthErr: unknown) {
           console.error('Backend OAuth config failed to apply:', oauthErr);
-          failedParts.push('backend OAuth config');
+          failedParts.push(
+            `backend OAuth config (${extractErrorDetail(
+              oauthErr,
+              (oauthErr as any)?.response?.data?.reason || 'failed'
+            )})`
+          );
         }
       }
 
@@ -1701,7 +1708,7 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
           );
         } catch (egressErr: unknown) {
           console.error('Egress auth config failed to apply:', egressErr);
-          failedParts.push('egress auth');
+          failedParts.push(`egress auth (${extractErrorDetail(egressErr, 'failed')})`);
         }
       }
 
@@ -1732,7 +1739,8 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
               {
                 provider: editForm.oauth_discovery_provider.trim(),
                 client_id: editForm.oauth_discovery_client_id.trim(),
-                // Blank secret on edit keeps the stored one (backend semantics).
+                // A blank secret on edit keeps the stored one while the client is
+                // unchanged; the backend refuses it when provider, client_id or the URLs change.
                 client_secret: editForm.oauth_discovery_client_secret || undefined,
                 scopes: discoveryScopes,
                 custom_authorize_url: editForm.oauth_discovery_custom_authorize_url || undefined,
@@ -1756,7 +1764,7 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
           }
         } catch (discoveryErr: unknown) {
           console.error('Discovery identity config failed to apply:', discoveryErr);
-          failedParts.push('discovery identity');
+          failedParts.push(`discovery identity (${extractErrorDetail(discoveryErr, 'failed')})`);
         }
       }
 
