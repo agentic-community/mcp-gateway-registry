@@ -109,6 +109,15 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# The fields of a backend OAuth config that its stored client secret is bound to.
+# A blank client_secret on save keeps the stored one only while these are unchanged.
+BACKEND_OAUTH_SECRET_BINDING_FIELDS: tuple[str, ...] = (
+    "token_url",
+    "client_id",
+    "scopes",
+    "resource",
+)
+
 
 class RatingRequest(BaseModel):
     rating: int
@@ -5453,6 +5462,95 @@ async def update_server_auth_credential(
     )
 
 
+def _backend_oauth_binding(
+    config: dict[str, Any],
+) -> dict[str, Any]:
+    """Return the fields of a backend OAuth config that its client secret is bound to.
+
+    Args:
+        config: A stored or newly built ``backend_oauth`` dict.
+
+    Returns:
+        A dict keyed by BACKEND_OAUTH_SECRET_BINDING_FIELDS, with the token URL
+        normalized and the scopes sorted, so equal configs compare equal.
+    """
+    from ..schemas.proxy_mixin import credential_url_identity
+
+    scopes = [s.strip() for s in (config.get("scopes") or []) if s and s.strip()]
+    return {
+        "token_url": credential_url_identity(config.get("token_url")),
+        "client_id": (config.get("client_id") or "").strip(),
+        "scopes": sorted(scopes),
+        "resource": (config.get("resource") or "").strip(),
+    }
+
+
+def _apply_backend_oauth_secret(
+    bo: dict[str, Any],
+    prior: dict[str, Any],
+    client_secret: str | None,
+    style: str,
+    server_path: str,
+) -> JSONResponse | None:
+    """Set ``client_secret_encrypted`` on ``bo``, or return the 400 to send.
+
+    A submitted secret is encrypted. A blank one keeps the stored ciphertext
+    only while the client it was entered for is unchanged (same token URL by
+    normalized identity, client_id, scopes and resource). A public client
+    (style 'none') carries no secret.
+
+    Args:
+        bo: The new backend_oauth dict, filled in place.
+        prior: The stored backend_oauth dict, or {}.
+        client_secret: The secret from the request, or None/"".
+        style: The validated token_auth_style.
+        server_path: The server path, for the log line.
+
+    Returns:
+        None when ``bo`` is complete, or the JSONResponse to return.
+    """
+    from ..utils.credential_encryption import encrypt_credential
+
+    if client_secret:
+        bo["client_secret_encrypted"] = encrypt_credential(client_secret)
+        return None
+    if style == "none":
+        return None
+    prior_secret = prior.get("client_secret_encrypted")
+    if not prior_secret:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": "Missing client_secret",
+                "reason": "client_secret is required unless token_auth_style is 'none'",
+            },
+        )
+    before = _backend_oauth_binding(prior)
+    after = _backend_oauth_binding(bo)
+    changed: list[str] = []
+    for field in BACKEND_OAUTH_SECRET_BINDING_FIELDS:
+        if before[field] != after[field]:
+            changed.append(field)
+    if changed:
+        logger.info(
+            f"Refused to keep the stored backend OAuth secret for '{server_path}': "
+            f"{', '.join(changed)} changed"
+        )
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": "client_secret required",
+                "reason": (
+                    f"{', '.join(changed)} changed. Send client_secret again: a stored "
+                    "secret is kept only while token_url, client_id, scopes and "
+                    "resource are unchanged."
+                ),
+            },
+        )
+    bo["client_secret_encrypted"] = prior_secret
+    return None
+
+
 def _backend_oauth_view(server: dict) -> dict:
     """Non-secret projection of a server's backend OAuth config for GET."""
     bo = server.get("backend_oauth") or {}
@@ -5518,10 +5616,11 @@ async def put_server_oauth_config(
     client_id, encrypted client_secret, scopes, token_auth_style, resource). The
     registry uses this token to authenticate its OWN health checks and tool
     discovery against an OAuth-backed MCP server. Owner-or-admin only; CSRF
-    protected. ``client_secret`` blank on edit keeps the stored one.
+    protected. ``client_secret`` blank on edit keeps the stored one only while
+    token_url, client_id, scopes and resource are unchanged; otherwise the
+    request gets 400.
     """
     from ..core.backend_oauth import invalidate as invalidate_backend_oauth
-    from ..utils.credential_encryption import encrypt_credential
 
     set_audit_action(
         request,
@@ -5608,19 +5707,17 @@ async def put_server_oauth_config(
         "updated_at": datetime.now(UTC).isoformat(),
     }
     # client_secret is write-only: a submitted value is encrypted; blank keeps
-    # the stored ciphertext; a public client (style 'none') carries no secret.
-    if body.client_secret:
-        bo["client_secret_encrypted"] = encrypt_credential(body.client_secret)
-    elif style != "none" and prior.get("client_secret_encrypted"):
-        bo["client_secret_encrypted"] = prior["client_secret_encrypted"]
-    elif style != "none":
-        return JSONResponse(
-            status_code=400,
-            content={
-                "error": "Missing client_secret",
-                "reason": "client_secret is required unless token_auth_style is 'none'",
-            },
-        )
+    # the stored ciphertext only while the client it belongs to is unchanged;
+    # a public client (style 'none') carries no secret.
+    error = _apply_backend_oauth_secret(
+        bo=bo,
+        prior=prior,
+        client_secret=body.client_secret,
+        style=style,
+        server_path=server_path,
+    )
+    if error is not None:
+        return error
 
     existing_server["auth_scheme"] = "oauth"
     existing_server["backend_oauth"] = bo
@@ -5738,7 +5835,9 @@ async def put_server_oauth_discovery(
     records the caller's canonical vault principal. The admin then connects once
     via ``/oauth2/egress/connect?server=<path>&purpose=discovery``; the registry
     borrows that vaulted token for its OWN headless health/discovery calls.
-    Owner-or-admin only; CSRF protected. ``client_secret`` blank keeps stored.
+    Owner-or-admin only; CSRF protected. ``client_secret`` blank keeps the stored
+    one only while provider, client_id and the authorize and token URLs are
+    unchanged; otherwise the request gets 400.
     An existing designation is preserved -- see below.
     """
     from ..egress_auth.service import vault_principal
@@ -5823,9 +5922,10 @@ async def put_server_oauth_discovery(
         )
     auth_method, user_id = principal
 
-    # Build (validate + encrypt) this server's OWN discovery OAuth provider config
-    # -- self-contained under Backend Auth, no egress_oauth dependency. Blank
-    # client_secret keeps the stored ciphertext (edit).
+    # Build (validate + encrypt) this server's OWN discovery OAuth provider config,
+    # self-contained under Backend Auth with no egress_oauth dependency. A blank
+    # client_secret keeps the stored ciphertext only while the client it belongs
+    # to is unchanged (edit); otherwise the builder refuses with 400.
     prior = (existing_server.get("oauth_discovery") or {}).get("oauth") or {}
     if provider_requires_dcr(body.provider):
         # No client can be typed in for a DCR provider: reuse the one the server's
@@ -5848,7 +5948,7 @@ async def put_server_oauth_discovery(
             custom_token_auth_style=body.custom_token_auth_style,
             custom_resource=body.custom_resource,
             expected_issuer=body.expected_issuer,
-            prior_secret_encrypted=prior.get("client_secret_encrypted"),
+            prior_config=prior,
         )
     oauth_cfg["updated_at"] = datetime.now(UTC).isoformat()
 

@@ -80,7 +80,10 @@ from registry.repositories.factory import (
     get_server_repository,
     get_skill_repository,
 )
-from registry.schemas.proxy_mixin import resolve_proxy_target
+from registry.schemas.proxy_mixin import (
+    credential_url_identity,
+    resolve_proxy_target,
+)
 from registry.secrets import keys
 from registry.secrets.factory import get_secret_store
 from registry.secrets.interfaces import SecretStoreError
@@ -141,6 +144,14 @@ _TTL_UNIT_SECONDS: dict[str, int] = {"minutes": 60, "hours": 3600, "days": 86400
 MAX_PRE_CONSENT_TOOLS: int = 500
 # Egress modes whose users have a pre-consent state that can list stored tools.
 LIST_BEFORE_CONSENT_MODES: tuple[str, ...] = ("oauth_user", "pat")
+# The fields of a provider OAuth config that its stored client secret is bound to.
+# A blank client_secret on save keeps the stored one only while these are unchanged.
+OAUTH_CLIENT_SECRET_BINDING_FIELDS: tuple[str, ...] = (
+    "provider",
+    "client_id",
+    "authorize_url",
+    "token_url",
+)
 
 
 def _derive_pat_inject_header(server: dict) -> tuple[str, str]:
@@ -1291,23 +1302,100 @@ def _apply_provider_scopes(
         ]
 
 
+def _oauth_client_binding(
+    config: dict,
+) -> dict[str, str]:
+    """Return the fields of a provider OAuth config that its client secret is bound to.
+
+    The endpoints come from resolve_provider, so a built-in provider's fixed
+    URLs and a custom provider's custom_* URLs compare the same way, and stale
+    custom_* values sent with a built-in provider are ignored. A config that
+    does not resolve returns empty values, which no valid new config matches,
+    so its stored secret is never kept (fail closed).
+
+    Args:
+        config: A stored or newly built provider config (EgressOAuthConfig shape).
+
+    Returns:
+        A dict keyed by OAUTH_CLIENT_SECRET_BINDING_FIELDS.
+    """
+    try:
+        cfg = resolve_provider(config)
+    except ValueError:
+        return dict.fromkeys(OAUTH_CLIENT_SECRET_BINDING_FIELDS, "")
+    return {
+        "provider": config.get("provider") or "",
+        "client_id": (config.get("client_id") or "").strip(),
+        "authorize_url": credential_url_identity(cfg.authorize_url),
+        "token_url": credential_url_identity(cfg.token_url),
+    }
+
+
+def _reusable_prior_secret(
+    prior_config: dict | None,
+    eo: dict,
+) -> str | None:
+    """Return the stored ciphertext a blank client_secret may keep.
+
+    Args:
+        prior_config: The stored provider config, or None on first save.
+        eo: The new config, already validated and resolvable.
+
+    Returns:
+        The stored ciphertext, or None when nothing is stored.
+
+    Raises:
+        HTTPException: 400 when a secret is stored but the client it belongs
+            to (provider, client_id, authorize or token URL) changed.
+    """
+    prior_config = prior_config or {}
+    prior_secret = prior_config.get("client_secret_encrypted")
+    if not prior_secret:
+        return None
+    before = _oauth_client_binding(prior_config)
+    after = _oauth_client_binding(eo)
+    changed: list[str] = []
+    for field in OAUTH_CLIENT_SECRET_BINDING_FIELDS:
+        if before[field] != after[field]:
+            changed.append(field)
+    if changed:
+        logger.info(
+            "refused to keep a stored OAuth client secret for provider %s: %s changed",
+            eo.get("provider"),
+            ", ".join(changed),
+        )
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"client_secret required: {', '.join(changed)} changed. A stored secret "
+                "is kept only while provider, client_id and the authorize and token "
+                "URLs are unchanged."
+            ),
+        )
+    return prior_secret
+
+
 def _apply_client_secret(
     eo: dict,
     provider: str,
     custom_token_auth_style: str | None,
     client_id: str,
     client_secret: str | None,
-    prior_secret_encrypted: str | None,
+    prior_config: dict | None,
 ) -> None:
     """Set ``client_secret_encrypted`` on ``eo`` for a provider with a static client.
 
     A public client (RFC 7591 token_endpoint_auth_method=none, e.g. a DCR-minted
     MCP client like Datadog's) has no secret by design. Only the ``custom``
     provider can select that style here; a built-in that is NONE-style because
-    it mandates DCR never reaches this function.
+    it mandates DCR never reaches this function. A blank ``client_secret`` keeps
+    the secret stored in ``prior_config`` only while the client it belongs to is
+    unchanged (``_reusable_prior_secret``).
 
     Raises:
-        HTTPException: 400 when a required client_id or client_secret is missing.
+        HTTPException: 400 when a required client_id or client_secret is missing,
+            or when a blank client_secret would keep a stored secret for a
+            changed client.
     """
     is_public_client = provider == "custom" and custom_token_auth_style == "none"  # nosec B105 - auth style enum value, not a credential
     if is_public_client:
@@ -1321,7 +1409,7 @@ def _apply_client_secret(
     if client_secret:
         eo["client_secret_encrypted"] = encrypt_credential(client_secret)
     else:
-        eo["client_secret_encrypted"] = prior_secret_encrypted
+        eo["client_secret_encrypted"] = _reusable_prior_secret(prior_config, eo)
     if not eo["client_secret_encrypted"]:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="client_secret required")
 
@@ -1585,7 +1673,7 @@ def build_oauth_provider_config(
     custom_token_auth_style: str | None = None,
     custom_resource: str | None = None,
     expected_issuer: str | None = None,
-    prior_secret_encrypted: str | None = None,
+    prior_config: dict | None = None,
     dcr_supported: bool = False,
 ) -> dict:
     """Validate and build a provider OAuth config (the ``EgressOAuthConfig`` shape)
@@ -1593,7 +1681,9 @@ def build_oauth_provider_config(
     and backend-auth discovery so the SSRF/validation stays in one place.
 
     Raises ``HTTPException(400)`` on invalid input. ``client_secret`` blank keeps
-    ``prior_secret_encrypted`` (edit); a custom public client carries no secret. A
+    the secret stored in ``prior_config`` only while provider, client_id and the
+    resolved authorize and token URLs are unchanged (edit); a custom public
+    client carries no secret. A
     ``requires_dcr`` provider is refused unless ``dcr_supported``; the caller then
     completes the client with ``_register_or_reuse_dcr_client``.
     """
@@ -1624,7 +1714,7 @@ def build_oauth_provider_config(
         _require_dcr_support(provider, dcr_supported)
         return eo
     _apply_client_secret(
-        eo, provider, custom_token_auth_style, client_id, client_secret, prior_secret_encrypted
+        eo, provider, custom_token_auth_style, client_id, client_secret, prior_config
     )
     return eo
 
@@ -1747,9 +1837,7 @@ async def configure_egress_auth(
             custom_token_auth_style=body.custom_token_auth_style,
             custom_resource=body.custom_resource,
             expected_issuer=body.expected_issuer,
-            prior_secret_encrypted=(server.get("egress_oauth") or {}).get(
-                "client_secret_encrypted"
-            ),
+            prior_config=server.get("egress_oauth"),
             dcr_supported=True,
         )
         cfg = resolve_provider(eo)
