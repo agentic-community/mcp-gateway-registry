@@ -168,6 +168,36 @@ class TestCreateServer:
         assert entry["visibility"] == "private"
         assert "weather-apis" in servers.docs
 
+    async def test_create_records_owner_fields_on_both_records(self, env):
+        """The OpenAPI record and its ServerInfo carry the creator's account id."""
+        servers, _specs, mocks = env
+        caller = {
+            **ADMIN,
+            "auth_method": "oauth2",
+            "egress_user": "admin-account-id",
+            "login_provider": "keycloak",
+        }
+
+        server, _status = await service.create_server(
+            OpenApiServerCreateRequest(name="Owned APIs"), caller, []
+        )
+
+        assert server.owner_id == "admin-account-id"
+        assert server.owner_provider == "keycloak"
+        entry = mocks["register"].call_args.args[0]
+        assert entry["registered_by"] == server.created_by
+        assert entry["owner_id"] == "admin-account-id"
+        assert entry["owner_provider"] == "keycloak"
+
+    async def test_create_without_account_id_stores_none(self, env):
+        """A creator with no account id gets null owner fields."""
+        server = await _create("Unowned APIs")
+
+        assert server.owner_id is None
+        entry = env[2]["register"].call_args.args[0]
+        assert entry["owner_id"] is None
+        assert entry["owner_provider"] is None
+
     @pytest.mark.parametrize("name", ["API", "virtual", "s", "!!!"])
     async def test_reserved_or_empty_names_rejected(self, env, name):
         with pytest.raises(OpenApiServerError) as info:

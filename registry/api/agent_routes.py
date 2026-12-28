@@ -34,6 +34,10 @@ from ..audit.request_id import sanitize_correlation_id
 from ..auth.asset_permissions import user_has_asset_permission
 from ..auth.csrf import verify_csrf_token_flexible
 from ..auth.dependencies import nginx_proxied_auth
+from ..auth.ownership import (
+    owner_fields_for_create,
+    submitter_fields_for_create,
+)
 from ..auth.resource_binding import normalize_request_path
 from ..common.log_redaction import redact_headers, redact_mapping, redact_url
 from ..core.config import settings
@@ -1598,6 +1602,7 @@ async def register_agent(
             trust_level=request.trust_level,
             supported_protocol=request.supported_protocol,
             registered_by=user_context["username"],
+            **owner_fields_for_create(user_context, entity_type="agent", path=path),
             source_created_at=source_created_dt,
             source_updated_at=source_updated_dt,
             external_tags=external_tag_list,
@@ -1913,6 +1918,8 @@ async def list_agents(
                 ard_source_url=getattr(agent, "ard_source_url", None),
                 ans_metadata=agent.ans_metadata,
                 registered_by=agent.registered_by,
+                owner_id=agent.owner_id,
+                owner_provider=agent.owner_provider,
                 status=agent.status if hasattr(agent, "status") and agent.status else "active",
                 provider_organization=agent.provider.organization if agent.provider else None,
                 provider_url=agent.provider.url if agent.provider else None,
@@ -2428,6 +2435,7 @@ async def submit_agent_batch(
             submitter_is_admin=user_context.get("is_admin", False),
             submitter_ui_permissions=user_context.get("ui_permissions", {}),
             request_id=sanitize_correlation_id(http_request.headers.get("x-request-id")),
+            **submitter_fields_for_create(user_context),
         )
     except ConcurrentJobLimitError as e:
         raise HTTPException(status_code=429, detail=str(e)) from e

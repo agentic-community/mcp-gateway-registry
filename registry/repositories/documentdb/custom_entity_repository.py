@@ -21,6 +21,7 @@ from pymongo.errors import DuplicateKeyError
 from ...schemas.custom_entity_models import CustomEntityRecord
 from ..interfaces import CustomEntityRepositoryBase
 from ._identity_url_sidecar import ensure_is_proxied_index
+from ._owner_indexes import ensure_owner_indexes
 from .client import get_collection_name, get_documentdb_client
 
 # Configure logging
@@ -78,6 +79,9 @@ class DocumentDBCustomEntityRepository(CustomEntityRepositoryBase):
             logger.info(f"Created indexes for {self._collection_name} collection")
         except Exception as e:
             logger.warning(f"Could not create indexes: {e}")
+
+        # Owner id indexes (never raise). See ensure_owner_indexes.
+        await ensure_owner_indexes(collection, self._collection_name, "owner")
 
         # Optional is_proxied index (partial w/ plain fallback, never raises) —
         # AFTER _indexes_created so a DocumentDB rejection can't defeat the guard.

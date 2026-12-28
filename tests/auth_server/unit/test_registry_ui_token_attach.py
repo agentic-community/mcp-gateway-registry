@@ -128,3 +128,47 @@ def test_validate_response_within_the_header_budget_is_returned_unchanged():
     response.headers["X-Scopes"] = "s" * (40 * 1024)
 
     assert _enforce_validate_header_budget(response, "alice") is response
+
+
+def test_provider_claim_is_minted():
+    """The display-only login provider rides the registry token as ``provider``."""
+    resp = _Resp()
+    with patch.dict(os.environ, {"SECRET_KEY": _SECRET}, clear=False):
+        _attach_registry_ui_token(
+            _Req(_nginx_headers()),
+            resp,
+            subject="alice",
+            session_id="",
+            groups=list(_GROUPS),
+            auth_method="oauth2",
+            client_id="cid",
+            provider="entra",
+        )
+    claims = _claims(resp)
+    assert claims["provider"] == "entra"
+    assert claims["auth_method"] == "oauth2"
+
+
+def test_provider_claim_defaults_to_empty():
+    """Callers that pass no provider (static keys, federation peers) mint an empty one."""
+    assert _claims(_attach(_nginx_headers()))["provider"] == ""
+
+
+@pytest.mark.parametrize(
+    ("validation_result", "expected"),
+    [
+        ({"method": "session_cookie", "data": {"provider": "keycloak"}}, "keycloak"),
+        ({"method": "self_signed", "data": {"provider": "entra"}}, "entra"),
+        ({"method": "self_signed", "data": {}}, ""),
+        ({"method": "okta", "data": {"provider": "github"}}, "okta"),
+        ({"method": "entra", "data": {}}, "entra"),
+        ({"method": "session_cookie", "data": {"provider": ["github"]}}, "github"),
+        ({"method": "session_cookie"}, ""),
+        ({}, ""),
+    ],
+)
+def test_registry_token_provider(validation_result, expected):
+    """The provider comes from the session or self-signed token, else from the validator."""
+    from auth_server.server import _registry_token_provider
+
+    assert _registry_token_provider(validation_result) == expected

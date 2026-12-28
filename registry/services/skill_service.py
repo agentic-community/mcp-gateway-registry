@@ -20,6 +20,7 @@ from urllib.parse import urlparse, urlsplit
 
 import httpx
 
+from ..auth.ownership import strip_owner_fields
 from ..common.log_redaction import redact_url
 from ..core.config import settings
 from ..core.metrics import ASSET_ID_CONFLICT_TOTAL
@@ -1735,6 +1736,8 @@ def _build_skill_card(
     skill_md_raw_url: str | None = None,
     resource_manifest: "SkillResourceManifest | None" = None,
     content_integrity: ContentIntegrity | None = None,
+    owner_id: str | None = None,
+    owner_provider: str | None = None,
 ) -> SkillCard:
     """Build SkillCard from registration request.
 
@@ -1742,6 +1745,8 @@ def _build_skill_card(
         request: Registration request
         path: Skill path
         owner: Owner username/email
+        owner_id: Owner's identity-provider account id, or None
+        owner_provider: Login provider that issued owner_id, display only
         content_version: Content hash
         content_updated_at: Content update timestamp
         skill_md_raw_url: Raw URL for fetching SKILL.md content
@@ -1819,6 +1824,8 @@ def _build_skill_card(
         visibility=request.visibility,
         allowed_groups=request.allowed_groups,
         owner=owner,
+        owner_id=owner_id,
+        owner_provider=owner_provider,
         is_enabled=True,
         status=request.status,
         auth_scheme=getattr(request, "auth_scheme", "none"),
@@ -1898,12 +1905,16 @@ class SkillService:
         owner: str | None = None,
         validate_url: bool = True,
         fetched_files: dict[str, bytes] | None = None,
+        owner_id: str | None = None,
+        owner_provider: str | None = None,
     ) -> SkillCard:
         """Register a new skill.
 
         Args:
             request: Skill registration request
             owner: Owner username/email for access control
+            owner_id: Owner's identity-provider account id, or None
+            owner_provider: Login provider that issued owner_id, display only
             validate_url: Whether to validate SKILL.md URL
             fetched_files: When given, receives the exact bytes of every file
                 that was fingerprinted, for the security scan. The new
@@ -1999,6 +2010,8 @@ class SkillService:
                 skill_md_raw_url=raw_url,
                 resource_manifest=resource_manifest,
                 content_integrity=content_integrity,
+                owner_id=owner_id,
+                owner_provider=owner_provider,
             )
         except ValueError as e:
             raise SkillValidationError(str(e)) from e
@@ -2092,6 +2105,8 @@ class SkillService:
                 allowed_groups=s.allowed_groups,
                 registry_name=s.registry_name,
                 owner=s.owner,
+                owner_id=s.owner_id,
+                owner_provider=s.owner_provider,
                 auth_scheme=s.auth_scheme,
                 auth_header_name=s.auth_header_name,
                 num_stars=s.num_stars,
@@ -2357,7 +2372,11 @@ class SkillService:
             SkillValidationError: The content failed a check, or accepting new
                 content is not possible for this skill.
             SkillRefreshInProgressError: An earlier refresh is still being scanned.
+
+        Owner fields are removed from ``updates`` in place, so no update can
+        change who owns the skill.
         """
+        strip_owner_fields(updates)
         normalized = normalize_skill_path(path)
         repo = self._get_repo()
 

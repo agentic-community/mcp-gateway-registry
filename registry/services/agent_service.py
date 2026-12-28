@@ -11,6 +11,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from ..auth.ownership import strip_owner_fields
 from ..core.metrics import ASSET_ID_CONFLICT_TOTAL
 from ..exceptions import AssetIdConflictError
 from ..repositories.factory import get_agent_repository, get_search_repository
@@ -242,6 +243,10 @@ class AgentService:
         """
         Update an existing agent.
 
+        Owner fields are removed from ``updates`` in place, so the stored
+        ``owner_id`` and ``owner_provider`` survive every update, including a
+        full card rebuilt without them.
+
         Args:
             path: Agent path
             updates: Dictionary of fields to update
@@ -253,6 +258,7 @@ class AgentService:
             ValueError: If agent not found
             UrlValidationError: If the update sets a url that fails validation
         """
+        strip_owner_fields(updates)
         # Fail-closed URL validation on edit paths that change the agent url.
         # Only runs when the update actually carries a url, so health-status
         # updates are unaffected.

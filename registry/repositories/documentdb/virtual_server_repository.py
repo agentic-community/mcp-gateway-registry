@@ -22,6 +22,7 @@ from ...exceptions import (
 from ...schemas.virtual_server_models import VirtualServerConfig
 from ..interfaces import VirtualServerRepositoryBase
 from ._identity_url_sidecar import ensure_is_proxied_index
+from ._owner_indexes import ensure_owner_indexes
 from .client import get_collection_name, get_documentdb_client
 
 # Configure logging
@@ -99,6 +100,9 @@ class DocumentDBVirtualServerRepository(VirtualServerRepositoryBase):
             logger.info(f"Created indexes for {self._collection_name} collection")
         except Exception as e:
             logger.warning(f"Could not create indexes for {self._collection_name}: {e}")
+
+        # Owner id indexes (never raise). See ensure_owner_indexes.
+        await ensure_owner_indexes(self._collection, self._collection_name, "created_by")
 
         # Optional is_proxied index (partial w/ plain fallback, never raises) —
         # AFTER _indexes_created so a DocumentDB rejection can't defeat the guard.

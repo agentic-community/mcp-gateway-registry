@@ -259,6 +259,49 @@ class TestDoRegister:
         fire.assert_called_once()
         assert fire.call_args.args[0] == "registration"
 
+    async def test_register_records_job_submitter_owner_fields(self):
+        """A batch-registered agent carries the job's submitter account id."""
+        item = _item({"op": "register", "card": REGISTER_CARD})
+        register_mock = AsyncMock()
+        with (
+            patch.object(proc.agent_service, "get_agent_info", AsyncMock(return_value=None)),
+            patch.object(proc, "_validate", AsyncMock(return_value=(True, []))),
+            patch.object(proc, "_run_gate", AsyncMock(return_value=(True, ""))),
+            patch.object(proc.agent_service, "register_agent", register_mock),
+            patch.object(proc.agent_service, "is_agent_enabled", AsyncMock(return_value=True)),
+            patch.object(proc, "_fire_webhook"),
+        ):
+            result = await proc._do_register(
+                0,
+                item,
+                "alice",
+                submitter_owner_id="alice-account-id",
+                submitter_owner_provider="keycloak",
+            )
+        assert result.status == 201
+        card = register_mock.call_args.args[0]
+        assert card.registered_by == "alice"
+        assert card.owner_id == "alice-account-id"
+        assert card.owner_provider == "keycloak"
+
+    async def test_register_without_submitter_id_stores_none(self):
+        """A job with no submitter id registers agents with null owner fields."""
+        item = _item({"op": "register", "card": REGISTER_CARD})
+        register_mock = AsyncMock()
+        with (
+            patch.object(proc.agent_service, "get_agent_info", AsyncMock(return_value=None)),
+            patch.object(proc, "_validate", AsyncMock(return_value=(True, []))),
+            patch.object(proc, "_run_gate", AsyncMock(return_value=(True, ""))),
+            patch.object(proc.agent_service, "register_agent", register_mock),
+            patch.object(proc.agent_service, "is_agent_enabled", AsyncMock(return_value=True)),
+            patch.object(proc, "_fire_webhook"),
+        ):
+            result = await proc._do_register(0, item, "alice")
+        assert result.status == 201
+        card = register_mock.call_args.args[0]
+        assert card.owner_id is None
+        assert card.owner_provider is None
+
     async def test_proxied_register_applies_reverse_proxy_split(self):
         """A batch-registered a2a agent must go through the same reverse-proxy
         split as the single-card path: in with-gateway mode the stored url

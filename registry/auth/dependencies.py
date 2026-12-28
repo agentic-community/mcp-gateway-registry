@@ -576,6 +576,15 @@ async def web_auth(
     return await get_current_user(session)
 
 
+def _login_provider_value(
+    value: object,
+) -> str:
+    """Return a provider name as a string, or ``""`` for anything else."""
+    if isinstance(value, str):
+        return value
+    return ""
+
+
 async def _derive_user_context(
     *,
     username: str,
@@ -587,6 +596,7 @@ async def _derive_user_context(
     client_id: str = "",
     egress_user: str = "",
     email: str = "",
+    login_provider: str = "",
 ) -> dict[str, Any]:
     """Build the canonical user_context dict from authenticated identity inputs.
 
@@ -609,6 +619,11 @@ async def _derive_user_context(
     `enhanced_auth` reads through `session_vault_user_id`, or the
     `_canonical_egress_user` claim on an internal token), and an empty value
     marks a caller that owns no per-user vault bucket.
+
+    `login_provider` names the login provider that issued `egress_user`
+    (`keycloak`, `entra`, ...). It is recorded beside a new asset's owner id
+    for display and is never compared. `provider` keeps its existing value on
+    every path, because the token mint forwards it.
     """
     if auth_method == "federation-static":
         return {
@@ -619,6 +634,7 @@ async def _derive_user_context(
             "scopes": scopes,
             "auth_method": auth_method,
             "provider": provider,
+            "login_provider": login_provider,
             "egress_user": egress_user,
             "session_id": session_id,
             "accessible_servers": [],
@@ -645,6 +661,8 @@ async def _derive_user_context(
         "scopes": scopes,
         "auth_method": auth_method,
         "provider": provider,
+        # Display-only login provider of egress_user; see the docstring.
+        "login_provider": login_provider,
         # egress_user is the canonical per-user egress vault id, resolved before
         # this point (see the docstring). The consent-write path keys the vault on
         # it so it matches the vend path's egress_user claim. See #933.
@@ -673,6 +691,7 @@ async def _resolve_context_from_groups(
     client_id: str = "",
     egress_user: str = "",
     email: str = "",
+    login_provider: str = "",
 ) -> dict[str, Any]:
     """Derive the canonical user_context from groups, server-side.
 
@@ -698,6 +717,7 @@ async def _resolve_context_from_groups(
         client_id=client_id,
         egress_user=egress_user,
         email=email,
+        login_provider=login_provider,
     )
 
 
@@ -747,6 +767,7 @@ async def _context_from_internal_token(
             egress_user=claims.get("egress_user") or "",
             # Human-readable email for audit records (from the session or claim).
             email=session_data.get("email") or claims.get("email") or "",
+            login_provider=_login_provider_value(session_data.get("provider")),
         )
 
     # No session row (bearer / IdP-JWT / static-token caller): trust the claim's
@@ -761,6 +782,9 @@ async def _context_from_internal_token(
         egress_user=claims.get("egress_user") or "",
         # Human-readable email for audit records when the claim carries it.
         email=claims.get("email") or "",
+        # The auth server's display-only provider claim. `provider` above stays
+        # the auth method, as before.
+        login_provider=_login_provider_value(claims.get("provider")),
     )
 
 
@@ -808,6 +832,7 @@ async def _session_user_context(
         egress_user=session_vault_user_id(session_data),
         # Human-readable email for audit records (session store persists it).
         email=session_data.get("email") or "",
+        login_provider=_login_provider_value(session_data.get("provider")),
     )
 
     # Set user context on the connection's state for audit logging middleware

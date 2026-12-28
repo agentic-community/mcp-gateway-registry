@@ -356,11 +356,13 @@ class TestSizeCapsAndConstants:
         assert isinstance(SERVER_REGISTRANT_ONLY_FIELDS, frozenset)
 
     def test_registrant_only_fields_contents(self):
-        """The constant contains the expected 20 names from the LLD."""
+        """The constant contains the expected 22 names from the LLD."""
         expected = {
             "id",
             "path",
             "registered_by",
+            "owner_id",
+            "owner_provider",
             "registered_at",
             "updated_at",
             "is_enabled",

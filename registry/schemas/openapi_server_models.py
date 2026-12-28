@@ -350,6 +350,18 @@ class OpenApiServer(BaseModel):
     generation: int = 0
     targets: list[OpenApiTarget] = Field(default_factory=list)
     created_by: str
+    owner_id: str | None = Field(
+        default=None,
+        description=(
+            "Identity-provider account id of the user who created the OpenAPI MCP server. "
+            "None for OpenAPI MCP servers created before the field existed, for peer and "
+            "catalog copies, and for callers with no account id."
+        ),
+    )
+    owner_provider: str | None = Field(
+        default=None,
+        description="Login provider that issued owner_id. Display only; never compared.",
+    )
     created_at: datetime
     updated_at: datetime
 

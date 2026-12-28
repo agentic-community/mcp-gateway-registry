@@ -160,6 +160,33 @@ class TestSubmit:
         assert job.submitter_ui_permissions == perms
         assert job.request_id == "req-99"
 
+    async def test_submitter_owner_fields_persisted_on_job(self, service):
+        service._repo.count_active_for_user.return_value = 0
+        job, _ = await service.submit(
+            _request(),
+            submitted_by="alice",
+            submitted_body_hash="hash-abc",
+            submitter_is_admin=False,
+            submitter_ui_permissions={},
+            submitter_owner_id="alice-account-id",
+            submitter_owner_provider="keycloak",
+        )
+        assert job.submitted_by == "alice"
+        assert job.submitter_owner_id == "alice-account-id"
+        assert job.submitter_owner_provider == "keycloak"
+
+    async def test_submitter_owner_fields_default_to_none(self, service):
+        service._repo.count_active_for_user.return_value = 0
+        job, _ = await service.submit(
+            _request(),
+            submitted_by="alice",
+            submitted_body_hash="hash-abc",
+            submitter_is_admin=False,
+            submitter_ui_permissions={},
+        )
+        assert job.submitter_owner_id is None
+        assert job.submitter_owner_provider is None
+
 
 @pytest.mark.unit
 @pytest.mark.asyncio

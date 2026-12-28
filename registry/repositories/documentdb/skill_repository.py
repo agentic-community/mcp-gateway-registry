@@ -35,6 +35,7 @@ from ._identity_url_sidecar import (
     ensure_is_proxied_index,
     find_by_normalized_identity_url,
 )
+from ._owner_indexes import ensure_owner_indexes
 from ._unique_id_index import (
     backfill_missing_id,
     ensure_unique_id_index,
@@ -224,6 +225,9 @@ class DocumentDBSkillRepository(SkillRepositoryBase):
             logger.info(f"Created indexes for {self._collection_name} collection")
         except Exception as e:
             logger.warning(f"Could not create indexes: {e}")
+
+        # Owner id indexes (never raise). See ensure_owner_indexes.
+        await ensure_owner_indexes(collection, self._collection_name, "owner")
 
         # Optional is_proxied index for the list_proxied() hot path. Runs AFTER
         # _indexes_created is set and never raises (see ensure_is_proxied_index):
