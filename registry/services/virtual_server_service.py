@@ -12,6 +12,7 @@ from typing import (
     Optional,
 )
 
+from ..auth.ownership import strip_owner_fields
 from ..auth.tool_filter import filter_tools_for_user
 from ..core.mcp_apps import is_model_visible
 from ..exceptions import (
@@ -244,6 +245,8 @@ class VirtualServerService:
         self,
         request: CreateVirtualServerRequest,
         created_by: str | None = None,
+        owner_id: str | None = None,
+        owner_provider: str | None = None,
     ) -> VirtualServerConfig:
         """Create a new virtual server.
 
@@ -252,6 +255,8 @@ class VirtualServerService:
         Args:
             request: Creation request with server config
             created_by: Username of creator
+            owner_id: Creator's identity-provider account id, or None
+            owner_provider: Login provider that issued owner_id, display only
 
         Returns:
             Created VirtualServerConfig
@@ -288,6 +293,8 @@ class VirtualServerService:
             supported_transports=request.supported_transports,
             is_enabled=False,
             created_by=created_by,
+            owner_id=owner_id,
+            owner_provider=owner_provider,
             created_at=now,
             updated_at=now,
         )
@@ -337,6 +344,8 @@ class VirtualServerService:
             await self._validate_tool_mappings(tool_mappings)
             self._validate_unique_tool_names(tool_mappings)
 
+        # No update changes who owns the virtual server.
+        strip_owner_fields(updates)
         result = await self._repo.update(path, updates)
 
         if result:
@@ -845,6 +854,8 @@ class VirtualServerService:
             num_stars=config.num_stars,
             rating_details=config.rating_details,
             created_by=config.created_by,
+            owner_id=config.owner_id,
+            owner_provider=config.owner_provider,
             created_at=config.created_at,
             updated_at=config.updated_at,
         )

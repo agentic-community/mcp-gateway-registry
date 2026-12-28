@@ -45,8 +45,14 @@ class AgentBatchService:
         submitter_is_admin: bool,
         submitter_ui_permissions: dict[str, list[str]],
         request_id: str | None = None,
+        submitter_owner_id: str | None = None,
+        submitter_owner_provider: str | None = None,
     ) -> tuple[AgentBatchJob, bool]:
         """Create a job, or return an existing idempotent one.
+
+        ``submitter_owner_id`` and ``submitter_owner_provider`` record the
+        submitter's account id beside ``submitted_by``; agents the job
+        registers carry them as their owner fields.
 
         Returns:
             (job, was_replay). was_replay is True when an existing job matching
@@ -86,6 +92,8 @@ class AgentBatchService:
             submitted_body_hash=submitted_body_hash,
             submitter_is_admin=submitter_is_admin,
             submitter_ui_permissions=submitter_ui_permissions,
+            submitter_owner_id=submitter_owner_id,
+            submitter_owner_provider=submitter_owner_provider,
             total=len(req.items),
             items=req.items,
         )

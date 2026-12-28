@@ -147,6 +147,33 @@ class TestCreate:
         _, kwargs = patched_service.create_record.call_args
         assert kwargs["owner"] == "bob"
 
+    def test_create_records_owner_account_id_from_context(self, patched_service):
+        """owner_id and owner_provider come from the caller, never the body."""
+        ctx = {
+            **USER_CTX,
+            "auth_method": "oauth2",
+            "egress_user": "bob-account-id",
+            "login_provider": "keycloak",
+        }
+        client = _make_client(ctx)
+        resp = client.post(
+            f"/api/custom/{TYPE}",
+            json={"name": "x", "owner_id": "someone-else", "owner_provider": "github"},
+        )
+        assert resp.status_code == 201
+        _, kwargs = patched_service.create_record.call_args
+        assert kwargs["owner_id"] == "bob-account-id"
+        assert kwargs["owner_provider"] == "keycloak"
+
+    def test_create_without_account_id_passes_none(self, patched_service):
+        """A caller with no account id creates a record with null owner fields."""
+        client = _make_client(USER_CTX)
+        resp = client.post(f"/api/custom/{TYPE}", json={"name": "x"})
+        assert resp.status_code == 201
+        _, kwargs = patched_service.create_record.call_args
+        assert kwargs["owner_id"] is None
+        assert kwargs["owner_provider"] is None
+
     def test_unknown_type_404(self, patched_service):
         patched_service.create_record = AsyncMock(side_effect=UnknownCustomTypeError(TYPE))
         client = _make_client(USER_CTX)

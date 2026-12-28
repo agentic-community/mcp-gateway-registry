@@ -35,6 +35,10 @@ from ..auth.csrf import (
 )
 from ..auth.dependencies import enhanced_auth, nginx_proxied_auth
 from ..auth.internal import validate_internal_auth
+from ..auth.ownership import (
+    owner_fields_for_create,
+    strip_owner_fields,
+)
 from ..auth.session_cookie import (
     SessionCookie,
     request_session_cookie,
@@ -940,6 +944,25 @@ def _refuse_openapi_managed(
     )
 
 
+def _keep_stored_owner(
+    server_entry: dict[str, Any],
+) -> dict[str, Any]:
+    """Drop the owner fields from an overwrite payload, in place.
+
+    ``update_server`` writes with ``$set``, so a field left out keeps its stored
+    value. An overwrite therefore keeps the original ``registered_by`` and never
+    writes an ``owner_id`` onto a record, whoever makes it.
+
+    Args:
+        server_entry: The registration payload about to overwrite a record.
+
+    Returns:
+        The same dict, without ``registered_by`` or the owner fields.
+    """
+    server_entry.pop("registered_by", None)
+    return strip_owner_fields(server_entry)
+
+
 def _is_server_owner_or_admin(
     server_info: dict[str, Any],
     user_context: dict[str, Any],
@@ -1526,6 +1549,8 @@ async def get_servers_json(
                     "deployment": server_info.get("deployment", "remote"),
                     "local_runtime": server_info.get("local_runtime"),
                     "registered_by": server_info.get("registered_by"),
+                    "owner_id": server_info.get("owner_id"),
+                    "owner_provider": server_info.get("owner_provider"),
                 }
             )
             # Strip internal backend URLs (top-level and per-version) for
@@ -2279,6 +2304,10 @@ async def register_service(
             detail=f"Registration denied by policy gate: {gate_result.error_message}",
         )
 
+    # Record the registrant's account id beside registered_by. Added after the
+    # gate so the payload the gate sees is unchanged.
+    server_entry.update(owner_fields_for_create(user_context, entity_type="server", path=path))
+
     # Auth fields — local servers must use auth_scheme='none' (validated by ServerInfo).
     if is_local:
         server_entry["auth_scheme"] = "none"
@@ -2655,6 +2684,10 @@ async def internal_register_service(
         success = await server_service.update_server(path, server_entry)
         is_new_version = False
     else:
+        # A new record names the internal caller as its registrant. An internal
+        # service has no identity-provider account, so owner_id is None.
+        server_entry["registered_by"] = caller
+        server_entry.update(owner_fields_for_create(None, entity_type="server", path=path))
         result = await server_service.register_server(server_entry)
         success = result["success"]
         is_new_version = result.get("is_new_version", False)
@@ -5199,9 +5232,15 @@ async def register_service_api(
             logger.info(
                 f"Overwriting existing server at path {path} by user {user_context.get('username')}"
             )
+            # An overwrite never changes who owns the record: the stored
+            # registered_by and owner fields stay as they are.
+            _keep_stored_owner(server_entry)
             success = await server_service.update_server(path, server_entry)
             is_new_version = False
         else:
+            server_entry.update(
+                owner_fields_for_create(user_context, entity_type="server", path=path)
+            )
             result = await server_service.register_server(server_entry)
             success = result["success"]
             is_new_version = result.get("is_new_version", False)

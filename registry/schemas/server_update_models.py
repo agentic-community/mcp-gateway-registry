@@ -25,6 +25,8 @@ SERVER_REGISTRANT_ONLY_FIELDS: frozenset[str] = frozenset(
         "id",
         "path",
         "registered_by",
+        "owner_id",
+        "owner_provider",
         "registered_at",
         "updated_at",
         "is_enabled",

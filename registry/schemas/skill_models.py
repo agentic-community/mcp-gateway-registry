@@ -269,6 +269,18 @@ class SkillCard(ProxyableMixin):
         default_factory=list, description="Groups allowed to view (when visibility=group)"
     )
     owner: str | None = Field(None, description="Owner email/username for private visibility")
+    owner_id: str | None = Field(
+        default=None,
+        description=(
+            "Identity-provider account id of the user who created the skill. "
+            "None for skills created before the field existed, for peer and "
+            "catalog copies, and for callers with no account id."
+        ),
+    )
+    owner_provider: str | None = Field(
+        default=None,
+        description="Login provider that issued owner_id. Display only; never compared.",
+    )
 
     # Source authentication (for private Git repos)
     # Literal keeps the wire-format strings compatible with existing clients
@@ -414,6 +426,18 @@ class SkillInfo(BaseModel):
     registry_name: str = "local"
     owner: str | None = Field(
         None, description="Owner email/username for private visibility access control"
+    )
+    owner_id: str | None = Field(
+        default=None,
+        description=(
+            "Identity-provider account id of the user who created the skill. "
+            "None for skills created before the field existed, for peer and "
+            "catalog copies, and for callers with no account id."
+        ),
+    )
+    owner_provider: str | None = Field(
+        default=None,
+        description="Login provider that issued owner_id. Display only; never compared.",
     )
     auth_scheme: Literal["none", "global_credentials", "bearer", "api_key"] = Field(
         default="none",

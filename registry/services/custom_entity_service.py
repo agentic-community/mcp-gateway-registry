@@ -15,6 +15,7 @@ from ..api.custom_entity_visibility import (
     _user_can_read_record,
     _user_can_view,
 )
+from ..auth.ownership import strip_owner_fields
 from ..core.config import settings
 from ..repositories.factory import (
     get_custom_entity_repository,
@@ -182,8 +183,15 @@ class CustomEntityService:
         type_name: str,
         request: CustomEntityCreate,
         owner: str,
+        owner_id: str | None = None,
+        owner_provider: str | None = None,
     ) -> CustomEntityRecord:
-        """Validate attributes, persist a record, then index it (non-fatal)."""
+        """Validate attributes, persist a record, then index it (non-fatal).
+
+        ``owner`` is the creator's username; ``owner_id`` and ``owner_provider``
+        are the creator's account id and its login provider. All three are
+        server-derived, never from the request body.
+        """
         descriptor = await self.cache.get_for_write(type_name)  # authoritative
         if descriptor is None:
             raise UnknownCustomTypeError(type_name)
@@ -235,6 +243,8 @@ class CustomEntityService:
             name=request.name,
             description=request.description,
             owner=owner,  # server-derived, NEVER from client
+            owner_id=owner_id,  # server-derived, NEVER from client
+            owner_provider=owner_provider,
             visibility=request.visibility,
             allowed_groups=request.allowed_groups,
             tags=request.tags,
@@ -368,6 +378,8 @@ class CustomEntityService:
                 new_target=str(merged_target) if merged_target else None,
             )
 
+        # No update changes who owns the record.
+        strip_owner_fields(updates)
         updated = await self._get_entities().update(path, updates)
         if updated is None:
             # Row vanished between the authz read and the update (concurrent delete).

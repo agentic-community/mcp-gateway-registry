@@ -71,6 +71,10 @@ from registry.auth.dependencies import (
 )
 
 # Import domain routers
+from registry.auth.ownership import (
+    caller_owner_id,
+    caller_owner_provider,
+)
 from registry.auth.routes import router as auth_router
 from registry.auth.session_cookie import SessionCookieIsolationMiddleware
 
@@ -1467,6 +1471,10 @@ async def get_current_user(user_context: dict[str, Any] = Depends(nginx_proxied_
         # Tool access listing (issue #2102): whether owners who are not admins
         # see their own servers' tools, so the UI can show or hide the links.
         "tool_access_owner_view": settings.tool_access_owner_view == "owned",
+        # The caller's own account id and its login provider, as recorded on
+        # the assets they create. None when the caller has no account id.
+        "owner_id": caller_owner_id(user_context),
+        "owner_provider": caller_owner_provider(user_context),
         "ui_permissions": ui_permissions,
         "accessible_servers": user_context.get("accessible_servers", []),
         "accessible_services": user_context.get("accessible_services", []),

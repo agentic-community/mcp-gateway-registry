@@ -551,6 +551,49 @@ class TestRegisterAgent:
             assert data["agent"]["path"] == "/new-agent"
 
     @pytest.mark.asyncio
+    async def test_register_agent_records_owner_account_id(self, test_app, mock_user_context):
+        """The new card carries the caller's account id, never one from the body."""
+        mock_user_context["auth_method"] = "oauth2"
+        mock_user_context["egress_user"] = "testuser-account-id"
+        mock_user_context["login_provider"] = "keycloak"
+        request_data = {
+            "name": "owned-agent",
+            "description": "Owner fields test",
+            "url": "http://localhost:9000/owned-agent",
+            "version": "1.0",
+            "supportedProtocol": "a2a",
+            "ownerId": "someone-else",
+            "owner_id": "someone-else",
+        }
+
+        with (
+            patch("registry.api.agent_routes.agent_service") as mock_agent_service,
+            patch("registry.utils.agent_validator.agent_validator") as mock_validator,
+            patch("registry.api.agent_routes._refresh_agent_health", new_callable=AsyncMock),
+            patch(
+                "registry.api.agent_routes._perform_agent_security_scan_on_registration",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+        ):
+            mock_agent_service.get_agent_info = AsyncMock(return_value=None)
+            mock_agent_service.register_agent = AsyncMock(return_value=True)
+            mock_agent_service.is_agent_enabled = AsyncMock(return_value=True)
+            mock_validation_result = MagicMock()
+            mock_validation_result.is_valid = True
+            mock_validation_result.errors = []
+            mock_validation_result.warnings = []
+            mock_validator.validate_agent_card = AsyncMock(return_value=mock_validation_result)
+
+            response = test_app.post("/agents/register", json=request_data)
+
+            assert response.status_code == status.HTTP_201_CREATED
+            card = mock_agent_service.register_agent.call_args.args[0]
+            assert card.registered_by == mock_user_context["username"]
+            assert card.owner_id == "testuser-account-id"
+            assert card.owner_provider == "keycloak"
+
+    @pytest.mark.asyncio
     async def test_register_agent_backwards_compatible_when_flag_disabled(
         self, test_app, mock_user_context
     ):

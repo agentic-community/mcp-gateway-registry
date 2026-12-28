@@ -934,6 +934,19 @@ class ServerInfo(ProxyableMixin):
             "field. The general audit log captures who last touched the entry."
         ),
     )
+    owner_id: str | None = Field(
+        default=None,
+        description=(
+            "Identity-provider account id of the user who registered this "
+            "server, recorded beside registered_by. Edits do not change it. "
+            "None for servers registered before the field existed, for peer "
+            "and catalog copies, and for callers with no account id."
+        ),
+    )
+    owner_provider: str | None = Field(
+        default=None,
+        description="Login provider that issued owner_id. Display only; never compared.",
+    )
 
     @field_validator("visibility")
     @classmethod
