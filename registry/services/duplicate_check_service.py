@@ -34,6 +34,10 @@ if they choose to.
 
 import logging
 
+from ..auth.ownership import (
+    is_owner,
+    owner_fields_match,
+)
 from ..core.config import settings
 from ..repositories.factory import (
     get_agent_repository,
@@ -291,28 +295,29 @@ class DuplicateCheckService:
         document: dict,
         user_context: dict,
     ) -> bool:
-        """True iff the matching document was registered by the caller.
+        """True iff the matching document belongs to the caller.
 
-        Compares the caller's username (from auth context) against the
-        ownership field appropriate for the entity type. Servers and
-        agents use ``registered_by``; skills use ``owner``. Returns
-        False when either side is missing — we'd rather show an
-        unnecessary collision than silently hide one.
+        Ownership follows ``registry.auth.ownership``: the caller's account
+        id against the document's ``owner_id``, or, for a document with no
+        ``owner_id``, the owner name as OWNERSHIP_ID_MATCH_MODE allows.
+        Servers and agents keep the name in ``registered_by``; skills use
+        ``owner``. Returns False when ownership cannot be established: we'd
+        rather show an unnecessary collision than silently hide one.
         """
-        username = str(user_context.get("username") or "")
-        if not username:
-            return False
         if entity_type == ENTITY_TYPE_SKILL:
-            owner = str(document.get("owner") or "")
-            return bool(owner) and owner == username
+            return owner_fields_match(
+                document.get("owner_id"),
+                document.get("owner"),
+                user_context,
+                entity_type="skill",
+                path=str(document.get("path") or ""),
+                action="read",
+            )
         if entity_type == ENTITY_TYPE_AGENT:
             agent_card = document.get("agent_card")
-            if isinstance(agent_card, dict):
-                registered_by = str(agent_card.get("registered_by") or "")
-                if registered_by:
-                    return registered_by == username
-        registered_by = str(document.get("registered_by") or "")
-        return bool(registered_by) and registered_by == username
+            card = agent_card if isinstance(agent_card, dict) else document
+            return is_owner(card, user_context, entity_type="agent", action="read")
+        return is_owner(document, user_context, entity_type="server", action="read")
 
     async def _build_collision_entity(
         self,
@@ -629,6 +634,7 @@ class DuplicateCheckService:
                 owner=owner,
                 allowed_groups=allowed_groups,
                 user_context=user_context,
+                owner_id=document.get("owner_id"),
                 honor_view_all=True,
             )
         return False

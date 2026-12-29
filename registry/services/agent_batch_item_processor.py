@@ -18,6 +18,12 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from ..auth.ownership import (
+    OWNER_ID_FIELD,
+    is_external_record,
+    legacy_owner_name,
+    owner_matches,
+)
 from ..schemas.agent_models import (
     REGISTRANT_ONLY_FIELDS,
     AgentBatchItem,
@@ -53,11 +59,37 @@ def _result(
     return AgentBatchItemResult(index=index, op=op, path=path, status=status, error=error)
 
 
+def _submitter_owns_agent(
+    existing: Any,
+    submitted_by: str,
+    submitter_owner_id: str | None,
+) -> bool:
+    """Return True when the job's submitter owns the stored agent.
+
+    The worker has no request context, so the job's persisted submitter fields
+    stand in for the caller: ``submitter_owner_id`` against the agent's
+    ``owner_id``, or, for an agent with no ``owner_id``, ``submitted_by``
+    against its ``registered_by`` as OWNERSHIP_ID_MATCH_MODE allows.
+    """
+    if is_external_record(existing):
+        return False
+    return owner_matches(
+        getattr(existing, OWNER_ID_FIELD, None),
+        legacy_owner_name(existing),
+        submitter_owner_id,
+        submitted_by,
+        entity_type="agent",
+        path=str(getattr(existing, "path", "") or ""),
+        action="modify",
+    )
+
+
 async def _authorize(
     item: AgentBatchItem,
     submitted_by: str,
     is_admin: bool,
     ui_permissions: dict[str, list[str]],
+    submitter_owner_id: str | None = None,
 ) -> tuple[bool, str]:
     """Re-authorize a batch item using the submitter's persisted permissions.
 
@@ -112,7 +144,7 @@ async def _authorize(
         return False, f"toggle_agent permission required for {existing.name}"
 
     # Ownership half: admins bypass; otherwise the submitter must own the agent.
-    if not is_admin and existing.registered_by != submitted_by:
+    if not is_admin and not _submitter_owns_agent(existing, submitted_by, submitter_owner_id):
         verb = "delete" if item.op == BatchItemOp.delete else "modify"
         return False, f"you can only {verb} agents you registered"
 
@@ -531,7 +563,13 @@ async def process_item(
     submitter fields; a registered agent records them as its owner fields.
     """
     try:
-        ok, reason = await _authorize(item, submitted_by, is_admin, ui_permissions)
+        ok, reason = await _authorize(
+            item,
+            submitted_by,
+            is_admin,
+            ui_permissions,
+            submitter_owner_id=submitter_owner_id,
+        )
         if not ok:
             path = getattr(item, "path", None)
             return _result(index, item.op, path, 403, "forbidden", reason)

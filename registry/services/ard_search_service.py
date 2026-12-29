@@ -332,6 +332,7 @@ async def search_and_scope(
             hit.get("owner", ""),
             hit.get("allowed_groups", []) or [],
             user_context,
+            owner_id=hit.get("owner_id"),
             honor_view_all=True,
         )
         if not allowed:
@@ -473,6 +474,7 @@ async def browse(
                 getattr(skill, "owner", "") or "",
                 list(getattr(skill, "allowed_groups", []) or []),
                 user_context,
+                owner_id=getattr(skill, "owner_id", None),
                 honor_view_all=True,
             )
             if not allowed:

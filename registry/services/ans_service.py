@@ -2,6 +2,7 @@
 
 import logging
 import time
+from collections.abc import Mapping
 from datetime import (
     UTC,
     datetime,
@@ -10,6 +11,7 @@ from typing import Any
 
 import httpx
 
+from registry.auth.ownership import is_owner_or_admin
 from registry.repositories.factory import (
     get_agent_repository,
     get_server_repository,
@@ -106,16 +108,15 @@ async def _sync_asset_type(
 async def link_ans_to_agent(
     agent_path: str,
     ans_agent_id: str,
-    username: str | None = None,
-    is_admin: bool = False,
+    user_context: Mapping[str, Any] | None = None,
 ) -> dict:
     """Link an ANS Agent ID to an AI Registry agent.
 
     Args:
         agent_path: Agent path in the registry
         ans_agent_id: ANS Agent ID to link
-        username: Authenticated user's username (for ownership check)
-        is_admin: Whether the caller is an administrator (bypasses ownership)
+        user_context: Authenticated user context (admins bypass the
+            ownership check; everyone else must own the record)
 
     Returns:
         Dict with success, message, and ans_metadata
@@ -127,9 +128,8 @@ async def link_ans_to_agent(
         return {"success": False, "message": f"Agent not found: {agent_path}"}
 
     # Fail closed: only an admin, or the positively-established owner, may link.
-    # A missing username or a record with no owner must not pass for non-admins.
-    registered_by = getattr(agent, "registered_by", None)
-    if not is_admin and (not username or not registered_by or username != registered_by):
+    # A missing context or a record with no owner must not pass for non-admins.
+    if not is_owner_or_admin(agent, user_context, entity_type="agent", action="modify"):
         return {"success": False, "message": "Not authorized: you are not the owner of this agent"}
 
     try:
@@ -160,16 +160,15 @@ async def link_ans_to_agent(
 async def link_ans_to_server(
     server_path: str,
     ans_agent_id: str,
-    username: str | None = None,
-    is_admin: bool = False,
+    user_context: Mapping[str, Any] | None = None,
 ) -> dict:
     """Link an ANS Agent ID to an MCP server.
 
     Args:
         server_path: Server path in the registry
         ans_agent_id: ANS Agent ID to link
-        username: Authenticated user's username (for ownership check)
-        is_admin: Whether the caller is an administrator (bypasses ownership)
+        user_context: Authenticated user context (admins bypass the
+            ownership check; everyone else must own the record)
 
     Returns:
         Dict with success, message, and ans_metadata
@@ -180,12 +179,9 @@ async def link_ans_to_server(
     if not server:
         return {"success": False, "message": f"Server not found: {server_path}"}
 
-    # repo.get() returns a dict, so read the owner with dict access; getattr on a
-    # dict looks for object attributes and would always yield None, silently
-    # disabling this ownership check. Fail closed: only an admin, or the
-    # positively-established owner, may link.
-    registered_by = server.get("registered_by")
-    if not is_admin and (not username or not registered_by or username != registered_by):
+    # repo.get() returns a dict; is_owner_or_admin reads dicts and models alike.
+    # Fail closed: only an admin, or the positively-established owner, may link.
+    if not is_owner_or_admin(server, user_context, entity_type="server", action="modify"):
         return {"success": False, "message": "Not authorized: you are not the owner of this server"}
 
     try:
@@ -215,15 +211,14 @@ async def link_ans_to_server(
 
 async def unlink_ans_from_agent(
     agent_path: str,
-    username: str | None = None,
-    is_admin: bool = False,
+    user_context: Mapping[str, Any] | None = None,
 ) -> dict:
     """Remove ANS link from an agent.
 
     Args:
         agent_path: Agent path in the registry
-        username: Authenticated user's username (for ownership check)
-        is_admin: Whether the caller is an administrator (bypasses ownership)
+        user_context: Authenticated user context (admins bypass the
+            ownership check; everyone else must own the record)
 
     Returns:
         Dict with success and message
@@ -234,8 +229,7 @@ async def unlink_ans_from_agent(
         return {"success": False, "message": f"Agent not found: {agent_path}"}
 
     # Fail closed: only an admin, or the positively-established owner, may unlink.
-    registered_by = getattr(agent, "registered_by", None)
-    if not is_admin and (not username or not registered_by or username != registered_by):
+    if not is_owner_or_admin(agent, user_context, entity_type="agent", action="modify"):
         return {"success": False, "message": "Not authorized: you are not the owner of this agent"}
 
     await repo.update_field(agent_path, "ans_metadata", None)
@@ -245,15 +239,14 @@ async def unlink_ans_from_agent(
 
 async def unlink_ans_from_server(
     server_path: str,
-    username: str | None = None,
-    is_admin: bool = False,
+    user_context: Mapping[str, Any] | None = None,
 ) -> dict:
     """Remove ANS link from a server.
 
     Args:
         server_path: Server path in the registry
-        username: Authenticated user's username (for ownership check)
-        is_admin: Whether the caller is an administrator (bypasses ownership)
+        user_context: Authenticated user context (admins bypass the
+            ownership check; everyone else must own the record)
 
     Returns:
         Dict with success and message
@@ -263,10 +256,8 @@ async def unlink_ans_from_server(
     if not server:
         return {"success": False, "message": f"Server not found: {server_path}"}
 
-    # repo.get() returns a dict; use dict access (see link_ans_to_server).
     # Fail closed: only an admin, or the positively-established owner, may unlink.
-    registered_by = server.get("registered_by")
-    if not is_admin and (not username or not registered_by or username != registered_by):
+    if not is_owner_or_admin(server, user_context, entity_type="server", action="modify"):
         return {"success": False, "message": "Not authorized: you are not the owner of this server"}
 
     await repo.update_field(server_path, "ans_metadata", None)

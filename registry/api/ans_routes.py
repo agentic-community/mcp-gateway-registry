@@ -20,6 +20,7 @@ from fastapi import (
 from registry.audit import set_audit_action
 from registry.auth.csrf import verify_csrf_token_flexible
 from registry.auth.dependencies import nginx_proxied_auth
+from registry.auth.ownership import is_owner_or_admin
 from registry.core.config import settings
 from registry.schemas.ans_models import LinkANSRequest
 from registry.services.ans_service import (
@@ -144,12 +145,12 @@ async def _require_server_owner_or_admin(
     """Enforce that the caller owns the server or is an administrator.
 
     ANS link/unlink mutate trust signals attached to a server, so only the
-    server's owner (``registered_by``) or an admin may perform them. This is a
-    route-level defense-in-depth check layered on top of the service check.
+    server's owner or an admin may perform them. This is a route-level
+    defense-in-depth check layered on top of the service check.
 
-    Fails closed: the caller must be an authenticated admin, or the
-    authenticated username must exactly match the server's recorded owner. A
-    missing user context, a missing owner field, or any mismatch is denied.
+    Fails closed: the caller must be an admin or the owner as
+    ``registry.auth.ownership.is_owner_or_admin`` decides it. A missing user
+    context, a record with no owner, or any mismatch is denied.
 
     Args:
         path: Normalized server path.
@@ -166,22 +167,18 @@ async def _require_server_owner_or_admin(
     if not server:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Server not found")
 
-    if user_context and user_context.get("is_admin"):
+    if is_owner_or_admin(server, user_context, entity_type="server", action="modify"):
         return
 
-    username = (user_context or {}).get("username")
-    registered_by = server.get("registered_by")
-    if not username or not registered_by or username != registered_by:
-        logger.warning(
-            "ANS: user %s denied owner-only ANS operation on server %s (owner=%s)",
-            username,
-            path,
-            registered_by,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized: you are not the owner of this server",
-        )
+    logger.warning(
+        "ANS: user %s denied owner-only ANS operation on server %s",
+        (user_context or {}).get("username"),
+        path,
+    )
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Not authorized: you are not the owner of this server",
+    )
 
 
 async def _require_agent_owner_or_admin(
@@ -210,22 +207,18 @@ async def _require_agent_owner_or_admin(
     if not agent:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
 
-    if user_context and user_context.get("is_admin"):
+    if is_owner_or_admin(agent, user_context, entity_type="agent", action="modify"):
         return
 
-    username = (user_context or {}).get("username")
-    registered_by = getattr(agent, "registered_by", None)
-    if not username or not registered_by or username != registered_by:
-        logger.warning(
-            "ANS: user %s denied owner-only ANS operation on agent %s (owner=%s)",
-            username,
-            path,
-            registered_by,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized: you are not the owner of this agent",
-        )
+    logger.warning(
+        "ANS: user %s denied owner-only ANS operation on agent %s",
+        (user_context or {}).get("username"),
+        path,
+    )
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Not authorized: you are not the owner of this agent",
+    )
 
 
 # --- Agent ANS endpoints ---
@@ -255,8 +248,7 @@ async def link_ans_to_agent_endpoint(
     result = await link_ans_to_agent(
         path,
         body.ans_agent_id,
-        username=username,
-        is_admin=bool(user_context and user_context.get("is_admin")),
+        user_context=user_context,
     )
     if not result["success"]:
         status_code = status.HTTP_400_BAD_REQUEST
@@ -321,8 +313,7 @@ async def unlink_ans_from_agent_endpoint(
     )
     result = await unlink_ans_from_agent(
         path,
-        username=username,
-        is_admin=bool(user_context and user_context.get("is_admin")),
+        user_context=user_context,
     )
     if not result["success"]:
         status_code = 404
@@ -359,8 +350,7 @@ async def link_ans_to_server_endpoint(
     result = await link_ans_to_server(
         path,
         body.ans_agent_id,
-        username=username,
-        is_admin=bool(user_context and user_context.get("is_admin")),
+        user_context=user_context,
     )
     if not result["success"]:
         status_code = status.HTTP_400_BAD_REQUEST
@@ -426,8 +416,7 @@ async def unlink_ans_from_server_endpoint(
     )
     result = await unlink_ans_from_server(
         path,
-        username=username,
-        is_admin=bool(user_context and user_context.get("is_admin")),
+        user_context=user_context,
     )
     if not result["success"]:
         status_code = 404

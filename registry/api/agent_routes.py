@@ -35,7 +35,10 @@ from ..auth.asset_permissions import user_has_asset_permission
 from ..auth.csrf import verify_csrf_token_flexible
 from ..auth.dependencies import nginx_proxied_auth
 from ..auth.ownership import (
+    is_owner,
+    is_owner_or_admin,
     owner_fields_for_create,
+    owner_fields_match,
     submitter_fields_for_create,
 )
 from ..auth.resource_binding import normalize_request_path
@@ -1383,7 +1386,7 @@ def _filter_agents_by_access(
             continue
 
         if agent.visibility == "private":
-            if agent.registered_by == username:
+            if is_owner(agent, user_context, entity_type="agent", action="read"):
                 accessible.append(agent)
             continue
 
@@ -1722,7 +1725,7 @@ async def register_agent(
             ans_result = await link_ans_to_agent(
                 agent_path=path,
                 ans_agent_id=request.ans_agent_id,
-                username=user_context["username"],
+                user_context=user_context,
             )
             if ans_result.get("success"):
                 logger.info(f"ANS ID '{request.ans_agent_id}' linked to agent '{path}'")
@@ -2189,7 +2192,7 @@ async def toggle_agent(
     # accessible_agents, or be its owner).
     if not user_context.get("is_admin", False):
         accessible_agents = user_context.get("accessible_agents", [])
-        owns_agent = agent_card.registered_by == user_context.get("username")
+        owns_agent = is_owner(agent_card, user_context, entity_type="agent", action="toggle")
         if "all" not in accessible_agents and path not in accessible_agents and not owns_agent:
             logger.warning(
                 f"User {user_context.get('username')} attempted to toggle agent "
@@ -2461,7 +2464,15 @@ async def get_agent_batch_job(
     job = await agent_batch_service.get(job_id)
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="job not found")
-    if not user_context.get("is_admin", False) and job.submitted_by != user_context["username"]:
+    owns_job = owner_fields_match(
+        job.submitter_owner_id,
+        job.submitted_by,
+        user_context,
+        entity_type="agent_batch_job",
+        path=job_id,
+        action="read",
+    )
+    if not user_context.get("is_admin", False) and not owns_job:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You can only view batch jobs you submitted",
@@ -2526,14 +2537,8 @@ async def pull_agent_card(
             detail=f"Agent not found at path '{path}'",
         )
 
-    # 2. Check permissions (modify_service + owner or admin)
+    # 2. Check permissions (modify_service; ownership is checked after step 3)
     _check_agent_permission("modify", existing_agent, user_context)
-
-    if not user_context["is_admin"] and existing_agent.registered_by != user_context["username"]:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only pull card updates for agents you registered",
-        )
 
     # 3. Block federated/read-only agents
     sync_metadata = existing_agent.sync_metadata or {}
@@ -2543,6 +2548,15 @@ async def pull_agent_card(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Agent '{path}' is synced from {source_peer} and cannot be updated locally.",
         )
+
+    # The ownership check comes after the federated check: a peer copy has no
+    # local owner, and the federated message says why it cannot change here.
+    if not is_owner_or_admin(existing_agent, user_context, entity_type="agent", action="modify"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only pull card updates for agents you registered",
+        )
+
     # 4. Check agent has a valid URL and is A2A protocol
     if not existing_agent.url:
         raise HTTPException(
@@ -2827,10 +2841,10 @@ async def update_agent(
 
     _check_agent_permission("modify", existing_agent, user_context)
 
-    if not user_context["is_admin"] and existing_agent.registered_by != user_context["username"]:
+    if not is_owner_or_admin(existing_agent, user_context, entity_type="agent", action="modify"):
         logger.warning(
-            f"User {user_context['username']} attempted to update agent {path} "
-            f"owned by {existing_agent.registered_by}"
+            f"User {user_context['username']} attempted to update agent {path}, "
+            f"which they do not own"
         )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -3057,10 +3071,10 @@ async def patch_agent(
 
     # Authorization (parity with PUT)
     _check_agent_permission("modify", existing_agent, user_context)
-    if not user_context["is_admin"] and existing_agent.registered_by != user_context["username"]:
+    if not is_owner_or_admin(existing_agent, user_context, entity_type="agent", action="modify"):
         logger.warning(
-            f"User {user_context['username']} attempted to patch agent {path} "
-            f"owned by {existing_agent.registered_by}"
+            f"User {user_context['username']} attempted to patch agent {path}, "
+            f"which they do not own"
         )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -3205,13 +3219,10 @@ async def delete_agent(
     # (skipped for admins) supplies the AND-owner half.
     _check_agent_permission("delete", existing_agent, user_context)
 
-    if (
-        not user_context.get("is_admin", False)
-        and existing_agent.registered_by != user_context["username"]
-    ):
+    if not is_owner_or_admin(existing_agent, user_context, entity_type="agent", action="delete"):
         logger.warning(
-            f"User {user_context['username']} attempted to delete agent {path} "
-            f"owned by {existing_agent.registered_by}"
+            f"User {user_context['username']} attempted to delete agent {path}, "
+            f"which they do not own"
         )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

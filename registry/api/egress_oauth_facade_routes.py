@@ -35,6 +35,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from registry.auth.dependencies import browser_session_context
+from registry.auth.ownership import is_owner_or_admin
 from registry.core.config import settings
 from registry.egress_auth import as_facade
 from registry.egress_auth.browser_binding import (
@@ -230,9 +231,11 @@ async def egress_connect(
 
     # Discovery connect is a backend-admin operation: only the server owner or an
     # admin may vault a token the registry will borrow for its own discovery.
-    if purpose == "discovery" and not (
-        user_context.get("is_admin")
-        or (server_info or {}).get("registered_by") == user_context.get("username")
+    if purpose == "discovery" and not is_owner_or_admin(
+        server_info or {},
+        user_context,
+        entity_type="server",
+        action="modify",
     ):
         return JSONResponse(
             {"error": "access_denied", "error_description": "owner or admin only"},

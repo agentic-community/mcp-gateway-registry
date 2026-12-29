@@ -20,7 +20,10 @@ from urllib.parse import urlparse, urlsplit
 
 import httpx
 
-from ..auth.ownership import strip_owner_fields
+from ..auth.ownership import (
+    is_owner,
+    strip_owner_fields,
+)
 from ..common.log_redaction import redact_url
 from ..core.config import settings
 from ..core.metrics import ASSET_ID_CONFLICT_TOTAL
@@ -2174,7 +2177,6 @@ class SkillService:
             return []
 
         user_groups = set((user_context or {}).get("groups", []))
-        username = (user_context or {}).get("username", "")
 
         filtered = []
         for skill in all_skills:
@@ -2186,7 +2188,7 @@ class SkillService:
                 filtered.append(skill)
             elif skill.visibility == VisibilityEnum.PRIVATE:
                 # Check owner directly from SkillInfo (no N+1 query)
-                if skill.owner == username:
+                if is_owner(skill, user_context, entity_type="skill", action="read"):
                     filtered.append(skill)
             elif skill.visibility == VisibilityEnum.GROUP:
                 if user_groups & set(skill.allowed_groups):

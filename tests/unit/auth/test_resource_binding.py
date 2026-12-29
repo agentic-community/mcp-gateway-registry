@@ -577,6 +577,11 @@ class TestValidateUserCanBindResource:
         fake_skill = MagicMock()
         fake_skill.visibility = VisibilityEnum.PRIVATE
         fake_skill.owner = "owner-user"
+        fake_skill.owner_id = None
+        fake_skill.registered_by = None
+        fake_skill.sync_metadata = None
+        fake_skill.source = None
+        fake_skill.path = "/my-skill"
         fake_skill.allowed_groups = []
         fake_service = MagicMock()
         fake_service.get_skill = AsyncMock(return_value=fake_skill)

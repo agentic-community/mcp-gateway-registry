@@ -1119,7 +1119,13 @@ async def semantic_search(
         allowed_groups = skill.get("allowed_groups", [])
 
         if not await _user_can_access_skill(
-            skill_path, visibility, owner, allowed_groups, user_context, honor_view_all=True
+            skill_path,
+            visibility,
+            owner,
+            allowed_groups,
+            user_context,
+            owner_id=skill.get("owner_id"),
+            honor_view_all=True,
         ):
             continue
 
@@ -1292,7 +1298,13 @@ async def semantic_search(
         allowed_groups = record.get("allowed_groups", []) or []
 
         if not await _user_can_access_custom_entity(
-            visibility, owner, allowed_groups, user_context, honor_view_all=True
+            visibility,
+            owner,
+            allowed_groups,
+            user_context,
+            owner_id=record.get("owner_id"),
+            path=record_path,
+            honor_view_all=True,
         ):
             continue
 

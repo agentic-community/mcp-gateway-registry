@@ -20,7 +20,10 @@ The listing is informational. It writes nothing and changes no access check.
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import (
+    Callable,
+    Mapping,
+)
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -30,6 +33,11 @@ from ..auth.dependencies import (
     _user_is_admin,
     get_accessible_services_for_user,
     ui_permissions_from_configs,
+)
+from ..auth.ownership import (
+    OWNER_ID_FIELD,
+    is_external_record,
+    owner_fields_match,
 )
 from ..auth.tool_filter import tool_visible_without_audit
 from ..common.tool_grants import (
@@ -81,10 +89,15 @@ class GroupInfo:
 
 @dataclass
 class BuiltRow:
-    """A listing row plus who owns its server, which the response never shows."""
+    """A listing row plus who owns its server, which the response never shows.
+
+    ``owner`` is the stored owner name and ``owner_id`` the stored account id;
+    ``owner_fields_match`` decides from both which caller owns the row.
+    """
 
     row: ToolAccessRow
     owner: str | None = None
+    owner_id: str | None = None
 
 
 @dataclass
@@ -326,15 +339,43 @@ def _block_state(
 
 def _server_owner(
     server_info: dict[str, Any],
-) -> str | None:
-    """Return the local owner of a server, or None for a server synced from a peer.
+) -> tuple[str | None, str | None]:
+    """Return a server's local owner name and owner id.
 
-    A synced server's registered_by names a user of the peer registry, who may
-    share a username with a different local user.
+    Both are None for a peer or catalog copy: a synced server's registered_by
+    names a user of the peer registry, who may share a username with a
+    different local user.
+
+    Returns:
+        ``(owner name, owner_id)``.
     """
-    if server_info.get("sync_metadata"):
-        return None
-    return server_info.get("registered_by") or None
+    if is_external_record(server_info):
+        return None, None
+    return server_info.get("registered_by") or None, server_info.get(OWNER_ID_FIELD)
+
+
+def _row_entity_type(
+    built: BuiltRow,
+) -> str:
+    """Entity type of a row's owner record, for the ownership metrics and log."""
+    if built.row.server_type == SERVER_TYPE_VIRTUAL:
+        return "virtual_server"
+    return "server"
+
+
+def _caller_owns_row(
+    built: BuiltRow,
+    user_context: Mapping[str, Any],
+) -> bool:
+    """Return True when the caller owns the server or virtual server of a row."""
+    return owner_fields_match(
+        built.owner_id,
+        built.owner,
+        user_context,
+        entity_type=_row_entity_type(built),
+        path=built.row.server_path,
+        action="read",
+    )
 
 
 def _tool_names(
@@ -358,7 +399,7 @@ def _server_rows(
     connect = _connect_check(server_rules)
     listed = _server_listed_check(path)
     fetched = _server_fetched_check(path)
-    owner = _server_owner(server_info)
+    owner, owner_id = _server_owner(server_info)
 
     rows = []
     for tool_name in _tool_names(server_info):
@@ -383,7 +424,7 @@ def _server_rows(
             can_see=_summarize(groups, see_conditions),
             can_call=_summarize(groups, call_conditions),
         )
-        rows.append(BuiltRow(row=row, owner=owner))
+        rows.append(BuiltRow(row=row, owner=owner, owner_id=owner_id))
     return rows
 
 
@@ -507,7 +548,13 @@ def _virtual_rows(
             can_see=_summarize(groups, see),
             can_call=_summarize(groups, call),
         )
-        rows.append(BuiltRow(row=row, owner=config.created_by or None))
+        rows.append(
+            BuiltRow(
+                row=row,
+                owner=config.created_by or None,
+                owner_id=config.owner_id,
+            )
+        )
     return rows
 
 
@@ -557,13 +604,14 @@ async def _build_listing() -> ListingData:
 
 
 async def build_listing(
-    owner: str | None = None,
+    user_context: Mapping[str, Any] | None = None,
 ) -> ListingData:
     """Return the listing, reusing a build up to CACHE_SECONDS old.
 
     Args:
-        owner: When set, keep only rows for servers and virtual servers this
-            username owns.
+        user_context: When set, keep only rows for servers and virtual
+            servers this caller owns (``owner_fields_match``). None keeps
+            every row.
 
     Returns:
         ListingData with the rows the filter keeps and every group's details.
@@ -573,9 +621,10 @@ async def build_listing(
         if _cache is None or time.monotonic() - _cache[0] > CACHE_SECONDS:
             _cache = (time.monotonic(), await _build_listing())
         data = _cache[1]
-    if owner is None:
+    if user_context is None:
         return data
-    return ListingData(rows=[b for b in data.rows if b.owner == owner], groups=data.groups)
+    owned = [b for b in data.rows if _caller_owns_row(b, user_context)]
+    return ListingData(rows=owned, groups=data.groups)
 
 
 def clear_cache() -> None:

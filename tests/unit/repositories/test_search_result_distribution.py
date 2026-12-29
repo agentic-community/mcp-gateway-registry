@@ -416,6 +416,7 @@ async def test_skill_search_preserves_group_visibility():
         hit["owner"],
         hit["allowed_groups"],
         {"groups": ["team-a"]},
+        owner_id=hit.get("owner_id"),
     )
     denied = await user_can_access_skill(
         hit["path"],
@@ -423,6 +424,7 @@ async def test_skill_search_preserves_group_visibility():
         hit["owner"],
         hit["allowed_groups"],
         {"groups": ["team-b"]},
+        owner_id=hit.get("owner_id"),
     )
     assert allowed and not denied
 
