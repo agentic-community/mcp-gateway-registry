@@ -20,6 +20,11 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..auth.asset_permissions import can_view_all
+from ..auth.ownership import (
+    is_owner,
+    is_owner_or_admin,
+    owner_fields_match,
+)
 from ..core.config import DeploymentMode, settings
 from ..exceptions import UrlValidationError
 from ..schemas.agent_models import AgentInterface
@@ -151,11 +156,8 @@ def redact_oauth_config_for_non_owner(
     Returns:
         The same dict, with the OAuth config blocks removed for non-owners.
     """
-    if user_context and user_context.get("is_admin"):
-        return server_dict
-    username = (user_context or {}).get("username")
-    # Fails closed: an absent username or registered_by cannot establish ownership.
-    if username and server_dict.get("registered_by") == username:
+    # Fails closed: a record or caller that cannot establish ownership is redacted.
+    if is_owner_or_admin(server_dict, user_context, entity_type="server", action="read"):
         return server_dict
     for field in ("backend_oauth", "oauth_discovery"):
         server_dict.pop(field, None)
@@ -658,7 +660,7 @@ async def user_can_access_agent(
     if agent_card.visibility == "public":
         return True
     if agent_card.visibility == "private":
-        return agent_card.registered_by == user_context.get("username")
+        return is_owner(agent_card, user_context, entity_type="agent", action="read")
     if agent_card.visibility == "group-restricted":
         allowed_groups = set(agent_card.allowed_groups)
         user_groups = set(user_context.get("groups", []))
@@ -675,7 +677,7 @@ def user_can_access_agent_from_doc(
     """Visibility check for an agent using fields already in hand.
 
     Same logic as :func:`user_can_access_agent` but reads visibility
-    / registered_by / allowed_groups from the supplied document
+    / owner fields / allowed_groups from the supplied document
     instead of re-fetching the agent card. Handles both shapes:
 
     - Repo dump: fields live at the top level.
@@ -696,19 +698,14 @@ def user_can_access_agent_from_doc(
         return False
 
     agent_card = document.get("agent_card")
-    if isinstance(agent_card, dict):
-        visibility = str(agent_card.get("visibility") or "")
-        registered_by = str(agent_card.get("registered_by") or "")
-        allowed_groups = list(agent_card.get("allowed_groups") or [])
-    else:
-        visibility = str(document.get("visibility") or "")
-        registered_by = str(document.get("registered_by") or "")
-        allowed_groups = list(document.get("allowed_groups") or [])
+    card = agent_card if isinstance(agent_card, dict) else document
+    visibility = str(card.get("visibility") or "")
+    allowed_groups = list(card.get("allowed_groups") or [])
 
     if visibility == "public":
         return True
     if visibility == "private":
-        return registered_by == user_context.get("username")
+        return is_owner(card, user_context, entity_type="agent", action="read")
     if visibility == "group-restricted":
         user_groups = set(user_context.get("groups", []))
         return bool(set(allowed_groups) & user_groups)
@@ -722,13 +719,15 @@ async def user_can_access_skill(
     allowed_groups: list[Any],
     user_context: dict,
     *,
+    owner_id: str | None,
     honor_view_all: bool = False,
 ) -> bool:
     """Visibility check for a skill.
 
-    Takes visibility / owner / allowed_groups as arguments rather
-    than looking them up — every caller already has these fields
-    from the search hit or repo dump.
+    Takes visibility / owner / owner_id / allowed_groups as arguments
+    rather than looking them up: every caller already has these fields
+    from the search hit or repo dump. ``owner_id`` is required so no caller
+    can leave it out and fall back to the owner name by accident.
     """
     if user_context.get("is_admin"):
         return True
@@ -738,7 +737,14 @@ async def user_can_access_skill(
     if visibility == "public":
         return True
     if visibility == "private":
-        return owner == user_context.get("username")
+        return owner_fields_match(
+            owner_id,
+            owner,
+            user_context,
+            entity_type="skill",
+            path=skill_path,
+            action="read",
+        )
     if visibility == "group":
         user_groups = set(user_context.get("groups", []))
         skill_groups = set(allowed_groups or [])
@@ -752,6 +758,8 @@ async def user_can_access_custom_entity(
     allowed_groups: list[Any],
     user_context: dict,
     *,
+    owner_id: str | None,
+    path: str = "",
     honor_view_all: bool = False,
 ) -> bool:
     """Visibility check for a custom entity record.
@@ -760,7 +768,8 @@ async def user_can_access_custom_entity(
     not skills' legacy ``group``) so it stays in lockstep with the custom
     entity list/single-record paths (``custom_entity_visibility._user_can_view``).
     Branch order MUST match those so a record can't be visible in one surface
-    and 404 in another.
+    and 404 in another. ``owner_id`` is required so no caller can leave it out
+    and fall back to the owner name by accident; ``path`` is for the warn log.
     """
     if user_context.get("is_admin"):
         return True
@@ -770,7 +779,14 @@ async def user_can_access_custom_entity(
     if visibility == "public":
         return True
     if visibility == "private":
-        return owner == user_context.get("username")
+        return owner_fields_match(
+            owner_id,
+            owner,
+            user_context,
+            entity_type="custom_entity",
+            path=path,
+            action="read",
+        )
     if visibility == "group-restricted":
         user_groups = set(user_context.get("groups", []) or [])
         return bool(user_groups & set(allowed_groups or []))

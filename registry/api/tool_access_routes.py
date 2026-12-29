@@ -26,6 +26,7 @@ from fastapi import (
 
 from ..auth.asset_permissions import can_view_all
 from ..auth.dependencies import nginx_proxied_auth
+from ..auth.ownership import caller_owner_id
 from ..core.config import settings
 from ..schemas.tool_access_models import (
     AccessSummary,
@@ -136,13 +137,13 @@ async def _rows_for_caller(
     # (TOOL_ACCESS_OWNER_VIEW=owned). The default shows them nothing.
     if settings.tool_access_owner_view != OWNER_VIEW_OWNED:
         return [], {}, "owner_view_off"
-    username = user_context.get("username") or ""
-    if not username:
+    if not user_context.get("username") and caller_owner_id(user_context) is None:
         return [], {}, "none"
-    data = await tool_access_service.build_listing(owner=username)
-    # build_listing already kept only this owner's rows; check again on the
-    # stored owner so a row can never reach a caller who does not own it.
-    return [b.row for b in data.rows if b.owner == username], data.groups, "owner"
+    # build_listing keeps only the rows whose server this caller owns, by
+    # account id or, for a record with no owner id, as OWNERSHIP_ID_MATCH_MODE
+    # allows (registry.auth.ownership).
+    data = await tool_access_service.build_listing(user_context=user_context)
+    return [b.row for b in data.rows], data.groups, "owner"
 
 
 def _groups_on_page(

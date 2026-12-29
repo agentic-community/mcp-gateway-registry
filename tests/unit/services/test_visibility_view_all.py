@@ -93,6 +93,7 @@ class TestSkillAndCustomEntityVisibility:
             OTHER_OWNER,
             OTHER_GROUPS,
             _context(True),
+            owner_id=None,
             honor_view_all=True,
         )
         assert result is True
@@ -100,34 +101,39 @@ class TestSkillAndCustomEntityVisibility:
     @pytest.mark.parametrize("visibility", ["private", "group"])
     async def test_plain_user_does_not_see_hidden_skill(self, visibility):
         result = await user_can_access_skill(
-            "/hidden-skill", visibility, OTHER_OWNER, OTHER_GROUPS, _context(False)
+            "/hidden-skill", visibility, OTHER_OWNER, OTHER_GROUPS, _context(False), owner_id=None
         )
         assert result is False
 
     @pytest.mark.parametrize("visibility", ["private", "group-restricted"])
     async def test_holder_sees_hidden_record(self, visibility):
         result = await user_can_access_custom_entity(
-            visibility, OTHER_OWNER, OTHER_GROUPS, _context(True), honor_view_all=True
+            visibility,
+            OTHER_OWNER,
+            OTHER_GROUPS,
+            _context(True),
+            owner_id=None,
+            honor_view_all=True,
         )
         assert result is True
 
     @pytest.mark.parametrize("visibility", ["private", "group-restricted"])
     async def test_record_bypass_off_by_default(self, visibility):
         result = await user_can_access_custom_entity(
-            visibility, OTHER_OWNER, OTHER_GROUPS, _context(True)
+            visibility, OTHER_OWNER, OTHER_GROUPS, _context(True), owner_id=None
         )
         assert result is False
 
     async def test_skill_bypass_off_by_default(self):
         result = await user_can_access_skill(
-            "/hidden-skill", "private", OTHER_OWNER, OTHER_GROUPS, _context(True)
+            "/hidden-skill", "private", OTHER_OWNER, OTHER_GROUPS, _context(True), owner_id=None
         )
         assert result is False
 
     @pytest.mark.parametrize("visibility", ["private", "group-restricted"])
     async def test_plain_user_does_not_see_hidden_record(self, visibility):
         result = await user_can_access_custom_entity(
-            visibility, OTHER_OWNER, OTHER_GROUPS, _context(False)
+            visibility, OTHER_OWNER, OTHER_GROUPS, _context(False), owner_id=None
         )
         assert result is False
 

@@ -49,7 +49,7 @@ class TestBuildVisibilityFilter:
         assert f is not None
         clauses = f["$or"]
         assert {"visibility": "public"} in clauses
-        assert {"visibility": "private", "owner": "alice"} in clauses
+        assert {"visibility": "private", "owner_id": None, "owner": "alice"} in clauses
         assert {
             "visibility": "group-restricted",
             "allowed_groups": {"$in": ["g1"]},

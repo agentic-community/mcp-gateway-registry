@@ -14,6 +14,7 @@ from ..api.custom_entity_visibility import (
     _require_owner_or_admin,
     _user_can_read_record,
     _user_can_view,
+    report_name_matched_records,
 )
 from ..auth.ownership import strip_owner_fields
 from ..core.config import settings
@@ -560,4 +561,5 @@ class CustomEntityService:
         entities = self._get_entities()
         items = await entities.list_paginated(type_name, skip, limit, combined_filter)
         total = await entities.count(type_name, combined_filter)
+        report_name_matched_records(items, user_context)
         return items, total

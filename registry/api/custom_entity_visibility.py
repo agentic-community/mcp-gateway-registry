@@ -14,8 +14,28 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from ..auth.ownership import (
+    is_owner,
+    is_owner_or_admin,
+    owner_query_clauses,
+)
 from ..schemas.custom_entity_models import CustomEntityRecord
 from ..services.visibility import can_skip_read_visibility
+
+
+def _private_owner_clauses(
+    user_context: dict,
+) -> list[dict[str, Any]]:
+    """The ``$or`` clauses that admit the caller's own private records.
+
+    ``registry.auth.ownership.owner_query_clauses`` builds the owner half (by
+    account id, and by owner name for records with no ``owner_id`` outside
+    ``strict``); each clause here adds ``visibility: private``.
+    """
+    clauses = []
+    for owner_clause in owner_query_clauses("owner", user_context):
+        clauses.append({"visibility": "private", **owner_clause})
+    return clauses
 
 
 def _build_visibility_filter(
@@ -24,7 +44,7 @@ def _build_visibility_filter(
     """Mongo predicate restricting a list/count to records the caller may see.
 
     Returns None for admins (no restriction). Composed with
-    ``{"entity_type": type}`` by the repo via ``query.update()`` — safe because
+    ``{"entity_type": type}`` by the repo via ``query.update()``; safe because
     this dict has no top-level ``entity_type`` key, so it never clobbers the
     type discriminator.
     """
@@ -32,15 +52,34 @@ def _build_visibility_filter(
     # only serves the list/count read path (CustomEntityService.list_records).
     if can_skip_read_visibility(user_context):
         return None
-    username = user_context.get("username", "")
     groups = user_context.get("groups", []) or []
-    return {
-        "$or": [
-            {"visibility": "public"},
-            {"visibility": "private", "owner": username},
-            {"visibility": "group-restricted", "allowed_groups": {"$in": groups}},
-        ]
-    }
+    clauses: list[dict[str, Any]] = [{"visibility": "public"}]
+    clauses.extend(_private_owner_clauses(user_context))
+    clauses.append({"visibility": "group-restricted", "allowed_groups": {"$in": groups}})
+    return {"$or": clauses}
+
+
+def report_name_matched_records(
+    records: list[CustomEntityRecord],
+    user_context: dict,
+) -> None:
+    """Report the private records a list returned by owner name alone.
+
+    The database applies the name clause of ``_build_visibility_filter``, so
+    the warn-mode log and metric cannot fire inside it. This runs the same
+    rule over the returned private records that have no ``owner_id``, which
+    logs and counts each name match in ``warn`` and does nothing otherwise.
+
+    Args:
+        records: The records the list query returned.
+        user_context: The caller's user context.
+    """
+    if can_skip_read_visibility(user_context):
+        return
+    for record in records:
+        if record.visibility != "private" or record.owner_id is not None:
+            continue
+        is_owner(record, user_context, entity_type="custom_entity", action="read")
 
 
 def _user_can_read_record(
@@ -76,7 +115,7 @@ def _user_can_view(
     if record.visibility == "public":
         return True
     if record.visibility == "private":
-        return record.owner == user_context.get("username")
+        return is_owner(record, user_context, entity_type="custom_entity", action="read")
     if record.visibility == "group-restricted":
         user_groups = set(user_context.get("groups", []) or [])
         return bool(user_groups & set(record.allowed_groups))
@@ -92,8 +131,6 @@ def _require_owner_or_admin(
     Raises HTTP 403 unless the caller owns the record or is an admin. Used on
     the MUTATING single-record paths (PUT/DELETE).
     """
-    if user_context.get("is_admin"):
-        return
-    if record.owner and record.owner == user_context.get("username"):
+    if is_owner_or_admin(record, user_context, entity_type="custom_entity", action="modify"):
         return
     raise HTTPException(status_code=403, detail="You do not have permission to modify this record")

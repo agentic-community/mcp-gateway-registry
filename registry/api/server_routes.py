@@ -38,6 +38,7 @@ from ..auth.internal import validate_internal_auth
 from ..auth.ownership import (
     OWNER_ID_FIELD,
     OWNER_PROVIDER_FIELD,
+    is_owner_or_admin,
     owner_fields_for_create,
     strip_owner_fields,
 )
@@ -987,25 +988,30 @@ def _keep_stored_owner(
 def _is_server_owner_or_admin(
     server_info: dict[str, Any],
     user_context: dict[str, Any],
+    action: str = "modify",
 ) -> bool:
-    """Return True if the caller is an admin or the server's registered_by.
+    """Return True if the caller is an admin or owns the server.
 
-    A record with no registered_by is owned by nobody, so a non-admin is refused
-    (fail closed), matching PUT and PATCH /servers/{path}.
+    Ownership follows ``registry.auth.ownership.is_owner_or_admin``: the
+    caller's account id against the record's ``owner_id``, or, for a record
+    with no ``owner_id``, the stored ``registered_by`` as OWNERSHIP_ID_MATCH_MODE
+    allows. A record with neither is owned by nobody, so a non-admin is refused
+    (fail closed).
 
     Args:
         server_info: The stored server record.
         user_context: The authenticated request context.
+        action: Short verb for the metrics and the warn log.
 
     Returns:
         True for an admin or the owner, False otherwise.
     """
-    if user_context.get("is_admin"):
-        return True
-    owner = server_info.get("registered_by")
-    if not owner:
-        return False
-    return owner == user_context.get("username")
+    return is_owner_or_admin(
+        server_info,
+        user_context,
+        entity_type="server",
+        action=action,
+    )
 
 
 def _require_server_owner_or_admin(
@@ -1026,11 +1032,11 @@ def _require_server_owner_or_admin(
     Raises:
         HTTPException: 403 if the caller is neither an admin nor the owner.
     """
-    if _is_server_owner_or_admin(server_info, user_context):
+    if _is_server_owner_or_admin(server_info, user_context, action=action):
         return
     logger.warning(
         f"User {user_context.get('username')} attempted to {action} server "
-        f"{server_info.get('path')} owned by {server_info.get('registered_by')}"
+        f"{server_info.get('path')} they do not own"
     )
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
@@ -1102,7 +1108,7 @@ def _server_action_flags(
     from ..services.server_service import path_in_accessible_servers
 
     server_name = server_info.get("server_name", "")
-    owner_ok = _is_server_owner_or_admin(server_info, user_context)
+    owner_ok = _is_server_owner_or_admin(server_info, user_context, action="read")
     if not user_context.get("is_admin"):
         if not path_in_accessible_servers(path, user_context.get("accessible_servers") or []):
             owner_ok = False
@@ -5216,17 +5222,16 @@ async def register_service_api(
 
     # Ownership guard: overwriting (or auto-versioning) an existing server
     # replaces another user's registration and can redirect its traffic. Only
-    # the original owner (registered_by) or an admin may do so. Without this,
+    # the owner (see registry.auth.ownership) or an admin may do so. Without this,
     # any user with registration permission could hijack any server by
     # re-registering at the same path. Mirrors the guard on the dedicated
     # update endpoint. Fails closed when ownership can't be established.
-    if existing_server and (
-        not user_context.get("is_admin")
-        and existing_server.get("registered_by") != user_context.get("username")
+    if existing_server and not _is_server_owner_or_admin(
+        existing_server, user_context, action="modify"
     ):
         logger.warning(
             f"SERVERS REGISTER: User {user_context.get('username')} attempted to "
-            f"overwrite server {path} owned by {existing_server.get('registered_by')}"
+            f"overwrite server {path}, which they do not own"
         )
         return JSONResponse(
             status_code=403,
@@ -5396,16 +5401,14 @@ async def update_server_auth_credential(
     )
 
     # Ownership guard: overwriting a backend credential can hijack the server's
-    # upstream connection, so only the original owner (registered_by) or an
+    # upstream connection, so only the owner (see registry.auth.ownership) or an
     # admin may do it -- matching PUT /servers/{path}. A modify_service grant
     # alone is not sufficient: an operator can delegate it to non-owners. Fails
     # closed when ownership cannot be established.
-    if not user_context.get("is_admin") and existing_server.get(
-        "registered_by"
-    ) != user_context.get("username"):
+    if not _is_server_owner_or_admin(existing_server, user_context, action="modify"):
         logger.warning(
             f"User {username} attempted to update auth credential for server "
-            f"{server_path} owned by {existing_server.get('registered_by')}"
+            f"{server_path}, which they do not own"
         )
         return JSONResponse(
             status_code=403,
@@ -5651,9 +5654,7 @@ async def get_server_oauth_config(
     # read another owner's backend credential config (token_url, client_id and
     # the custom authorize/token endpoints). Fails closed when ownership cannot
     # be established.
-    if not user_context.get("is_admin") and existing_server.get(
-        "registered_by"
-    ) != user_context.get("username"):
+    if not _is_server_owner_or_admin(existing_server, user_context, action="read"):
         return JSONResponse(
             status_code=403, content={"error": "Only the server owner or an admin may view this"}
         )
@@ -5702,9 +5703,7 @@ async def put_server_oauth_config(
     _check_server_permission(
         "modify", existing_server.get("server_name", server_path), user_context
     )
-    if not user_context.get("is_admin") and existing_server.get(
-        "registered_by"
-    ) != user_context.get("username"):
+    if not _is_server_owner_or_admin(existing_server, user_context, action="modify"):
         return JSONResponse(
             status_code=403,
             content={
@@ -5862,9 +5861,7 @@ async def get_server_oauth_discovery(
     # borrows (designated_by) and its vault principal, so it must not be
     # readable by anyone but the owner or an admin.
     # Fails closed when ownership cannot be established.
-    if not user_context.get("is_admin") and existing_server.get(
-        "registered_by"
-    ) != user_context.get("username"):
+    if not _is_server_owner_or_admin(existing_server, user_context, action="read"):
         return JSONResponse(
             status_code=403, content={"error": "Only the server owner or an admin may view this"}
         )
@@ -5936,9 +5933,7 @@ async def put_server_oauth_discovery(
     _check_server_permission(
         "modify", existing_server.get("server_name", server_path), user_context
     )
-    if not user_context.get("is_admin") and existing_server.get(
-        "registered_by"
-    ) != user_context.get("username"):
+    if not _is_server_owner_or_admin(existing_server, user_context, action="modify"):
         return JSONResponse(
             status_code=403,
             content={
@@ -6133,9 +6128,7 @@ async def delete_server_oauth_discovery(
     _check_server_permission(
         "modify", existing_server.get("server_name", server_path), user_context
     )
-    if not user_context.get("is_admin") and existing_server.get(
-        "registered_by"
-    ) != user_context.get("username"):
+    if not _is_server_owner_or_admin(existing_server, user_context, action="modify"):
         return JSONResponse(status_code=403, content={"error": "Not authorized"})
 
     # Capture the designation BEFORE clearing it: it is the only record of which vault
@@ -6393,16 +6386,16 @@ async def remove_service_api(
             )
 
         # Ownership guard: deleting a server tears down its routing and scopes,
-        # so only the original owner (registered_by) or an admin may do it --
+        # so only the owner (see registry.auth.ownership) or an admin may do it --
         # matching PUT /servers/{path} and PATCH .../auth-credential. Permission
         # AND ownership are both required (defense in depth) so the whole
         # mutation family is consistent; a delete_service grant alone is not
         # sufficient. Fails closed when ownership cannot be established
-        # (missing registered_by -> deny for a non-admin).
-        if server_info.get("registered_by") != user_context.get("username"):
+        # (a record with no owner -> deny for a non-admin).
+        if not _is_server_owner_or_admin(server_info, user_context, action="delete"):
             logger.warning(
                 f"User {user_context.get('username')} attempted to delete server "
-                f"'{service_name}' ({path}) owned by {server_info.get('registered_by')}"
+                f"'{service_name}' ({path}), which they do not own"
             )
             return JSONResponse(
                 status_code=403,
@@ -7531,16 +7524,13 @@ async def remove_server_version(
     )
 
     # Ownership guard: removing a version mutates another user's server and can
-    # break its routing, so only the owner (registered_by) or an admin may do
+    # break its routing, so only the owner (see registry.auth.ownership) or an admin may do
     # it -- matching PUT /servers/{path}. A modify_service grant alone is not
     # sufficient. Fails closed when ownership cannot be established.
-    if not user_context.get("is_admin") and existing_server.get(
-        "registered_by"
-    ) != user_context.get("username"):
+    if not _is_server_owner_or_admin(existing_server, user_context, action="modify"):
         logger.warning(
             f"User {user_context.get('username')} attempted to remove version "
-            f"{version} from server {decoded_path} owned by "
-            f"{existing_server.get('registered_by')}"
+            f"{version} from server {decoded_path}, which they do not own"
         )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -7597,16 +7587,13 @@ async def set_default_version(
     )
 
     # Ownership guard: changing the default version reroutes another user's
-    # server, so only the owner (registered_by) or an admin may do it --
+    # server, so only the owner (see registry.auth.ownership) or an admin may do it --
     # matching PUT /servers/{path}. A modify_service grant alone is not
     # sufficient. Fails closed when ownership cannot be established.
-    if not user_context.get("is_admin") and existing_server.get(
-        "registered_by"
-    ) != user_context.get("username"):
+    if not _is_server_owner_or_admin(existing_server, user_context, action="modify"):
         logger.warning(
             f"User {user_context.get('username')} attempted to set default "
-            f"version for server {decoded_path} owned by "
-            f"{existing_server.get('registered_by')}"
+            f"version for server {decoded_path}, which they do not own"
         )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -7840,13 +7827,10 @@ async def update_server_endpoint(
         user_context,
     )
 
-    if (
-        not user_context.get("is_admin")
-        and existing.get("registered_by") != user_context["username"]
-    ):
+    if not _is_server_owner_or_admin(existing, user_context, action="modify"):
         logger.warning(
-            f"User {user_context['username']} attempted to update server {path} "
-            f"owned by {existing.get('registered_by')}"
+            f"User {user_context['username']} attempted to update server {path}, "
+            f"which they do not own"
         )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -8025,13 +8009,10 @@ async def patch_server_endpoint(
         user_context,
     )
 
-    if (
-        not user_context.get("is_admin")
-        and existing.get("registered_by") != user_context["username"]
-    ):
+    if not _is_server_owner_or_admin(existing, user_context, action="modify"):
         logger.warning(
-            f"User {user_context['username']} attempted to patch server {path} "
-            f"owned by {existing.get('registered_by')}"
+            f"User {user_context['username']} attempted to patch server {path}, "
+            f"which they do not own"
         )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

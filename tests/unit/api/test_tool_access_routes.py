@@ -87,8 +87,9 @@ def _client_for(
     from registry.auth.dependencies import nginx_proxied_auth
     from registry.main import app
 
-    async def fake_build(owner: str | None = None) -> ListingData:
-        rows = list(BUILT) if owner is None else [b for b in BUILT if b.owner == owner]
+    async def fake_build(user_context: dict[str, Any] | None = None) -> ListingData:
+        owner = None if user_context is None else user_context.get("username")
+        rows = list(BUILT) if user_context is None else [b for b in BUILT if b.owner == owner]
         return ListingData(rows=rows, groups=GROUPS)
 
     build = AsyncMock(side_effect=fake_build)
@@ -146,7 +147,7 @@ class TestCallerTiers:
         for client, build in _client_for(_context("alice")):
             response = client.get(ENDPOINT)
             assert _paths(response) == [("/alpha/", "a1"), ("/alpha/", "a2")]
-            build.assert_awaited_once_with(owner="alice")
+            build.assert_awaited_once_with(user_context=_context("alice"))
 
     def test_non_owner_gets_empty_200(self, owner_view_owned):
         for client, _ in _client_for(_context("nobody")):

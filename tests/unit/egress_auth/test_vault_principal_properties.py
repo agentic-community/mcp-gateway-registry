@@ -837,8 +837,9 @@ def designation_route(monkeypatch) -> _DesignationHarness:
 
     The discovery provider config is already stored (so a blank client_secret
     keeps it); only the designation is missing, so the caller is the one
-    recorded. The route is owner-or-admin, so the server is registered by the
-    caller's ``username`` and a non-admin caller passes as its owner.
+    recorded. The route is owner-or-admin; these properties are about the
+    principal, so the ownership gate admits every caller here (ownership by
+    account id has its own tests).
     """
     holder: dict = {"ctx": {}}
     record = {
@@ -867,6 +868,7 @@ def designation_route(monkeypatch) -> _DesignationHarness:
     service.update_server = AsyncMock(return_value=True)
     monkeypatch.setattr(server_routes, "server_service", service)
     monkeypatch.setattr(server_routes.settings, "egress_auth_enabled", True)
+    monkeypatch.setattr(server_routes, "_is_server_owner_or_admin", lambda *a, **k: True)
 
     app = FastAPI()
     app.include_router(server_routes.router, prefix="/api")
@@ -933,8 +935,9 @@ class _FacadeHarness:
 def facade_route(monkeypatch) -> _FacadeHarness:
     """GET /oauth2/egress/connect with the session resolving to ``holder['ctx']``.
 
-    Discovery consent is owner-or-admin, so the discovery server is registered
-    by the caller's ``username`` and a non-admin caller passes as its owner.
+    Discovery consent is owner-or-admin; these properties are about the
+    principal, so the ownership gate admits every caller here (ownership by
+    account id has its own tests).
     """
     holder: dict = {"ctx": {}, "designation": None}
     svc = _RecordingService()
@@ -963,6 +966,7 @@ def facade_route(monkeypatch) -> _FacadeHarness:
     monkeypatch.setattr(facade.server_service, "get_server_info", _get_server_info)
     monkeypatch.setattr(facade, "browser_session_context", _session)
     monkeypatch.setattr(facade, "get_egress_auth_service", lambda: svc)
+    monkeypatch.setattr(facade, "is_owner_or_admin", lambda *a, **k: True)
 
     app = FastAPI()
     app.include_router(facade.router)

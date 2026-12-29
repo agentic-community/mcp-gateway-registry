@@ -448,6 +448,11 @@ class TestUserCanModifySkill:
         skill = MagicMock()
         skill.name = name
         skill.owner = owner
+        # A legacy skill: no owner id, not a peer or catalog copy.
+        skill.owner_id = None
+        skill.registered_by = None
+        skill.sync_metadata = None
+        skill.source = None
         return skill
 
     def test_admin_bypasses_both_checks(self):
@@ -537,6 +542,11 @@ class TestSkillMutationEndpointsWireCorrectAction:
         skill.name = name
         skill.owner = owner
         skill.path = "/test-skill"
+        # A legacy skill: no owner id, not a peer or catalog copy.
+        skill.owner_id = None
+        skill.registered_by = None
+        skill.sync_metadata = None
+        skill.source = None
         return skill
 
     def _owner_ctx_with_modify_only(self):

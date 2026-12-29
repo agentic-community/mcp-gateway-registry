@@ -42,7 +42,11 @@ from ..auth.asset_permissions import (
 )
 from ..auth.csrf import verify_csrf_token_flexible
 from ..auth.dependencies import nginx_proxied_auth
-from ..auth.ownership import owner_fields_for_create
+from ..auth.ownership import (
+    is_owner,
+    is_owner_or_admin,
+    owner_fields_for_create,
+)
 from ..core.config import settings
 from ..core.metrics import ASSET_ID_SUPPLIED_TOTAL
 from ..exceptions import (
@@ -804,9 +808,7 @@ def _is_owner_or_admin(
     user_context: dict,
 ) -> bool:
     """True when the caller is an admin or the skill's owner."""
-    if user_context.get("is_admin"):
-        return True
-    return bool(skill.owner) and skill.owner == user_context.get("username")
+    return is_owner_or_admin(skill, user_context, entity_type="skill", action="read")
 
 
 def _refuse_held_content(
@@ -2302,7 +2304,7 @@ def _user_can_access_skill(
         return True
 
     if visibility == VisibilityEnum.PRIVATE:
-        return skill.owner == user_context.get("username")
+        return is_owner(skill, user_context, entity_type="skill", action="read")
 
     if visibility == VisibilityEnum.GROUP:
         user_groups = set(user_context.get("groups", []))
@@ -2345,10 +2347,7 @@ def _user_can_modify_skill(
     if not user_has_asset_permission("skill", action, skill.name, user_context):
         return False
 
-    if user_context.get("is_admin"):
-        return True
-
-    return skill.owner == user_context.get("username")
+    return is_owner_or_admin(skill, user_context, entity_type="skill", action=action)
 
 
 async def _perform_skill_security_scan_on_registration(

@@ -114,8 +114,10 @@ def patched_sources():
 async def _rows(
     owner: str | None = None,
 ) -> dict[tuple[str, str], ToolAccessRow]:
+    """Build the listing, kept to what a caller named ``owner`` owns when set."""
     tool_access_service.clear_cache()
-    data = await tool_access_service.build_listing(owner=owner)
+    user_context = None if owner is None else {"username": owner}
+    data = await tool_access_service.build_listing(user_context=user_context)
     return {(b.row.server_path, b.row.tool_name): b.row for b in data.rows}
 
 
