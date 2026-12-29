@@ -141,7 +141,7 @@ X-CSRF-Token: <csrf_token>
 
 **Requirements:**
 - User must be authenticated
-- User must own the agent (`registered_by` field matches username)
+- User must own the agent or be an admin (by account id; see Ownership in `docs/scopes-mgmt.md`)
 - Rate limited: 10 link operations per user per hour
 - CSRF token required
 
