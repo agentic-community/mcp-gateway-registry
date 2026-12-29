@@ -270,6 +270,7 @@ def _build_card_from_request(request, path: str, existing: AgentCard | None) -> 
             health_status=existing.health_status,
             last_health_check=existing.last_health_check,
             sync_metadata=existing.sync_metadata,
+            source=existing.source,
         )
         if request.metadata:
             optional_kwargs["metadata"] = request.metadata

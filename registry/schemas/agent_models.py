@@ -918,6 +918,13 @@ class AgentCard(ProxyableMixin):
         alias="syncMetadata",
         description="Metadata for items synced from peer registries",
     )
+    source: str | None = Field(
+        default=None,
+        description=(
+            "Outside catalog the agent was copied from (agentcore or asor). None for "
+            "agents registered here. A catalog copy has no local owner."
+        ),
+    )
 
     # Validation and trust
     signature: str | None = Field(
@@ -1660,7 +1667,7 @@ class AgentRegistrationRequest(ProxyableMixin):
 
 # Fields a registrant must not be able to change via PATCH or batch patch.
 # These are either server-managed (timestamps, health, ratings) or identity
-# anchors (id, path, registered_by, owner_id, owner_provider). Supplying any of
+# anchors (id, path, registered_by, owner_id, owner_provider, source). Supplying any of
 # them is rejected.
 REGISTRANT_ONLY_FIELDS: frozenset[str] = frozenset(
     {
@@ -1676,6 +1683,7 @@ REGISTRANT_ONLY_FIELDS: frozenset[str] = frozenset(
         "health_status",
         "last_health_check",
         "sync_metadata",
+        "source",
         "ans_metadata",
     }
 )

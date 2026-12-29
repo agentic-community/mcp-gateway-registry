@@ -1162,6 +1162,7 @@ async def sync_federation(
                         tags=["asor", "federated", "workday"],
                         visibility="public",
                         registered_by="asor-federation",
+                        source="asor",
                         registered_at=datetime.now(UTC),
                     )
 
