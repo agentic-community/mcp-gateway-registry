@@ -540,6 +540,8 @@ For an MCP server, any change to an outbound URL counts: `proxy_pass_url`, `prox
 
 For an A2A agent, changing `url` counts as a repoint, since the target falls back to it.
 
+An OAuth client's own token and authorize URLs count too. Saving a backend OAuth, discovery or egress OAuth config with a different token URL, authorize URL, provider or client ID needs the client secret again.
+
 ### Disable or remove a route
 
 Set `is_proxied: false` on the entity, or untick **Enable proxying** in the UI. The location block disappears on the next render and `proxy_client_url` clears. Deleting the entity does the same.

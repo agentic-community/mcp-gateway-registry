@@ -14,6 +14,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from ..auth.ownership import owner_fields_for_create
 from ..core.config import settings
 from ..core.nginx_service import PROXY_ROUTE_PREFIXES
 from ..repositories.factory import (
@@ -132,6 +133,8 @@ def _server_info_entry(
         "allowed_groups": server.allowed_groups,
         "metadata": {"openapi_server": {"slug": server.slug}},
         "registered_by": server.created_by,
+        "owner_id": server.owner_id,
+        "owner_provider": server.owner_provider,
         **_egress_fields(server),
     }
 
@@ -405,6 +408,7 @@ async def create_server(
         allowed_groups=request.allowed_groups,
         generation=1,
         created_by=_actor(user_context),
+        **owner_fields_for_create(user_context, entity_type="openapi_server", path=f"/{slug}"),
         created_at=now,
         updated_at=now,
     )

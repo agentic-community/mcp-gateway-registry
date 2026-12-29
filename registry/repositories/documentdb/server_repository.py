@@ -20,6 +20,7 @@ from ._identity_url_sidecar import (
     find_by_normalized_identity_url,
     populate_normalized_identity_url,
 )
+from ._owner_indexes import ensure_owner_indexes
 from ._unique_id_index import (
     backfill_missing_id,
     ensure_unique_id_index,
@@ -82,6 +83,8 @@ class DocumentDBServerRepository(ServerRepositoryBase):
             # the unique partial index, so the build never fails on missing ids.
             await backfill_missing_id(collection, self._collection_name)
             await ensure_unique_id_index(collection, self._collection_name)
+            # Owner id indexes (never raise). See ensure_owner_indexes.
+            await ensure_owner_indexes(collection, self._collection_name, "registered_by")
             # Publish only after the index + backfill are in place so
             # other coroutines never see a half-initialized state.
             self._collection = collection

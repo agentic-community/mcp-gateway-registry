@@ -51,6 +51,17 @@ _PUBLIC_PROXY_INTERNAL_FIELDS = frozenset(
     }
 )
 
+# Fields that must never appear in an anonymous server record body. The
+# canonical projection already leaves out the owner fields; stripping them here
+# also covers a copy nested inside preserved upstream metadata.
+_SERVER_SENSITIVE_FIELDS = frozenset(
+    {
+        "rating_details",
+        "owner_id",
+        "owner_provider",
+    }
+)
+
 # Fields that must never appear in an anonymous agent record body.
 _AGENT_SENSITIVE_FIELDS = _PUBLIC_PROXY_INTERNAL_FIELDS | frozenset(
     {
@@ -59,6 +70,10 @@ _AGENT_SENSITIVE_FIELDS = _PUBLIC_PROXY_INTERNAL_FIELDS | frozenset(
         "security_requirements",
         "allowed_groups",
         "registered_by",
+        "owner_id",
+        "ownerId",
+        "owner_provider",
+        "ownerProvider",
         "auth_credential_encrypted",
         "sync_metadata",
         "ans_metadata",
@@ -76,6 +91,8 @@ _SKILL_SENSITIVE_FIELDS = _PUBLIC_PROXY_INTERNAL_FIELDS | frozenset(
         "credential_updated_at",
         "allowed_groups",
         "owner",
+        "owner_id",
+        "owner_provider",
         "_identity_url_normalized",
         "rating_details",
         # SKILL.md frontmatter stored for the MCP Skills extension.
@@ -123,7 +140,7 @@ async def get_public_server(
             # Anonymous callers never receive backend URLs or per-user rating PII,
             # including copies nested inside preserved upstream metadata.
             redacted = redact_backend_urls(canonical)
-            return _strip_fields(redacted, frozenset({"rating_details"}))
+            return _strip_fields(redacted, _SERVER_SENSITIVE_FIELDS)
     raise HTTPException(status_code=404, detail="Server not found")
 
 

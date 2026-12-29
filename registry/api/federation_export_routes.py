@@ -15,6 +15,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from ..auth.dependencies import nginx_proxied_auth
+from ..auth.ownership import strip_owner_fields
 from ..constants import DeploymentType
 from ..core.config import settings
 from ..repositories.factory import get_security_scan_repository
@@ -292,19 +293,25 @@ def _item_to_dict(
     peer — in particular proxy_target_url is an internal backend URL. See
     registry.schemas.proxy_mixin.strip_proxy_fields.
 
+    Also drops the owner account id fields: they name this registry's users
+    and mean nothing to a peer.
+
     Args:
         item: Dict or Pydantic model
 
     Returns:
-        Dictionary representation with proxy fields removed
+        Dictionary representation with proxy and owner id fields removed
     """
     from registry.schemas.proxy_mixin import strip_proxy_fields
 
     if isinstance(item, dict):
-        return strip_proxy_fields(item)
-    if hasattr(item, "model_dump"):
-        return strip_proxy_fields(item.model_dump())
-    return strip_proxy_fields(dict(item))
+        exported = strip_proxy_fields(item)
+    elif hasattr(item, "model_dump"):
+        exported = strip_proxy_fields(item.model_dump())
+    else:
+        exported = strip_proxy_fields(dict(item))
+    # strip_proxy_fields may return the input itself, so copy before removing.
+    return strip_owner_fields(dict(exported))
 
 
 def _paginate(

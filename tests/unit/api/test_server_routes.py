@@ -1642,6 +1642,11 @@ class TestInternalRegister:
             assert data["message"] == "Service registered successfully"
             persisted = mock_server_service.register_server.call_args.args[0]
             assert persisted["auth_credential_encrypted"] == "internal-registration-ciphertext"
+            # An internal service records no registrant name and no account id,
+            # so no user's login can match the record.
+            assert persisted.get("registered_by") is None
+            assert persisted["owner_id"] is None
+            assert persisted["owner_provider"] is None
             serialized = str(data)
             assert "auth_credential_encrypted" not in serialized
             assert "internal-registration-ciphertext" not in serialized
@@ -4822,3 +4827,227 @@ class TestServerListActionFlags:
         )
         assert items[0]["can_edit"] is False
         assert items[0]["can_toggle"] is True
+
+
+# =============================================================================
+# Owner account id fields on server registration
+# =============================================================================
+
+OWNER_ACCOUNT_ID: str = "6f1c2b9e-0d7e-4f5a-9a51-2c1e3f7d8b10"
+
+
+def _give_account_id(
+    user_context: dict[str, Any],
+) -> None:
+    """Turn a fixture context into a per-user caller with an account id."""
+    user_context["auth_method"] = "oauth2"
+    user_context["egress_user"] = OWNER_ACCOUNT_ID
+    user_context["login_provider"] = "keycloak"
+
+
+@pytest.mark.unit
+@pytest.mark.api
+@pytest.mark.servers
+class TestServerOwnerFields:
+    """Every server create path records the creator's account id."""
+
+    _API_FORM = {
+        "name": "Owned Server",
+        "description": "Owner fields test",
+        "path": "/owned-server",
+        "proxy_pass_url": "http://localhost:9000",
+    }
+
+    @staticmethod
+    def _registered(mock_server_service) -> dict[str, Any]:
+        return mock_server_service.register_server.call_args.args[0]
+
+    def test_api_register_records_owner_fields(
+        self,
+        test_client_admin,
+        mock_server_service,
+        admin_user_context,
+    ):
+        """POST /api/servers/register stores the caller's id and provider."""
+        _give_account_id(admin_user_context)
+        response = test_client_admin.post("/api/servers/register", data=self._API_FORM)
+        assert response.status_code == 201
+        stored = self._registered(mock_server_service)
+        assert stored["registered_by"] == "admin"
+        assert stored["owner_id"] == OWNER_ACCOUNT_ID
+        assert stored["owner_provider"] == "keycloak"
+
+    def test_api_register_without_account_id_stores_none(
+        self,
+        test_client_admin,
+        mock_server_service,
+    ):
+        """A caller with no usable id still registers, with null owner fields."""
+        response = test_client_admin.post("/api/servers/register", data=self._API_FORM)
+        assert response.status_code == 201
+        stored = self._registered(mock_server_service)
+        assert stored["registered_by"] == "admin"
+        assert stored["owner_id"] is None
+        assert stored["owner_provider"] is None
+
+    def test_api_register_ignores_owner_id_in_body(
+        self,
+        test_client_admin,
+        mock_server_service,
+        admin_user_context,
+    ):
+        """An owner_id form field never reaches the stored record."""
+        _give_account_id(admin_user_context)
+        response = test_client_admin.post(
+            "/api/servers/register",
+            data={**self._API_FORM, "owner_id": "someone-else", "owner_provider": "github"},
+        )
+        assert response.status_code == 201
+        stored = self._registered(mock_server_service)
+        assert stored["owner_id"] == OWNER_ACCOUNT_ID
+        assert stored["owner_provider"] == "keycloak"
+
+    def test_admin_overwrite_keeps_owner_and_name(
+        self,
+        test_client_admin,
+        mock_server_service,
+        admin_user_context,
+    ):
+        """An overwrite sends no registered_by or owner fields to update_server."""
+        _give_account_id(admin_user_context)
+        mock_server_service.get_server_info.return_value = {
+            "path": "/owned-server",
+            "server_name": "Owned Server",
+            "registered_by": "dana",
+            "owner_id": "dana-account-id",
+            "owner_provider": "keycloak",
+        }
+        response = test_client_admin.post(
+            "/api/servers/register",
+            data={**self._API_FORM, "overwrite": "true"},
+        )
+        assert response.status_code == 201
+        mock_server_service.register_server.assert_not_called()
+        written = mock_server_service.update_server.call_args.args[1]
+        assert "registered_by" not in written
+        assert "owner_id" not in written
+        assert "owner_provider" not in written
+
+    def test_namesake_overwrite_of_legacy_leaves_no_owner_id(
+        self,
+        test_client_regular,
+        mock_server_service,
+        regular_user_context,
+    ):
+        """A same-name overwrite of a record with no id writes no id onto it."""
+        _give_account_id(regular_user_context)
+        regular_user_context["ui_permissions"]["register_service"] = ["all"]
+        mock_server_service.get_server_info.return_value = {
+            "path": "/owned-server",
+            "server_name": "Owned Server",
+            "registered_by": "testuser",
+        }
+        with patch(
+            "registry.auth.dependencies.user_has_ui_permission_for_service",
+            return_value=True,
+        ):
+            response = test_client_regular.post(
+                "/api/servers/register",
+                data={**self._API_FORM, "overwrite": "true"},
+            )
+        assert response.status_code == 201
+        written = mock_server_service.update_server.call_args.args[1]
+        assert "owner_id" not in written
+        assert "registered_by" not in written
+
+    def test_ui_register_records_owner_fields(
+        self,
+        test_client_admin,
+        mock_server_service,
+        admin_user_context,
+    ):
+        """POST /api/register (the dashboard form) stores the owner fields."""
+        _give_account_id(admin_user_context)
+        with patch(
+            "registry.auth.dependencies.user_has_ui_permission_for_service",
+            return_value=True,
+        ):
+            response = test_client_admin.post(
+                "/api/register",
+                data={
+                    "name": "Form Server",
+                    "description": "Form",
+                    "path": "/form-server",
+                    "proxy_pass_url": "http://localhost:9000",
+                },
+            )
+        assert response.status_code == 201
+        stored = self._registered(mock_server_service)
+        assert stored["registered_by"] == "admin"
+        assert stored["owner_id"] == OWNER_ACCOUNT_ID
+        assert stored["owner_provider"] == "keycloak"
+
+    def test_internal_register_records_no_registrant(
+        self,
+        test_client_no_auth,
+        mock_server_service,
+    ):
+        """POST /api/internal/register stores no registrant name and no owner id.
+
+        The service subject must not become registered_by: a user whose login
+        equals it would then match the record by name.
+        """
+        with (
+            patch.dict("os.environ", {"SECRET_KEY": "testpass"}),
+            patch("registry.utils.scopes_manager.update_server_scopes", new_callable=AsyncMock),
+        ):
+            token = generate_internal_token(subject="test-service", purpose="test")
+            response = test_client_no_auth.post(
+                "/api/internal/register",
+                data={
+                    "name": "Internal Owned",
+                    "description": "Internal",
+                    "path": "/internal-owned",
+                    "proxy_pass_url": "http://localhost:9000",
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert response.status_code == 201
+        stored = self._registered(mock_server_service)
+        assert stored.get("registered_by") is None
+        assert "test-service" not in str(stored.get("registered_by"))
+        assert stored["owner_id"] is None
+        assert stored["owner_provider"] is None
+
+    def test_internal_register_overwrite_keeps_stored_owner(
+        self,
+        test_client_no_auth,
+        mock_server_service,
+        sample_server_info,
+    ):
+        """An internal overwrite leaves registered_by and the owner fields alone."""
+        mock_server_service.get_server_info.return_value = {
+            **sample_server_info,
+            "registered_by": "dana",
+            "owner_id": "dana-account-id",
+        }
+        with (
+            patch.dict("os.environ", {"SECRET_KEY": "testpass"}),
+            patch("registry.utils.scopes_manager.update_server_scopes", new_callable=AsyncMock),
+        ):
+            token = generate_internal_token(subject="test-service", purpose="test")
+            response = test_client_no_auth.post(
+                "/api/internal/register",
+                data={
+                    "name": "Updated Server",
+                    "description": "Updated",
+                    "path": "/test-server",
+                    "proxy_pass_url": "http://localhost:9001",
+                    "overwrite": "true",
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert response.status_code == 201
+        written = mock_server_service.update_server.call_args.args[1]
+        assert "registered_by" not in written
+        assert "owner_id" not in written

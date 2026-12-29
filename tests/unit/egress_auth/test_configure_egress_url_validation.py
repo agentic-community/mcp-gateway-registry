@@ -9,6 +9,8 @@ scheme, so a config that would exfiltrate the secret to an internal target can
 never be persisted. Built-in providers ignore the custom URLs and are unaffected.
 """
 
+from typing import Any
+
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -211,11 +213,18 @@ class TestConfigureEgressUrlValidation:
 
     def test_blank_secret_on_edit_keeps_stored_one(self, make_client):
         # Editing a confidential registration with a blank secret must preserve
-        # the previously stored encrypted secret, not wipe it.
+        # the previously stored encrypted secret, not wipe it, while the client
+        # it was entered for (provider, client_id, endpoints) is unchanged.
         client = make_client(
             server={
                 "path": "/gh",
-                "egress_oauth": {"client_secret_encrypted": "enc:oldsecret"},
+                "egress_oauth": {
+                    "provider": "custom",
+                    "client_id": "cid",
+                    "custom_authorize_url": "https://idp.example.com/authorize",
+                    "custom_token_url": "https://idp.example.com/token",
+                    "client_secret_encrypted": "enc:oldsecret",
+                },
             }
         )
         resp = client.post("/servers/gh/egress-auth", json=_body(client_secret=None))
@@ -225,9 +234,17 @@ class TestConfigureEgressUrlValidation:
 
     def test_edit_without_secret_keeps_prior(self, make_client):
         # A non-DCR provider edit that omits client_secret reuses the prior
-        # encrypted secret (edit-in-place must not wipe the stored credential).
+        # encrypted secret (edit-in-place must not wipe the stored credential)
+        # while the provider and client_id are unchanged.
         client = make_client(
-            {"path": "/gh", "egress_oauth": {"client_secret_encrypted": "enc:old"}}
+            {
+                "path": "/gh",
+                "egress_oauth": {
+                    "provider": "github",
+                    "client_id": "cid",
+                    "client_secret_encrypted": "enc:old",
+                },
+            }
         )
         resp = client.post(
             "/servers/gh/egress-auth",
@@ -1324,3 +1341,106 @@ class TestAtlassianProviders:
             "provider 'atlassian-rovo' uses dynamic client registration, which is "
             "supported only for per-user egress (oauth_user)"
         )
+
+
+def _stored_custom(
+    **overrides: Any,
+) -> dict[str, Any]:
+    """Return a stored egress_oauth matching _body(), with its ciphertext."""
+    stored: dict[str, Any] = {
+        "provider": "custom",
+        "client_id": "cid",
+        "custom_authorize_url": "https://idp.example.com/authorize",
+        "custom_token_url": "https://idp.example.com/token",
+        "custom_token_auth_style": "post_body",
+        "client_secret_encrypted": "enc:oldsecret",
+    }
+    stored.update(overrides)
+    return stored
+
+
+@pytest.mark.unit
+class TestStoredSecretBinding:
+    """A blank client_secret keeps the stored one only for an unchanged client."""
+
+    @pytest.mark.parametrize(
+        "override",
+        [
+            {"custom_token_url": "https://other.example.net/token"},
+            {"custom_authorize_url": "https://other.example.net/authorize"},
+            {"client_id": "another-client"},
+            {"egress_provider": "github"},
+        ],
+    )
+    def test_a_client_change_without_a_secret_is_refused(
+        self,
+        make_client,
+        override: dict[str, Any],
+    ) -> None:
+        client = make_client({"path": "/gh", "egress_oauth": _stored_custom()})
+        response = client.post(
+            "/servers/gh/egress-auth",
+            json=_body(client_secret=None, **override),
+        )
+        assert response.status_code == 400, response.text
+        assert response.json()["detail"].startswith("client_secret required")
+        assert client._svc.updated_with is None
+
+    def test_an_unchanged_client_keeps_the_secret(
+        self,
+        make_client,
+    ) -> None:
+        client = make_client({"path": "/gh", "egress_oauth": _stored_custom()})
+        response = client.post("/servers/gh/egress-auth", json=_body(client_secret=None))
+        assert response.status_code == 200, response.text
+        assert (
+            client._svc.updated_with["egress_oauth"]["client_secret_encrypted"] == "enc:oldsecret"
+        )
+
+    def test_a_whitespace_only_client_id_difference_keeps_the_secret(
+        self,
+        make_client,
+    ) -> None:
+        client = make_client({"path": "/gh", "egress_oauth": _stored_custom(client_id=" cid ")})
+        response = client.post("/servers/gh/egress-auth", json=_body(client_secret=None))
+        assert response.status_code == 200, response.text
+
+    def test_a_stored_config_that_no_longer_resolves_is_not_kept(
+        self,
+        make_client,
+    ) -> None:
+        stored = _stored_custom(custom_token_url=None)
+        client = make_client({"path": "/gh", "egress_oauth": stored})
+        response = client.post("/servers/gh/egress-auth", json=_body(client_secret=None))
+        assert response.status_code == 400, response.text
+        assert client._svc.updated_with is None
+
+    def test_a_new_secret_moves_the_client(
+        self,
+        make_client,
+    ) -> None:
+        client = make_client({"path": "/gh", "egress_oauth": _stored_custom()})
+        response = client.post(
+            "/servers/gh/egress-auth",
+            json=_body(custom_token_url="https://other.example.net/token", client_secret="fresh"),
+        )
+        assert response.status_code == 200, response.text
+        assert client._svc.updated_with["egress_oauth"]["client_secret_encrypted"] == "enc:fresh"
+
+    def test_a_switch_between_built_in_providers_is_refused(
+        self,
+        make_client,
+    ) -> None:
+        stored = {
+            "provider": "github",
+            "client_id": "cid",
+            "client_secret_encrypted": "enc:oldsecret",
+        }
+        client = make_client({"path": "/gh", "egress_oauth": stored})
+        response = client.post(
+            "/servers/gh/egress-auth",
+            json=_body(egress_provider="google", client_secret=None),
+        )
+        assert response.status_code == 400, response.text
+        assert "provider" in response.json()["detail"]
+        assert client._svc.updated_with is None

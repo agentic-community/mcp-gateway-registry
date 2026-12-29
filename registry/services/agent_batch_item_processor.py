@@ -275,8 +275,14 @@ async def _do_register(
     index: int,
     item: _RegisterItem,
     submitted_by: str,
+    submitter_owner_id: str | None = None,
+    submitter_owner_provider: str | None = None,
 ) -> AgentBatchItemResult:
-    """Register a new agent (POST /api/agents/register parity)."""
+    """Register a new agent (POST /api/agents/register parity).
+
+    The new card's owner fields are the job's submitter fields, recorded at
+    submit time from the submitter's request.
+    """
     from ..api.agent_routes import _apply_a2a_reverse_proxy_split, _normalize_path
 
     request = item.card
@@ -299,6 +305,8 @@ async def _do_register(
     except ValueError as e:
         return _result(index, item.op, path, 422, "validation_error", str(e))
     card.registered_by = submitted_by
+    card.owner_id = submitter_owner_id
+    card.owner_provider = submitter_owner_provider
 
     is_valid, errors = await _validate(card)
     if not is_valid:
@@ -514,8 +522,14 @@ async def process_item(
     submitted_by: str,
     is_admin: bool,
     ui_permissions: dict[str, list[str]],
+    submitter_owner_id: str | None = None,
+    submitter_owner_provider: str | None = None,
 ) -> AgentBatchItemResult:
-    """Authorize and run a single batch item, capturing any error as a result."""
+    """Authorize and run a single batch item, capturing any error as a result.
+
+    ``submitter_owner_id`` and ``submitter_owner_provider`` are the job's
+    submitter fields; a registered agent records them as its owner fields.
+    """
     try:
         ok, reason = await _authorize(item, submitted_by, is_admin, ui_permissions)
         if not ok:
@@ -523,7 +537,13 @@ async def process_item(
             return _result(index, item.op, path, 403, "forbidden", reason)
 
         if item.op == BatchItemOp.register:
-            return await _do_register(index, item, submitted_by)
+            return await _do_register(
+                index,
+                item,
+                submitted_by,
+                submitter_owner_id=submitter_owner_id,
+                submitter_owner_provider=submitter_owner_provider,
+            )
         if item.op == BatchItemOp.patch:
             return await _do_patch(index, item, submitted_by)
         if item.op == BatchItemOp.replace:

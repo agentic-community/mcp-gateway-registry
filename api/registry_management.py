@@ -7361,7 +7361,9 @@ Examples:
     remove_parser.add_argument("--force", action="store_true", help="Skip confirmation prompt")
 
     # Healthcheck command
-    healthcheck_parser = subparsers.add_parser("healthcheck", help="Health check all servers")
+    healthcheck_parser = subparsers.add_parser(
+        "healthcheck", help="Health status of the servers you can list"
+    )
 
     # Config command
     config_parser = subparsers.add_parser(

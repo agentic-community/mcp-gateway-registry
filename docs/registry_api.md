@@ -244,7 +244,7 @@ curl -X POST http://localhost/api/servers/weather/rescan \
 
 ### Health Status Updates
 
-Provides real-time updates on the health status of all registered services.
+Provides real-time updates on the health status of the services the connected user can list, the same services `GET /api/servers` lists for them. Admins and holders of the read-only `view_all` permission see every service. An open connection re-checks its session every 5 minutes and closes with code 1008 once the session has ended. The shipped nginx configurations do not upgrade WebSocket connections on this path, so a client outside the host cannot reach it through them.
 
 **URL:** `/api/health/ws/health_status`
 **Protocol:** WebSocket
@@ -328,4 +328,4 @@ asyncio.run(health_status_monitor())
 * `GET /api/servers/{path}`: Get full details for a single service (requires authentication).
 * `GET /api/tools/{service_path}`: Get the discovered tool list for a service (requires authentication).
 * `POST /api/servers/{path}/rescan`: Manually trigger a health check/tool update (requires authentication).
-* `WebSocket /api/health/ws/health_status`: Real-time connection for receiving server health status updates.
+* `WebSocket /api/health/ws/health_status`: Real-time health status updates for the servers the user can list.

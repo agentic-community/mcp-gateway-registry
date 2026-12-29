@@ -128,6 +128,26 @@ def _target_identity(url: str | None) -> str:
         return f"invalid:{url}"
 
 
+def credential_url_identity(
+    url: str | None,
+) -> str:
+    """Return the identity a stored credential is bound to for ``url``.
+
+    The same comparison the repoint rule uses: host case and an explicit
+    default port do not count, a path, query or port change does. An empty
+    URL returns "", and a URL the normalizer rejects returns a marker that
+    only the same malformed value matches, so a new URL never keeps a
+    credential stored for a malformed one.
+
+    Args:
+        url: The URL to normalize, or None.
+
+    Returns:
+        The normalized identity string.
+    """
+    return _target_identity(url)
+
+
 # Stored upstream-header fields cleared by clear_upstream_headers_on_repoint.
 UPSTREAM_HEADER_FIELDS = (
     "custom_headers_encrypted",
@@ -271,10 +291,14 @@ def clear_backend_credentials_on_repoint(
     The owner entered the credential for the old URL, and an admin approved any
     OBO egress for it. Sending either to a new URL is a decision to make again,
     so a repoint drops them, whoever makes it, unless the same update supplies a
-    new value. No route re-supplies a stored credential from storage, so
-    "supplied in this update" always means the caller typed it. Custom headers
-    are different (the edit form refills blank header values from storage) and
-    are cleared unconditionally by clear_upstream_headers_on_repoint.
+    new value. No route that changes these URLs copies a stored credential back
+    into the update, so "supplied in this update" means the caller typed it. The
+    OAuth client routes (PUT /oauth-config, PUT /oauth-discovery, POST
+    /egress-auth) do keep a stored client secret when the request leaves it
+    blank, but they change none of these URLs, and they refuse a blank secret
+    whenever the client or its own token or authorize URL changes. Custom
+    headers are different (the edit form refills blank header values from
+    storage) and are cleared unconditionally by clear_upstream_headers_on_repoint.
 
     Args:
         updates: The update payload. Cleared fields are set in place.

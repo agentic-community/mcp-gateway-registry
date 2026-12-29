@@ -82,6 +82,11 @@ const OAuthClientCredentialsFields: React.FC<Props> = ({ values, onChange, editi
             autoComplete="new-password"
             className={FIELD}
           />
+          {editing && (
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+              Required again if you change the token URL, client ID, scopes or resource.
+            </p>
+          )}
         </div>
       )}
       <div>

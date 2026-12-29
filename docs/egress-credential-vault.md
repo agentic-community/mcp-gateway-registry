@@ -665,6 +665,7 @@ curl -X POST "https://mcpgateway.example.com/api/servers/github-mcp/mcp/egress-a
 - `client_secret` is **write-only** — it is Fernet-encrypted with the gateway
   `SECRET_KEY` at rest and never returned by the `GET` endpoint. Rotating
   `SECRET_KEY` invalidates stored secrets.
+- On edit, a blank `client_secret` keeps the stored one only while `provider`, `client_id` and the authorize and token URLs are unchanged. Changing any of them without a new secret returns 400.
 - The `GET` response includes the `callback_url` to register in the provider's
   OAuth app.
 

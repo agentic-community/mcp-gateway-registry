@@ -198,6 +198,18 @@ class VirtualServerConfig(BaseModel):
         None,
         description="Username of the creator",
     )
+    owner_id: str | None = Field(
+        default=None,
+        description=(
+            "Identity-provider account id of the user who created the virtual server. "
+            "None for virtual servers created before the field existed, for peer and "
+            "catalog copies, and for callers with no account id."
+        ),
+    )
+    owner_provider: str | None = Field(
+        default=None,
+        description="Login provider that issued owner_id. Display only; never compared.",
+    )
     created_at: datetime = Field(
         default_factory=_utc_now,
         description="Creation timestamp",
@@ -294,6 +306,8 @@ class VirtualServerInfo(BaseModel):
         description="List of individual ratings",
     )
     created_by: str | None = None
+    owner_id: str | None = None
+    owner_provider: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

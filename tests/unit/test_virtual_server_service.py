@@ -600,6 +600,53 @@ class TestVirtualServerServiceCRUD:
         assert result.server_name == "Dev Essentials"
 
     @pytest.mark.asyncio
+    async def test_create_virtual_server_records_owner_fields(self, service, mock_vs_repo):
+        """The stored config carries the creator's account id and provider."""
+        request = CreateVirtualServerRequest(
+            server_name="Owned Tools",
+            path="/virtual/owned-tools",
+        )
+        mock_vs_repo.create.return_value = VirtualServerConfig(
+            path="/virtual/owned-tools",
+            server_name="Owned Tools",
+        )
+
+        await service.create_virtual_server(
+            request,
+            created_by="dana",
+            owner_id="dana-account-id",
+            owner_provider="keycloak",
+        )
+
+        stored = mock_vs_repo.create.call_args[0][0]
+        assert stored.created_by == "dana"
+        assert stored.owner_id == "dana-account-id"
+        assert stored.owner_provider == "keycloak"
+
+    @pytest.mark.asyncio
+    async def test_update_virtual_server_drops_owner_fields(self, service, mock_vs_repo):
+        """An update payload never carries owner fields to the repository."""
+        from registry.schemas.virtual_server_models import UpdateVirtualServerRequest
+
+        existing = VirtualServerConfig(
+            path="/virtual/owned-tools",
+            server_name="Owned Tools",
+            created_by="dana",
+            owner_id="dana-account-id",
+        )
+        mock_vs_repo.get.return_value = existing
+        mock_vs_repo.update.return_value = existing
+
+        await service.update_virtual_server(
+            "/virtual/owned-tools",
+            UpdateVirtualServerRequest(description="Edited"),
+        )
+
+        written = mock_vs_repo.update.call_args[0][1]
+        assert "owner_id" not in written
+        assert "owner_provider" not in written
+
+    @pytest.mark.asyncio
     async def test_create_virtual_server_auto_generates_path(self, service, mock_vs_repo):
         """Test that path is auto-generated from name when not provided."""
         request = CreateVirtualServerRequest(

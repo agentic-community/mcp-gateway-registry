@@ -792,6 +792,37 @@ def _audit_provider(validation_result: dict) -> str | None:
     return _claim_str(settings.auth_provider)
 
 
+def _registry_token_provider(
+    validation_result: dict,
+) -> str:
+    """The login provider to stamp on the registry token, for display only.
+
+    ``canonical_auth_method`` turns every IdP into ``oauth2``, so the registry
+    cannot tell from ``auth_method`` which provider issued a bearer caller's
+    account id. This keeps the name:
+
+      1. A session cookie: the provider the login stored on the session.
+      2. A ``self_signed`` token: its ``provider`` claim, which the token mint
+         copied from the caller's context.
+      3. An IdP bearer: ``method``, which each provider's ``validate_token``
+         sets to its own name (``keycloak``, ``entra``, ``okta``, ...).
+
+    Nothing authorizes on the result; the registry records it next to a new
+    asset's owner id.
+
+    Args:
+        validation_result: The verified result of this ``/validate`` request.
+
+    Returns:
+        The provider name, or ``""`` when none is known.
+    """
+    data = validation_result.get("data") or {}
+    method = validation_result.get("method")
+    if method in ("session_cookie", AUTH_METHOD_SELF_SIGNED):
+        return _claim_str(data.get("provider")) or ""
+    return _claim_str(method) or ""
+
+
 def _audit_identity_token_claim(validation_result: dict, request_id: str) -> dict:
     """Compact audit identity to sign into an internal hop token.
 
@@ -1198,6 +1229,7 @@ def _attach_registry_ui_token(
     auth_method: str,
     client_id: str,
     egress_user: str = "",
+    provider: str = "",
 ) -> None:
     """Mint and attach the X-Internal-Token-Registry for the registry /api/ hop.
 
@@ -1218,6 +1250,9 @@ def _attach_registry_ui_token(
     A session-backed caller's token carries no groups: the registry resolves
     them from the session store whenever ``session_id`` is set and never reads
     the claim, so encoding them would only grow the auth_request response.
+
+    ``provider`` is the display-only login provider (``_registry_token_provider``);
+    the registry stores it beside a new asset's owner id and never authorizes on it.
     """
     if not request.headers.get("X-Registry-Api-Auth"):
         return
@@ -1235,6 +1270,7 @@ def _attach_registry_ui_token(
             auth_method=auth_method,
             client_id=client_id,
             egress_user=egress_user,
+            provider=provider,
         )
     except ValueError as exc:
         logger.error(f"/validate: could not mint registry-ui token: {exc}")
@@ -5916,6 +5952,7 @@ async def _validate_request(request: Request):
             auth_method=_canon_auth_method,
             client_id=validation_result.get("client_id") or "",
             egress_user=_egress_user,
+            provider=_registry_token_provider(validation_result),
         )
 
         return _enforce_validate_header_budget(

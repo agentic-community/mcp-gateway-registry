@@ -645,6 +645,8 @@ stored static credential is never shadowed by a resolved one.
 Tool discovery and the security scanner use the same resolver, so they cannot present a
 different identity than the health check did.
 
+The client secret in a `backend_oauth` or `oauth_discovery` config is write-only. Saving the config with the secret left blank keeps the stored one, but only while the client it was entered for is unchanged. On `PUT /oauth-config` that means the same `token_url` (compared by normalized URL), `client_id`, scopes and resource. On `PUT /oauth-discovery` and `POST /egress-auth` it means the same provider, `client_id`, and authorize and token URLs. Changing any of them without sending the secret again returns 400 and writes nothing. The rule applies to admins too.
+
 See [Backend discovery for `obo_exchange` servers](obo-token-exchange.md#backend-discovery-for-obo_exchange-servers-health--tool-list)
 for the tier numbering, the Entra prerequisites, why Keycloak is refused, and the
 operational notes.
