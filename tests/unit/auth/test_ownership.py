@@ -2,14 +2,17 @@
 
 import logging
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
 from registry.auth.ownership import (
+    IdMatchMode,
     OwnershipState,
     caller_owner_id,
     caller_owner_provider,
     clear_owner_fields,
+    current_id_match_mode,
     is_external_record,
     legacy_owner_name,
     owner_fields_for_create,
@@ -18,9 +21,11 @@ from registry.auth.ownership import (
     strip_owner_fields,
     submitter_fields_for_create,
 )
+from registry.core.config import settings
 from registry.schemas.agent_models import AgentCard
 
 KEYCLOAK_SUB: str = "6f1c2b9e-0d7e-4f5a-9a51-2c1e3f7d8b10"
+CREATE_COUNTER: str = "registry.auth.ownership.registry_records_created_without_owner_id_total"
 
 
 def _context(
@@ -224,22 +229,46 @@ class TestOwnerFieldsForCreate:
             "owner_provider": "keycloak",
         }
 
-    def test_fields_for_caller_without_id_logs_warning(
+    def test_fields_for_caller_without_id_logs_info(
         self,
         caplog: pytest.LogCaptureFixture,
     ):
-        """A caller with no id creates a record with None fields and one WARNING."""
-        with caplog.at_level(logging.WARNING, logger="registry.auth.ownership"):
+        """A caller with no id creates a record with None fields and one INFO line."""
+        with caplog.at_level(logging.DEBUG, logger="registry.auth.ownership"):
             fields = owner_fields_for_create(
                 _context(auth_method="network-trusted"),
                 entity_type="server",
                 path="/x",
             )
         assert fields == {"owner_id": None, "owner_provider": None}
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-        assert len(warnings) == 1
-        assert "/x" in warnings[0].getMessage()
-        assert "network-trusted" in warnings[0].getMessage()
+        lines = [r for r in caplog.records if "no owner account id" in r.getMessage()]
+        assert len(lines) == 1
+        assert lines[0].levelno == logging.INFO
+        assert "/x" in lines[0].getMessage()
+        assert "network-trusted" in lines[0].getMessage()
+
+    def test_create_without_id_increments_counter(self):
+        """Each create with no id adds one to the counter, labeled by entity type only."""
+        with patch(CREATE_COUNTER) as counter:
+            owner_fields_for_create(
+                _context(auth_method="network-trusted"),
+                entity_type="skill",
+                path="/team/skill-a",
+            )
+        counter.labels.assert_called_once_with(entity_type="skill")
+        counter.labels.return_value.inc.assert_called_once_with()
+
+    def test_create_without_entity_type_uses_default_label(self):
+        """A create that names no entity type is counted as a plain record."""
+        with patch(CREATE_COUNTER) as counter:
+            owner_fields_for_create(None)
+        counter.labels.assert_called_once_with(entity_type="record")
+
+    def test_create_with_id_does_not_count(self):
+        """A create that records an id leaves the counter alone."""
+        with patch(CREATE_COUNTER) as counter:
+            owner_fields_for_create(_context(), entity_type="server", path="/x")
+        counter.labels.assert_not_called()
 
     def test_fields_for_no_context(self):
         """An internal service caller has no context and no id."""
@@ -292,3 +321,40 @@ class TestStripAndClear:
             "owner_id": None,
             "owner_provider": None,
         }
+
+
+@pytest.mark.unit
+class TestCurrentIdMatchMode:
+    """current_id_match_mode reads OWNERSHIP_ID_MATCH_MODE at call time."""
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ("legacy", IdMatchMode.LEGACY),
+            ("warn", IdMatchMode.WARN),
+            ("strict", IdMatchMode.STRICT),
+        ],
+    )
+    def test_returns_configured_mode(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        value: str,
+        expected: IdMatchMode,
+    ):
+        """Each configured value maps to its enum member."""
+        monkeypatch.setattr(settings, "ownership_id_match_mode", value)
+        assert current_id_match_mode() is expected
+
+    def test_mode_values_match_setting_values(self):
+        """The enum and the Settings field accept the same three values."""
+        assert {mode.value for mode in IdMatchMode} == {"legacy", "warn", "strict"}
+
+    def test_reads_change_without_restart(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """A change to the settings object is seen on the next call."""
+        monkeypatch.setattr(settings, "ownership_id_match_mode", "legacy")
+        assert current_id_match_mode() is IdMatchMode.LEGACY
+        monkeypatch.setattr(settings, "ownership_id_match_mode", "strict")
+        assert current_id_match_mode() is IdMatchMode.STRICT

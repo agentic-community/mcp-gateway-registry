@@ -12,6 +12,10 @@ This module writes and reads the fields. Creates take them from
 ``strip_owner_fields`` so they cannot change them. A caller with no usable id
 (a static API key, a federation peer, an empty ``egress_user`` or a
 ``name:`` fallback key) creates records whose ``owner_id`` is None.
+
+``OWNERSHIP_ID_MATCH_MODE`` says how records without an ``owner_id`` are to
+be matched to their owners: ``legacy``, ``warn`` or ``strict``.
+``current_id_match_mode`` reads it.
 """
 
 import logging
@@ -19,8 +23,10 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any
 
+from ..core.config import settings
 from ..egress_auth.fallback_key import is_fallback_shaped
 from ..egress_auth.service import vault_principal
+from ..observability.meters import registry_records_created_without_owner_id_total
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +63,23 @@ EXTERNAL_SOURCES: frozenset[str] = frozenset({"anthropic", "agentcore", "asor"})
 # Owner names the registry writes for itself, never a person.
 SYSTEM_OWNER_NAMES: frozenset[str] = frozenset({"asor-federation"})
 
+# Metric label for a create that names no entity type.
+DEFAULT_ENTITY_TYPE_LABEL: str = "record"
+
+
+class IdMatchMode(StrEnum):
+    """Values of OWNERSHIP_ID_MATCH_MODE.
+
+    ``LEGACY`` matches records without an owner id by owner name, silently.
+    ``WARN`` does the same, and logs and counts each match. ``STRICT`` leaves
+    them to admins until an admin sets an owner id. A record with an owner id
+    is compared by id in every mode.
+    """
+
+    LEGACY = "legacy"
+    WARN = "warn"
+    STRICT = "strict"
+
 
 class OwnershipState(StrEnum):
     """How the registry knows who owns an asset."""
@@ -92,6 +115,23 @@ def _usable_owner_id(
     if is_fallback_shaped(value):
         return None
     return value
+
+
+def current_id_match_mode() -> IdMatchMode:
+    """Return the configured OWNERSHIP_ID_MATCH_MODE.
+
+    The setting is read on every call, so a test or an operator change to the
+    settings object is seen at once. The Settings class already rejected any
+    value outside the three modes at startup.
+
+    Returns:
+        The mode as an ``IdMatchMode``.
+
+    Example:
+        >>> current_id_match_mode()
+        <IdMatchMode.WARN: 'warn'>
+    """
+    return IdMatchMode(settings.ownership_id_match_mode)
 
 
 def is_external_record(
@@ -230,12 +270,13 @@ def owner_fields_for_create(
     """Return the owner fields for a new record, taken from the caller.
 
     A caller with no account id still creates the record; its ``owner_id``
-    is None and one WARNING says so.
+    is None, one INFO line says so, and
+    ``registry_records_created_without_owner_id_total`` counts it.
 
     Args:
         user_context: The creating request's user context, or None for a
             caller that has none (internal service registration).
-        entity_type: Asset type, for the log line only.
+        entity_type: Asset type, for the log line and the metric label.
         path: Asset path or name, for the log line only.
 
     Returns:
@@ -249,13 +290,17 @@ def owner_fields_for_create(
     """
     owner_id = caller_owner_id(user_context)
     if owner_id is None:
+        entity_label = entity_type or DEFAULT_ENTITY_TYPE_LABEL
         auth_method = (user_context or {}).get("auth_method")
-        logger.warning(
+        logger.info(
             "Registering %s %s with no owner account id (auth_method=%s)",
-            entity_type or "record",
+            entity_label,
             path,
             auth_method,
         )
+        registry_records_created_without_owner_id_total.labels(
+            entity_type=entity_label,
+        ).inc()
     return {
         OWNER_ID_FIELD: owner_id,
         OWNER_PROVIDER_FIELD: caller_owner_provider(user_context),
@@ -271,7 +316,7 @@ def submitter_fields_for_create(
 
     Args:
         user_context: The submitting request's user context.
-        entity_type: Asset type, for the log line only.
+        entity_type: Asset type, for the log line and the metric label.
         path: Job id, for the log line only.
 
     Returns:

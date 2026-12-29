@@ -74,6 +74,7 @@ from registry.auth.dependencies import (
 from registry.auth.ownership import (
     caller_owner_id,
     caller_owner_provider,
+    current_id_match_mode,
 )
 from registry.auth.routes import router as auth_router
 from registry.auth.session_cookie import SessionCookieIsolationMiddleware
@@ -981,6 +982,17 @@ async def lifespan(app: FastAPI):
         else:
             await openapi_mcp_reconciler.warn_if_disabled_with_records()
 
+        # Records created before owner account ids were recorded: log the
+        # match mode and how many remain, then keep the gauge current. A
+        # failed count is logged and never stops startup.
+        from registry.services.ownership_service import (
+            log_records_without_owner_id,
+            start_owner_count_refresher,
+        )
+
+        await log_records_without_owner_id()
+        await start_owner_count_refresher()
+
         logger.info("All services initialized successfully!")
 
         # Initialize and send anonymous startup telemetry (opt-out: MCP_TELEMETRY_DISABLED=1)
@@ -1045,6 +1057,10 @@ async def lifespan(app: FastAPI):
         from registry.services import openapi_mcp_reconciler
 
         await openapi_mcp_reconciler.stop()
+
+        from registry.services.ownership_service import stop_owner_count_refresher
+
+        await stop_owner_count_refresher()
 
         # Shutdown services gracefully
         await health_service.shutdown()
@@ -1475,6 +1491,8 @@ async def get_current_user(user_context: dict[str, Any] = Depends(nginx_proxied_
         # the assets they create. None when the caller has no account id.
         "owner_id": caller_owner_id(user_context),
         "owner_provider": caller_owner_provider(user_context),
+        # OWNERSHIP_ID_MATCH_MODE: how records without an owner id are matched.
+        "id_match_mode": current_id_match_mode().value,
         "ui_permissions": ui_permissions,
         "accessible_servers": user_context.get("accessible_servers", []),
         "accessible_services": user_context.get("accessible_services", []),

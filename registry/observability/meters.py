@@ -836,6 +836,80 @@ _meter.create_observable_gauge(
 )
 
 
+# Asset ownership by account id (OWNERSHIP_ID_MATCH_MODE). Labels are the
+# entity type plus an action or result from a short fixed list. Paths and
+# usernames go to the WARNING log, never to a label: per-path labels grow
+# without bound, and usernames are personal data.
+_owner_name_match_counter = _meter.create_counter(
+    name="registry_owner_name_match_total",
+    description=(
+        "Owner checks on records without an owner id that matched by owner name "
+        "in warn mode, by entity_type and action"
+    ),
+    unit="1",
+)
+registry_owner_name_match_total = _CounterAdapter(_owner_name_match_counter)
+
+_owner_check_counter = _meter.create_counter(
+    name="registry_owner_check_total",
+    description=(
+        "Ownership decisions by entity_type and result "
+        "(owner_id, owner_name, admin or denied), in any mode"
+    ),
+    unit="1",
+)
+registry_owner_check_total = _CounterAdapter(_owner_check_counter)
+
+_records_created_without_owner_id_counter = _meter.create_counter(
+    name="registry_records_created_without_owner_id_total",
+    description=(
+        "Records created by a caller with no account id, so stored with no owner id, by entity_type"
+    ),
+    unit="1",
+)
+registry_records_created_without_owner_id_total = _CounterAdapter(
+    _records_created_without_owner_id_counter
+)
+
+
+class _RecordsWithoutOwnerIdGauge:
+    """Settable gauge shim: the ownership service stores counts; the gauge emits them.
+
+    The counts come from database count queries the ownership service runs at
+    startup and then every few minutes, never from the scrape itself.
+    """
+
+    def __init__(self) -> None:
+        self._counts: dict[str, int] = {}
+
+    def set_counts(
+        self,
+        counts: dict[str, int],
+    ) -> None:
+        """Replace the stored counts with ``counts`` (entity type to count)."""
+        self._counts = dict(counts)
+
+    def _observe(
+        self,
+        _options: Any,
+    ) -> Any:
+        for entity_type, count in sorted(self._counts.items()):
+            yield metrics.Observation(count, {"entity_type": entity_type})
+
+
+registry_records_without_owner_id = _RecordsWithoutOwnerIdGauge()
+
+_meter.create_observable_gauge(
+    name="registry_records_without_owner_id",
+    callbacks=[registry_records_without_owner_id._observe],
+    description=(
+        "Local records with no owner id, by entity_type, from the last count "
+        "(refreshed every 10 minutes)"
+    ),
+    unit="1",
+)
+
+
 # =============================================================================
 # Public helpers
 # =============================================================================
