@@ -1,0 +1,60 @@
+suite: ownership id match mode env
+templates:
+  - templates/deployment.yaml
+tests:
+  - it: renders OWNERSHIP_ID_MATCH_MODE=warn by default
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OWNERSHIP_ID_MATCH_MODE
+            value: "warn"
+  - it: passes legacy through
+    set:
+      app:
+        ownershipIdMatchMode: legacy
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OWNERSHIP_ID_MATCH_MODE
+            value: "legacy"
+  - it: passes strict through
+    set:
+      app:
+        ownershipIdMatchMode: strict
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OWNERSHIP_ID_MATCH_MODE
+            value: "strict"
+  - it: fails the render on a misspelled mode
+    set:
+      app:
+        ownershipIdMatchMode: stric
+    asserts:
+      - failedTemplate:
+          errorMessage: "registry.app.ownershipIdMatchMode must be legacy, warn or strict"
+  - it: fails the render on an empty mode instead of choosing one
+    set:
+      app:
+        ownershipIdMatchMode: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: "registry.app.ownershipIdMatchMode must be legacy, warn or strict"
+  - it: fails the render on a mode in the wrong letter case
+    set:
+      app:
+        ownershipIdMatchMode: Strict
+    asserts:
+      - failedTemplate:
+          errorMessage: "registry.app.ownershipIdMatchMode must be legacy, warn or strict"
+  - it: rejects OWNERSHIP_ID_MATCH_MODE in extraEnv because the chart manages it
+    set:
+      extraEnv:
+        - name: OWNERSHIP_ID_MATCH_MODE
+          value: legacy
+    asserts:
+      - failedTemplate:
+          errorPattern: "OWNERSHIP_ID_MATCH_MODE"
