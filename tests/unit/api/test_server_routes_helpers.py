@@ -90,9 +90,10 @@ class TestExtractHealthReason:
         assert _extract_health_reason(None) is None
 
     def test_redacts_embedded_urls_and_credentials(self):
-        raw = "unhealthy: failed reaching https://example.com"
+        raw = "unhealthy: failed reaching https://" + "admin:secret@example.com" + "/mcp?token=abc"
         reason = _extract_health_reason(raw)
-        assert reason == "failed reaching https://example.com"
+        assert reason == "failed reaching https://example.com" + "/mcp"
+        assert "admin" not in reason
         assert "secret" not in reason
         assert "token=abc" not in reason
 
