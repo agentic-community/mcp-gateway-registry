@@ -49,6 +49,10 @@ interface User {
   // Tool access listing (issue #2102): true when TOOL_ACCESS_OWNER_VIEW=owned,
   // so owners who are not admins see their own servers' tools.
   tool_access_owner_view?: boolean;
+  // The caller's identity-provider account id and OWNERSHIP_ID_MATCH_MODE, so
+  // the UI can show owner controls on the registry's ownership rule.
+  owner_id?: string | null;
+  id_match_mode?: string | null;
   ui_permissions?: UIPermissions;
 }
 
@@ -115,6 +119,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         is_admin: userData.is_admin || false,
         view_all: userData.view_all === true,
         tool_access_owner_view: userData.tool_access_owner_view === true,
+        owner_id: typeof userData.owner_id === 'string' ? userData.owner_id : null,
+        id_match_mode: typeof userData.id_match_mode === 'string' ? userData.id_match_mode : null,
         ui_permissions: userData.ui_permissions || {},
       });
 

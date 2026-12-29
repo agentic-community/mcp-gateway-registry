@@ -41,6 +41,7 @@ import { formatRelativeTime, formatTimeSince } from '../utils/dateUtils';
 import { normalizeHealthStatus } from '../utils/healthStatus';
 import { useAuth } from '../contexts/AuthContext';
 import { toScanSummary } from '../utils/securityScan';
+import { isOwner } from '../utils/ownership';
 import type { LocalRuntime } from '../types/server';
 import {
   CardShell,
@@ -140,6 +141,7 @@ export interface Server {
   deployment?: 'remote' | 'local';
   local_runtime?: LocalRuntime;
   registered_by?: string | null;
+  owner_id?: string | null;
   // Whether the current user may edit or toggle this server. Computed by the
   // registry with the same checks the edit and toggle routes run; absent means no.
   can_edit?: boolean;
@@ -329,12 +331,8 @@ const ServerCard: React.FC<ServerCardProps> = React.memo(({ server, onToggle, on
   // Owners get the button only when the registry shows them their own
   // servers (TOOL_ACCESS_OWNER_VIEW=owned). A server synced from a peer
   // registry has no local owner (issue #2102).
-  const isOwner =
-    user?.tool_access_owner_view === true &&
-    !!user?.username &&
-    server.registered_by === user.username &&
-    !server.sync_metadata;
-  const canSeeToolAccess = isAdmin || user?.view_all === true || isOwner;
+  const ownsServer = user?.tool_access_owner_view === true && isOwner(server, user);
+  const canSeeToolAccess = isAdmin || user?.view_all === true || ownsServer;
   const [showOpenApiDetails, setShowOpenApiDetails] = useState(false);
   const canManageOpenApi = openApiEnabled && isAdmin && !!server.openapi_server_slug;
   // Any user who can see an OpenAPI MCP server can manage their own keys for

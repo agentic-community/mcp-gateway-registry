@@ -98,6 +98,7 @@ import Pagination from '../components/Pagination';
 import DuplicateCheckModal from '../components/DuplicateCheckModal';
 import { useDuplicateCheck } from '../hooks/useDuplicateCheck';
 import { agentGrantsCoverPath } from '../utils/permissions';
+import { isOwner } from '../utils/ownership';
 import { extractErrorDetail } from '../utils/apiError';
 import type { ExistingEntity } from '../types/duplicateCheck';
 
@@ -135,6 +136,7 @@ interface Server {
   deployment?: 'remote' | 'local';
   local_runtime?: LocalRuntime;
   registered_by?: string | null;
+  owner_id?: string | null;
   can_edit?: boolean;
   can_toggle?: boolean;
 }
@@ -171,6 +173,7 @@ interface Agent {
     last_verified?: string;
   };
   registered_by?: string | null;
+  owner_id?: string | null;
   // Gateway-proxy opt-in (registry extension): served through the generic hop.
   is_proxied?: boolean;
   proxy_target_url?: string;
@@ -740,6 +743,7 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
       ard_source_url: a.ard_source_url,
       ans_metadata: a.ans_metadata,
       registered_by: a.registered_by,
+      owner_id: a.owner_id,
       lifecycle_status: a.lifecycle_status,
       // Gateway-proxy opt-in — carry through for the card badge + edit modal.
       is_proxied: a.is_proxied ?? false,
@@ -1014,7 +1018,7 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
             descriptor,
             records: ct.records.filter((r) => matchesSelectedTags(r.tags)),
             canModify: (record: CustomEntityRecord) =>
-              !!user?.is_admin || record.owner === user?.username,
+              !!user?.is_admin || isOwner(record, user),
             onView: (record: CustomEntityRecord) =>
               setCustomViewing({ descriptor, record }),
             onEdit: (record: CustomEntityRecord) =>
@@ -2745,7 +2749,7 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
                       canDelete={
                         (user?.is_admin ||
                         hasAgentPermission('delete_agent', agent.path) ||
-                        agent.registered_by === user?.username) &&
+                        isOwner(agent, user)) &&
                         !agent.sync_metadata?.is_federated
                       }
                       onDelete={handleDeleteAgent}
@@ -2880,7 +2884,7 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
               canDelete={
                 (user?.is_admin ||
                 hasAgentPermission('delete_agent', agent.path) ||
-                agent.registered_by === user?.username) &&
+                isOwner(agent, user)) &&
                 !agent.sync_metadata?.is_federated
               }
               onDelete={handleDeleteAgent}
