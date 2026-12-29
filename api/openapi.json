@@ -20350,6 +20350,30 @@
             ],
             "title": "Owner"
           },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id",
+            "description": "Identity-provider account id of the user who created the record. None for records created before the field existed, for peer and catalog copies, and for callers with no account id."
+          },
+          "owner_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Provider",
+            "description": "Login provider that issued owner_id. Display only; never compared."
+          },
           "tags": {
             "items": {
               "type": "string"
@@ -26358,6 +26382,30 @@
             "title": "Owner",
             "description": "Owner email/username for private visibility"
           },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id",
+            "description": "Identity-provider account id of the user who created the skill. None for skills created before the field existed, for peer and catalog copies, and for callers with no account id."
+          },
+          "owner_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Provider",
+            "description": "Login provider that issued owner_id. Display only; never compared."
+          },
           "auth_scheme": {
             "type": "string",
             "enum": [
@@ -29043,6 +29091,30 @@
             ],
             "title": "Created By",
             "description": "Username of the creator"
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id",
+            "description": "Identity-provider account id of the user who created the virtual server. None for virtual servers created before the field existed, for peer and catalog copies, and for callers with no account id."
+          },
+          "owner_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Provider",
+            "description": "Login provider that issued owner_id. Display only; never compared."
           },
           "created_at": {
             "type": "string",
