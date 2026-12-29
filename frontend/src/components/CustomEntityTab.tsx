@@ -17,6 +17,7 @@ import CustomEntityDetail from './CustomEntityDetail';
 import CustomEntityForm from './CustomEntityForm';
 import SemanticSearchResults from './SemanticSearchResults';
 import ConfirmModal from './ConfirmModal';
+import { isOwner } from '../utils/ownership';
 
 interface CurrentUser {
   username?: string;
@@ -95,7 +96,7 @@ const CustomEntityTab: React.FC<CustomEntityTabProps> = ({
   }, [searchTerm, committedQuery]);
 
   const canModify = (record: CustomEntityRecord): boolean =>
-    !!user?.is_admin || record.owner === user?.username;
+    !!user?.is_admin || isOwner(record, user);
 
   // Client-side tag filter, matching the case-insensitive "all selected tags"
   // semantics used by the server/agent/skill tabs in Dashboard.

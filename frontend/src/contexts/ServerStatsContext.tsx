@@ -78,6 +78,7 @@ interface Server {
     last_verified?: string;
   };
   registered_by?: string | null;
+  owner_id?: string | null;
   trust_level?: string;
   visibility?: string;
   supported_protocol?: string | null;
@@ -338,6 +339,7 @@ export const ServerStatsProvider: React.FC<ServerStatsProviderProps> = ({ childr
           deployment: serverInfo.deployment || 'remote',
           local_runtime: serverInfo.local_runtime,
           registered_by: serverInfo.registered_by ?? null,
+          owner_id: serverInfo.owner_id ?? null,
           // Computed by the registry for this user; a missing flag means no.
           can_edit: serverInfo.can_edit === true,
           can_toggle: serverInfo.can_toggle === true,
@@ -367,6 +369,7 @@ export const ServerStatsProvider: React.FC<ServerStatsProviderProps> = ({ childr
           sync_metadata: agentInfo.sync_metadata,
           ans_metadata: agentInfo.ans_metadata || agentInfo.ansMetadata,
           registered_by: agentInfo.registered_by || agentInfo.registeredBy || null,
+          owner_id: agentInfo.owner_id ?? agentInfo.ownerId ?? null,
           trust_level: agentInfo.trust_level || agentInfo.trustLevel || 'community',
           visibility: agentInfo.visibility || 'public',
           supported_protocol: agentInfo.supported_protocol || agentInfo.supportedProtocol || null,

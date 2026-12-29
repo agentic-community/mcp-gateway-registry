@@ -48,6 +48,7 @@ export interface CustomEntityRecord {
   visibility: string;
   allowed_groups: string[];
   owner?: string | null;
+  owner_id?: string | null;
   tags: string[];
   is_enabled: boolean;
   num_stars: number;
