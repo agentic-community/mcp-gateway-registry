@@ -2205,7 +2205,7 @@ class HealthMonitoringService:
             return DISCOVERY_IDENTITY_UNCONNECTED, last_checked_time
 
         if not proxy_pass_url:
-            current_status = HealthStatus.UNHEALTHY_MISSING_PROXY_URL
+            current_status: str = HealthStatus.UNHEALTHY_MISSING_PROXY_URL
             self.server_health_status[service_path] = current_status
             logger.info(f"Health check skipped for {service_path}: Missing URL.")
             return current_status, last_checked_time
