@@ -6,7 +6,7 @@ and rebuild, and no update writes an id onto a record that has none.
 """
 
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -325,3 +325,80 @@ class TestPatchBodiesRejectOwnerFields:
 
         for names in (REGISTRANT_ONLY_FIELDS, SERVER_REGISTRANT_ONLY_FIELDS, RESERVED_FIELD_NAMES):
             assert {"owner_id", "owner_provider"} <= names
+
+
+def _version_documents() -> dict[str, dict[str, Any]]:
+    """An active v1 owned by dana and an inactive v2 registered by an admin."""
+    return {
+        "/dana-service": {
+            "path": "/dana-service",
+            "version": "v1",
+            "version_group": "dana-service",
+            "other_version_ids": ["/dana-service:v2"],
+            "registered_by": "dana",
+            "owner_id": STORED_OWNER_ID,
+            "owner_provider": "keycloak",
+            "is_active": True,
+        },
+        "/dana-service:v2": {
+            "path": "/dana-service:v2",
+            "version": "v2",
+            "version_group": "dana-service",
+            "registered_by": "admin",
+            "owner_id": OTHER_OWNER_ID,
+            "owner_provider": "entra",
+            "is_active": False,
+            "active_version_id": "/dana-service",
+        },
+    }
+
+
+@pytest.mark.unit
+class TestSetDefaultVersion:
+    """Promoting another version never changes who owns the server."""
+
+    @pytest.mark.asyncio
+    async def test_set_default_version_keeps_owner_fields(self, mock_settings):
+        documents = _version_documents()
+        repo = MagicMock()
+        repo.get = AsyncMock(side_effect=lambda path: documents.get(path))
+        repo.delete = AsyncMock(return_value=True)
+        repo.create = AsyncMock(return_value=True)
+        service = ServerService.__new__(ServerService)
+        service._repo = repo
+        service._search_repo = AsyncMock()
+        with (
+            patch.object(service, "_regenerate_nginx_config", AsyncMock()),
+            patch("registry.health.service.health_service", MagicMock()),
+        ):
+            assert await service.set_default_version("/dana-service", "v2") is True
+
+        created = {call.args[0]["path"]: call.args[0] for call in repo.create.call_args_list}
+        active = created["/dana-service"]
+        assert active["version"] == "v2"
+        assert active["registered_by"] == "dana"
+        assert active["owner_id"] == STORED_OWNER_ID
+        assert active["owner_provider"] == "keycloak"
+        assert created["/dana-service:v1"]["owner_id"] == STORED_OWNER_ID
+
+    @pytest.mark.asyncio
+    async def test_promoting_a_version_without_owner_keeps_the_owner(self, mock_settings):
+        documents = _version_documents()
+        for field in ("registered_by", "owner_id", "owner_provider"):
+            documents["/dana-service:v2"].pop(field)
+        repo = MagicMock()
+        repo.get = AsyncMock(side_effect=lambda path: documents.get(path))
+        repo.delete = AsyncMock(return_value=True)
+        repo.create = AsyncMock(return_value=True)
+        service = ServerService.__new__(ServerService)
+        service._repo = repo
+        service._search_repo = AsyncMock()
+        with (
+            patch.object(service, "_regenerate_nginx_config", AsyncMock()),
+            patch("registry.health.service.health_service", MagicMock()),
+        ):
+            await service.set_default_version("/dana-service", "v2")
+
+        active = repo.create.call_args_list[0].args[0]
+        assert active["owner_id"] == STORED_OWNER_ID
+        assert active["registered_by"] == "dana"
