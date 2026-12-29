@@ -67,8 +67,9 @@ def _without_owner_id_filter() -> dict[str, Any]:
     """Build the query for local records whose owner id is missing or unusable.
 
     Mirrors ``registry.auth.ownership``: an empty or ``name:`` fallback-shaped
-    ``owner_id`` counts as none, and peer copies, catalog copies and ASOR
-    agents are left out because they never have a local owner.
+    ``owner_id`` counts as none. Peer copies, catalog copies and ASOR agents
+    are left out because they never have a local owner, and server version
+    documents because they are copies of another version of the same server.
 
     Returns:
         A MongoDB filter document.
@@ -84,6 +85,11 @@ def _without_owner_id_filter() -> dict[str, Any]:
                 ]
             },
             {"sync_metadata": {"$in": [None, {}]}},
+            # Version documents (``{path}:{version}``) are copies of a server's
+            # other versions and never carry owner fields; the repository's own
+            # count excludes them the same way. No other collection uses ``:``
+            # in its ids, so the clause is safe for every asset type.
+            {"_id": {"$not": {"$regex": ":"}}},
             {"source": {"$nin": sorted(EXTERNAL_SOURCES)}},
             {"registered_by": {"$nin": sorted(SYSTEM_OWNER_NAMES)}},
         ]
