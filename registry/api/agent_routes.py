@@ -2902,6 +2902,7 @@ async def update_agent(
             last_health_check=existing_agent.last_health_check,
             rating_details=existing_agent.rating_details,
             sync_metadata=existing_agent.sync_metadata,
+            source=existing_agent.source,
             status=request.status if request.status else existing_agent.status,
             **update_optional_kwargs,
         )
