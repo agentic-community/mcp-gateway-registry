@@ -27,7 +27,7 @@ Out of the box only admins and read-only admins see the listing. To let the owne
 | Terraform (ECS) | `tool_access_owner_view = "owned"` in `terraform.tfvars` |
 | Helm | `registry.app.toolAccessOwnerView: owned` |
 
-Owners then get the sidebar entry once they own a server with tools, and the card button on their own servers. The owner of a server is the user in its `registered_by` field, and of a virtual server the user in `created_by`. A server synced from a peer registry has no local owner, because its `registered_by` names a user of the other registry. The registry refuses to start if the value is anything other than `none` or `owned`.
+Owners then get the sidebar entry once they own a server with tools, and the card button on their own servers. The registry decides who owns a server or virtual server by the account id in its `owner_id` field. For a record with no `owner_id`, it falls back to the username in `registered_by` (or `created_by` for a virtual server) while `OWNERSHIP_ID_MATCH_MODE` is `legacy` or `warn`; see [Scopes management](scopes-mgmt.md). A server synced from a peer registry or an outside catalog has no local owner, because its `registered_by` names a user of the other registry. The registry refuses to start if the value is anything other than `none` or `owned`.
 
 ## Reading a row
 
