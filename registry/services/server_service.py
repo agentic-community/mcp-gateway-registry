@@ -5,6 +5,8 @@ from typing import Any
 
 from ..auth.ownership import (
     OWNER_FIELD_KEYS,
+    OWNER_ID_FIELD,
+    OWNER_PROVIDER_FIELD,
     strip_owner_fields,
 )
 from ..core.mcp_apps import count_mcp_app_tools
@@ -31,6 +33,14 @@ from .openapi_ownership import (
 )
 
 logger = logging.getLogger(__name__)
+
+# The fields that say who owns a server. They stay with the server's active
+# record when a different version becomes the default.
+SERVER_OWNER_FIELDS: tuple[str, ...] = (
+    "registered_by",
+    OWNER_ID_FIELD,
+    OWNER_PROVIDER_FIELD,
+)
 
 # MCP 2026-07-28 deprecates HTTP+SSE with a twelve-month window, so the gateway
 # keeps routing it until at least this date.
@@ -84,6 +94,25 @@ def _warn_if_sse_only(
         server_info.get("path"),
         SSE_TRANSPORT_REMOVAL_EARLIEST,
     )
+
+
+def _keep_active_owner(
+    new_active: dict[str, Any],
+    current_active: dict[str, Any],
+) -> None:
+    """Give a promoted version document the server's current owner, in place.
+
+    A version document carries whatever owner fields it was registered with: an
+    admin's, or none at all when it predates owner ids. Promoting it must not
+    change who owns the server, so the active record's ``registered_by``,
+    ``owner_id`` and ``owner_provider`` move onto the promoted document.
+
+    Args:
+        new_active: The version document about to become the active record.
+        current_active: The active record it replaces.
+    """
+    for field in SERVER_OWNER_FIELDS:
+        new_active[field] = current_active.get(field)
 
 
 def _sync_mcp_app_count(
@@ -1356,6 +1385,7 @@ class ServerService:
         new_inactive_id = f"{path}:{current_version}"
         other_versions.append(new_inactive_id)
         new_active["other_version_ids"] = other_versions
+        _keep_active_owner(new_active, current_active)
 
         # Prepare new inactive doc (current becomes inactive with compound id)
         new_inactive = {**current_active}
