@@ -85,6 +85,11 @@ class TestWithoutOwnerIdFilter:
         assert {"source": {"$nin": ["agentcore", "anthropic", "asor"]}} in clauses
         assert {"registered_by": {"$nin": ["asor-federation"]}} in clauses
 
+    def test_filter_leaves_out_server_version_documents(self):
+        """Version documents ({path}:{version}) are not records of their own."""
+        clauses = _without_owner_id_filter()["$and"]
+        assert {"_id": {"$not": {"$regex": ":"}}} in clauses
+
 
 @pytest.mark.unit
 class TestCountRecordsWithoutOwnerId:
