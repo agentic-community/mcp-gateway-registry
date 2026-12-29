@@ -64,7 +64,7 @@ const ACCENT = ENTITY_ACCENTS.server;
 function serverHealthDot(
   status: string | undefined,
   isLocal: boolean,
-  healthReason?: string | null, 
+  healthReason?: string | null,
 ): { tone: StatusTone; label: string; title?: string } {
   if (isLocal) {
     return {
@@ -79,7 +79,7 @@ function serverHealthDot(
       return { tone: 'emerald', label: 'Healthy' };
     case 'healthy-auth-expired':
       return { tone: 'orange', label: 'Healthy (Auth Expired)' };
-    case 'unhealthy': 
+    case 'unhealthy':
     // surface the backend failure reason on hover if available (issue 1841)
       return { tone: 'red', label: 'Unhealthy', title: healthReason ? `Unhealthy: ${healthReason}` : undefined };
     default:
