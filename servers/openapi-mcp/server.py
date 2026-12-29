@@ -301,8 +301,13 @@ async def app(
 
 
 def _configure_guard() -> None:
-    """Point url_guard at the guard-only settings, so it never loads the registry config."""
+    """Point url_guard at the guard-only settings, so it never loads the registry config.
+
+    Also names this process in the egress User-Agent, so a third-party API can
+    tell the gateway's bridge calls apart from other traffic.
+    """
     url_guard.settings = GuardSettings()
+    url_guard.set_egress_user_agent_component("openapi-mcp")
 
 
 def _validate_startup() -> None:

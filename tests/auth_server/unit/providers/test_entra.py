@@ -791,7 +791,7 @@ class TestGuardedUserInfo:
             patch(
                 "httpx.HTTPTransport.handle_request", autospec=True, side_effect=respond
             ) as delegate,
-            patch("auth_server.providers.entra.requests.get") as unguarded,
+            patch("auth_server.providers.entra.EntraIdProvider._http_get") as unguarded,
         ):
             assert provider.get_user_info("private-bearer") == payload
 
@@ -1541,7 +1541,7 @@ class TestCredentialedTokenTransport:
                 return_value=[(2, 1, 6, "", ("8.8.8.8", 443))],
             ),
             patch("httpx.HTTPTransport.handle_request", autospec=True, side_effect=respond) as send,
-            patch("auth_server.providers.entra.requests.post") as unguarded,
+            patch("auth_server.providers.entra.EntraIdProvider._http_post") as unguarded,
         ):
             result = provider.get_m2m_token()
 

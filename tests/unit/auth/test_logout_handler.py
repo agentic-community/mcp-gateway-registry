@@ -61,16 +61,14 @@ def _make_request(host: str = "example.com", scheme: str = "https") -> MagicMock
 
 
 def _mock_s2s_client(response=None, exc=None):
-    """Build a MagicMock standing in for httpx.AsyncClient(...) as a context manager."""
-    client_factory = MagicMock()
+    """Build a stand-in for ``shared_plain_async_client`` and the client it returns."""
     instance = AsyncMock()
     if exc is not None:
         instance.get.side_effect = exc
     else:
         instance.get.return_value = response
-    client_factory.return_value.__aenter__ = AsyncMock(return_value=instance)
-    client_factory.return_value.__aexit__ = AsyncMock(return_value=False)
-    return client_factory, instance
+    accessor = MagicMock(return_value=instance)
+    return accessor, instance
 
 
 def _s2s_response(status_code=302, location=_IDP_LOGOUT_URL):
@@ -118,7 +116,7 @@ class TestLogoutHandlerS2S:
         """Invoke logout_handler with session resolution and delete patched."""
         request = _make_request()
         with (
-            patch.object(routes, "httpx") as mock_httpx,
+            patch.object(routes, "shared_plain_async_client", client_factory),
             patch(
                 "registry.auth.dependencies.resolve_session_from_cookie",
                 new=AsyncMock(return_value=session_data or _oauth2_session()),
@@ -128,7 +126,6 @@ class TestLogoutHandlerS2S:
                 new=AsyncMock(return_value=True),
             ),
         ):
-            mock_httpx.AsyncClient = client_factory
             response = await logout_handler(request, session="cookie-value")
         return response
 
@@ -170,6 +167,16 @@ class TestLogoutHandlerS2S:
         _, kwargs = instance.get.call_args
         assert kwargs["headers"]["X-Forwarded-Host"] == "example.com"
         assert kwargs["headers"]["X-Forwarded-Proto"] == "https"
+
+    @pytest.mark.asyncio
+    async def test_s2s_redirect_is_read_not_followed(self):
+        """The IdP Location goes to the browser only after _is_safe_logout_redirect
+        checks it, so the server-to-server GET must not follow it itself."""
+        factory, instance = _mock_s2s_client(_s2s_response())
+        await self._run(factory)
+
+        _, kwargs = instance.get.call_args
+        assert kwargs["follow_redirects"] is False
 
     @pytest.mark.asyncio
     async def test_post_logout_redirect_uri_lands_on_logout_screen(self):
@@ -277,11 +284,10 @@ class TestLogoutClearsTheCookieTheLoginSet:
         if resolve_error is not None:
             resolve.side_effect = resolve_error
         with (
-            patch.object(routes, "httpx") as mock_httpx,
+            patch.object(routes, "shared_plain_async_client", factory),
             patch("registry.auth.dependencies.resolve_session_from_cookie", new=resolve),
             patch("registry.auth.session_store.delete_session", new=AsyncMock(return_value=True)),
         ):
-            mock_httpx.AsyncClient = factory
             return await logout_handler(_make_request(), session="cookie-value")
 
     @pytest.mark.asyncio

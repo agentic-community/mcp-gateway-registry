@@ -110,9 +110,15 @@ def _backend_client(
             target.auth_credential.get_secret_value(),
             basic_username=(target.auth_username or "") if target.auth_scheme == "basic" else None,
         )
+    client_kwargs = _auth_client_kwargs(target)
+    # The gateway's User-Agent goes on every backend call; an auth header from
+    # the target's config is merged over it, never replaced by it.
+    headers = httpx2.Headers({"User-Agent": url_guard.egress_user_agent()})
+    headers.update(client_kwargs.pop("headers", {}))
     client = httpx2.AsyncClient(
         base_url=target.base_url,
         timeout=settings.openapi_mcp_backend_timeout_seconds,
+        headers=headers,
         transport=GuardedHttpx2Transport(
             max_response_bytes=settings.openapi_mcp_max_response_bytes,
             base_url=target.base_url,
@@ -121,7 +127,7 @@ def _backend_client(
             credential_bearing=target.auth_scheme != "none",
         ),
         follow_redirects=False,
-        **_auth_client_kwargs(target),
+        **client_kwargs,
     )
     # Every caller of this target shares the client, so it must never keep a
     # backend cookie: one user's session would go out on the next user's call.

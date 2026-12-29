@@ -8,8 +8,7 @@ from datetime import (
 )
 from typing import Any
 
-import httpx
-
+from registry.exceptions import UrlValidationError
 from registry.repositories.factory import (
     get_agent_repository,
     get_server_repository,
@@ -21,6 +20,11 @@ from registry.schemas.ans_models import (
 from registry.services.ans_client import (
     ANS_STATUS_NOT_FOUND,
     verify_ans_agent,
+)
+from registry.utils.url_guard import (
+    HTTPStatusError,
+    RequestError,
+    TimeoutException,
 )
 
 logging.basicConfig(
@@ -134,10 +138,15 @@ async def link_ans_to_agent(
 
     try:
         ans_metadata = await verify_ans_agent(ans_agent_id)
-    except httpx.TimeoutException:
+    except TimeoutException:
         return {"success": False, "message": "ANS API timed out"}
-    except httpx.HTTPStatusError as e:
+    except HTTPStatusError as e:
         return {"success": False, "message": f"ANS API error: {e.response.status_code}"}
+    except (RequestError, UrlValidationError):
+        # RequestError: the ANS API refused the connection or broke it.
+        # UrlValidationError: the plain client refused a public plain-http ANS
+        # endpoint through the forward proxy. Either way nothing is linked.
+        return {"success": False, "message": "ANS API unreachable"}
     except RuntimeError as e:
         return {"success": False, "message": str(e)}
 
@@ -190,10 +199,15 @@ async def link_ans_to_server(
 
     try:
         ans_metadata = await verify_ans_agent(ans_agent_id)
-    except httpx.TimeoutException:
+    except TimeoutException:
         return {"success": False, "message": "ANS API timed out"}
-    except httpx.HTTPStatusError as e:
+    except HTTPStatusError as e:
         return {"success": False, "message": f"ANS API error: {e.response.status_code}"}
+    except (RequestError, UrlValidationError):
+        # RequestError: the ANS API refused the connection or broke it.
+        # UrlValidationError: the plain client refused a public plain-http ANS
+        # endpoint through the forward proxy. Either way nothing is linked.
+        return {"success": False, "message": "ANS API unreachable"}
     except RuntimeError as e:
         return {"success": False, "message": str(e)}
 

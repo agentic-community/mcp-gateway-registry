@@ -11,7 +11,11 @@ from datetime import UTC, datetime, timedelta
 from threading import Lock
 from typing import Optional
 
-import httpx
+from registry.utils.url_guard import (
+    HTTPStatusError,
+    RequestError,
+    shared_plain_client,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,9 +63,7 @@ class FederationAuthManager:
         # Validate configuration at startup
         self._validate_config()
 
-        # HTTP client for token requests
-        self._http_client = httpx.Client(timeout=DEFAULT_TOKEN_TIMEOUT_SECONDS)
-
+        # Token requests use the process-wide plain pooled client.
         logger.info("FederationAuthManager initialized")
 
     def _validate_config(self) -> None:
@@ -179,10 +181,11 @@ class FederationAuthManager:
             logger.debug(f"Requesting token from {self._token_endpoint}")
 
             # Make token request
-            response = self._http_client.post(
+            response = shared_plain_client().post(
                 self._token_endpoint,
                 data=data,
                 headers=headers,
+                timeout=DEFAULT_TOKEN_TIMEOUT_SECONDS,
             )
 
             response.raise_for_status()
@@ -202,7 +205,7 @@ class FederationAuthManager:
             logger.info(f"Successfully obtained access token (expires in {expires_in}s)")
             return self._access_token
 
-        except httpx.HTTPStatusError as e:
+        except HTTPStatusError as e:
             logger.error(f"HTTP error obtaining access token: {e.response.status_code} - {e}")
             if e.response.status_code in [401, 403]:
                 logger.error(
@@ -211,7 +214,7 @@ class FederationAuthManager:
                 )
             return None
 
-        except httpx.RequestError as e:
+        except RequestError as e:
             logger.error(f"Network error obtaining access token: {e}")
             logger.error(f"Token endpoint: {self._token_endpoint}")
             return None
@@ -230,8 +233,3 @@ class FederationAuthManager:
             self._access_token = None
             self._token_expiry = None
             logger.info("Cleared cached access token")
-
-    def __del__(self):
-        """Clean up HTTP client on deletion."""
-        if hasattr(self, "_http_client"):
-            self._http_client.close()

@@ -10,10 +10,15 @@ import logging
 import os
 from datetime import datetime
 
-import requests
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from registry.exceptions import UrlValidationError
 from registry.schemas.idp_m2m_client import IdPM2MClient
+from registry.utils.url_guard import (
+    HTTPError,
+    InvalidURL,
+    shared_plain_async_client,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -21,6 +26,9 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger(__name__)
+
+# Timeout for each IdP admin API request.
+_IDP_API_TIMEOUT_SECONDS: float = 30.0
 
 
 # Environment variable holding the operator-supplied Auth0 M2M client-id -> groups
@@ -143,13 +151,15 @@ class Auth0M2MSync:
 
         try:
             logger.debug(f"Requesting Management API token from {token_url}")
-            response = requests.post(token_url, data=data, headers=headers, timeout=30)
+            response = await shared_plain_async_client().post(
+                token_url, data=data, headers=headers, timeout=_IDP_API_TIMEOUT_SECONDS
+            )
             response.raise_for_status()
 
             token_data = response.json()
             return token_data["access_token"]
 
-        except requests.RequestException as e:
+        except (HTTPError, InvalidURL, ValueError, UrlValidationError) as e:
             logger.error(f"Failed to get Management API token: {e}")
             raise ValueError(f"Management API token request failed: {e}")
 
@@ -173,14 +183,16 @@ class Auth0M2MSync:
 
         try:
             logger.info(f"Fetching clients from Auth0: {url}")
-            response = requests.get(url, headers=headers, timeout=30)
+            response = await shared_plain_async_client().get(
+                url, headers=headers, timeout=_IDP_API_TIMEOUT_SECONDS
+            )
             response.raise_for_status()
 
             clients = response.json()
             logger.info(f"Retrieved {len(clients)} clients from Auth0")
             return clients
 
-        except requests.RequestException as e:
+        except (HTTPError, InvalidURL, ValueError, UrlValidationError) as e:
             logger.error(f"Failed to fetch Auth0 clients: {e}")
             raise ValueError(f"Auth0 API request failed: {e}")
 

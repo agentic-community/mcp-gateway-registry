@@ -39,7 +39,7 @@ def missing_env_vars(
 @pytest.fixture
 def mock_http_client():
     """Create a mock HTTP client for token requests."""
-    with patch("registry.services.federation.federation_auth.httpx.Client") as mock:
+    with patch("registry.services.federation.federation_auth.shared_plain_client") as mock:
         client_instance = MagicMock()
         mock.return_value = client_instance
         yield client_instance

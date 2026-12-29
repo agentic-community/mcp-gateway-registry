@@ -94,7 +94,10 @@ class TestSendRegistrationWebhook:
 
         with (
             patch("registry.services.webhook_service.settings") as mock_settings,
-            patch("registry.services.webhook_service.httpx.AsyncClient", return_value=mock_client),
+            patch(
+                "registry.services.webhook_service.shared_plain_async_client",
+                return_value=mock_client,
+            ),
         ):
             mock_settings.registration_webhook_url = "https://example.com/webhook"
             mock_settings.registration_webhook_auth_token = None
@@ -131,7 +134,10 @@ class TestSendRegistrationWebhook:
 
         with (
             patch("registry.services.webhook_service.settings") as mock_settings,
-            patch("registry.services.webhook_service.httpx.AsyncClient", return_value=mock_client),
+            patch(
+                "registry.services.webhook_service.shared_plain_async_client",
+                return_value=mock_client,
+            ),
         ):
             mock_settings.registration_webhook_url = "https://example.com/webhook"
             mock_settings.registration_webhook_auth_token = None
@@ -162,7 +168,10 @@ class TestSendRegistrationWebhook:
 
         with (
             patch("registry.services.webhook_service.settings") as mock_settings,
-            patch("registry.services.webhook_service.httpx.AsyncClient", return_value=mock_client),
+            patch(
+                "registry.services.webhook_service.shared_plain_async_client",
+                return_value=mock_client,
+            ),
         ):
             mock_settings.registration_webhook_url = "https://example.com/webhook"
             mock_settings.registration_webhook_auth_token = None
@@ -186,7 +195,10 @@ class TestSendRegistrationWebhook:
 
         with (
             patch("registry.services.webhook_service.settings") as mock_settings,
-            patch("registry.services.webhook_service.httpx.AsyncClient", return_value=mock_client),
+            patch(
+                "registry.services.webhook_service.shared_plain_async_client",
+                return_value=mock_client,
+            ),
         ):
             mock_settings.registration_webhook_url = "https://example.com/webhook"
             mock_settings.registration_webhook_auth_token = None
@@ -206,7 +218,7 @@ class TestSendRegistrationWebhook:
         with patch("registry.services.webhook_service.settings") as mock_settings:
             mock_settings.registration_webhook_url = None
 
-            with patch("registry.services.webhook_service.httpx.AsyncClient") as mock_async:
+            with patch("registry.services.webhook_service.shared_plain_async_client") as mock_async:
                 await send_registration_webhook(
                     event_type="registration",
                     registration_type="server",
@@ -221,7 +233,7 @@ class TestSendRegistrationWebhook:
         with patch("registry.services.webhook_service.settings") as mock_settings:
             mock_settings.registration_webhook_url = ""
 
-            with patch("registry.services.webhook_service.httpx.AsyncClient") as mock_async:
+            with patch("registry.services.webhook_service.shared_plain_async_client") as mock_async:
                 await send_registration_webhook(
                     event_type="registration",
                     registration_type="server",
@@ -243,7 +255,10 @@ class TestSendRegistrationWebhook:
 
         with (
             patch("registry.services.webhook_service.settings") as mock_settings,
-            patch("registry.services.webhook_service.httpx.AsyncClient", return_value=mock_client),
+            patch(
+                "registry.services.webhook_service.shared_plain_async_client",
+                return_value=mock_client,
+            ),
             caplog.at_level(logging.WARNING, logger="registry.services.webhook_service"),
         ):
             mock_settings.registration_webhook_url = "http://example.com/webhook"
@@ -269,7 +284,7 @@ class TestSendRegistrationWebhook:
         ):
             mock_settings.registration_webhook_url = "ftp://example.com/webhook"
 
-            with patch("registry.services.webhook_service.httpx.AsyncClient") as mock_async:
+            with patch("registry.services.webhook_service.shared_plain_async_client") as mock_async:
                 await send_registration_webhook(
                     event_type="registration",
                     registration_type="server",
@@ -303,7 +318,7 @@ class TestSendRegistrationWebhook:
 
         captured_payload = {}
 
-        async def _capture_post(url, content, headers):
+        async def _capture_post(url, content, headers, timeout):
             import json as _json
 
             captured_payload.update(_json.loads(content))
@@ -319,11 +334,10 @@ class TestSendRegistrationWebhook:
             mock_settings.registration_webhook_signing_secret = None
 
             mock_client = AsyncMock()
-            mock_client.__aenter__.return_value.post = _capture_post
-            mock_client.__aexit__.return_value = None
+            mock_client.post = _capture_post
 
             with patch(
-                "registry.services.webhook_service.httpx.AsyncClient",
+                "registry.services.webhook_service.shared_plain_async_client",
                 return_value=mock_client,
             ):
                 await send_registration_webhook(
@@ -383,7 +397,7 @@ class TestWebhookSigningAndExtraFields:
         with (
             patch("registry.services.webhook_service.settings") as mock_settings,
             patch(
-                "registry.services.webhook_service.httpx.AsyncClient",
+                "registry.services.webhook_service.shared_plain_async_client",
                 return_value=mock_client,
             ),
         ):
@@ -413,7 +427,7 @@ class TestWebhookSigningAndExtraFields:
         with (
             patch("registry.services.webhook_service.settings") as mock_settings,
             patch(
-                "registry.services.webhook_service.httpx.AsyncClient",
+                "registry.services.webhook_service.shared_plain_async_client",
                 return_value=mock_client,
             ),
         ):
@@ -439,7 +453,7 @@ class TestWebhookSigningAndExtraFields:
         with (
             patch("registry.services.webhook_service.settings") as mock_settings,
             patch(
-                "registry.services.webhook_service.httpx.AsyncClient",
+                "registry.services.webhook_service.shared_plain_async_client",
                 return_value=mock_client,
             ),
         ):

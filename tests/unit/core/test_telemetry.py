@@ -463,7 +463,7 @@ class TestSendTelemetry:
         with (
             patch("registry.core.telemetry.settings") as mock_settings,
             patch("registry.core.telemetry._get_or_create_instance_id") as mock_get_id,
-            patch("registry.core.telemetry.httpx.AsyncClient") as mock_client_class,
+            patch("registry.core.telemetry.shared_plain_async_client") as mock_client_class,
         ):
             mock_settings.telemetry_debug = False
             mock_settings.telemetry_endpoint = "https://telemetry.example.com/v1/collect"
@@ -492,7 +492,7 @@ class TestSendTelemetry:
         with (
             patch("registry.core.telemetry.settings") as mock_settings,
             patch("registry.core.telemetry._get_or_create_instance_id") as mock_get_id,
-            patch("registry.core.telemetry.httpx.AsyncClient") as mock_client_class,
+            patch("registry.core.telemetry.shared_plain_async_client") as mock_client_class,
         ):
             mock_settings.telemetry_debug = False
             mock_settings.telemetry_endpoint = "https://telemetry.example.com/v1/collect"
@@ -517,7 +517,7 @@ class TestSendTelemetry:
         with (
             patch("registry.core.telemetry.settings") as mock_settings,
             patch("registry.core.telemetry._get_or_create_instance_id") as mock_get_id,
-            patch("registry.core.telemetry.httpx.AsyncClient") as mock_client_class,
+            patch("registry.core.telemetry.shared_plain_async_client") as mock_client_class,
         ):
             mock_settings.telemetry_debug = True
             mock_get_id.return_value = "test-uuid"
@@ -539,7 +539,7 @@ class TestSendTelemetry:
         with (
             patch("registry.core.telemetry.settings") as mock_settings,
             patch("registry.core.telemetry._get_or_create_instance_id") as mock_get_id,
-            patch("registry.core.telemetry.httpx.AsyncClient") as mock_client_class,
+            patch("registry.core.telemetry.shared_plain_async_client") as mock_client_class,
             patch("registry.core.telemetry.asyncio.sleep") as mock_sleep,
         ):
             mock_settings.telemetry_debug = False

@@ -14,7 +14,11 @@ import secrets
 import string
 from typing import Any
 
-import httpx
+from .url_guard import (
+    AsyncHTTPClient,
+    HTTPStatusError,
+    shared_plain_async_client,
+)
 
 # Configure logging with basicConfig
 logging.basicConfig(
@@ -30,6 +34,13 @@ ENTRA_CLIENT_ID: str = os.environ.get("ENTRA_CLIENT_ID", "")
 ENTRA_CLIENT_SECRET: str = os.environ.get("ENTRA_CLIENT_SECRET", "")
 
 GRAPH_BASE_URL: str = "https://graph.microsoft.com/v1.0"
+
+# Timeout for each admin API request. Passed per request: the pooled egress
+# client is shared, so it carries no per-caller timeout.
+_ADMIN_API_TIMEOUT_SECONDS: float = 10.0
+# Paged listings, service-principal creation and group sync make several calls
+# and kept a longer per-request timeout.
+_ADMIN_API_LONG_TIMEOUT_SECONDS: float = 30.0
 
 
 class EntraAdminError(RuntimeError):
@@ -108,22 +119,25 @@ async def _get_entra_admin_token() -> str:
     }
 
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.post(
-                token_url, data=data, headers={"Content-Type": "application/x-www-form-urlencoded"}
-            )
-            response.raise_for_status()
+        client = shared_plain_async_client()
+        response = await client.post(
+            token_url,
+            data=data,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            timeout=_ADMIN_API_TIMEOUT_SECONDS,
+        )
+        response.raise_for_status()
 
-            token_data = response.json()
-            access_token = token_data.get("access_token")
+        token_data = response.json()
+        access_token = token_data.get("access_token")
 
-            if not access_token:
-                raise EntraAdminError("No access token in Entra ID response")
+        if not access_token:
+            raise EntraAdminError("No access token in Entra ID response")
 
-            logger.info("Successfully obtained Entra ID Graph API admin token")
-            return access_token
+        logger.info("Successfully obtained Entra ID Graph API admin token")
+        return access_token
 
-    except httpx.HTTPStatusError as e:
+    except HTTPStatusError as e:
         logger.error(f"Failed to authenticate with Entra ID: HTTP {e.response.status_code}")
         raise EntraAdminError(
             f"Entra ID authentication failed: HTTP {e.response.status_code}"
@@ -135,36 +149,38 @@ async def _get_entra_admin_token() -> str:
 
 async def _get_default_domain(token: str) -> str:
     """Get the default verified domain for the tenant."""
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.get(
-            f"{GRAPH_BASE_URL}/organization",
-            headers=_auth_headers(token),
-            params={"$select": "verifiedDomains"},
-        )
-        response.raise_for_status()
+    client = shared_plain_async_client()
+    response = await client.get(
+        f"{GRAPH_BASE_URL}/organization",
+        headers=_auth_headers(token),
+        params={"$select": "verifiedDomains"},
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
 
-        data = response.json()
-        orgs = data.get("value", [])
+    data = response.json()
+    orgs = data.get("value", [])
 
-        if orgs:
-            domains = orgs[0].get("verifiedDomains", [])
-            for domain in domains:
-                if domain.get("isDefault"):
-                    return domain.get("name", "")
-            if domains:
-                return domains[0].get("name", "")
+    if orgs:
+        domains = orgs[0].get("verifiedDomains", [])
+        for domain in domains:
+            if domain.get("isDefault"):
+                return domain.get("name", "")
+        if domains:
+            return domains[0].get("name", "")
 
-        raise EntraAdminError("Unable to determine default domain for tenant")
+    raise EntraAdminError("Unable to determine default domain for tenant")
 
 
 async def _find_group_id_by_name(
-    client: httpx.AsyncClient, token: str, group_name: str
+    client: AsyncHTTPClient, token: str, group_name: str, timeout: float
 ) -> str | None:
     """Find a group's object ID by display name."""
     response = await client.get(
         f"{GRAPH_BASE_URL}/groups",
         headers=_auth_headers(token),
         params={"$filter": f"displayName eq '{group_name}'", "$select": "id"},
+        timeout=timeout,
     )
     response.raise_for_status()
 
@@ -177,7 +193,7 @@ async def _find_group_id_by_name(
 
 
 async def _find_user_id(
-    client: httpx.AsyncClient, token: str, username_or_email: str
+    client: AsyncHTTPClient, token: str, username_or_email: str, timeout: float
 ) -> str | None:
     """Find a user's object ID by userPrincipalName or email.
 
@@ -197,6 +213,7 @@ async def _find_user_id(
             "$filter": f"userPrincipalName eq '{username_or_email}'",
             "$select": "id",
         },
+        timeout=timeout,
     )
     if response.status_code == 200:
         data = response.json()
@@ -212,6 +229,7 @@ async def _find_user_id(
             "$filter": f"mail eq '{username_or_email}'",
             "$select": "id",
         },
+        timeout=timeout,
     )
     if response.status_code == 200:
         data = response.json()
@@ -222,13 +240,16 @@ async def _find_user_id(
     return None
 
 
-async def _get_user_groups(client: httpx.AsyncClient, token: str, user_id: str) -> list[str]:
+async def _get_user_groups(
+    client: AsyncHTTPClient, token: str, user_id: str, timeout: float
+) -> list[str]:
     """Fetch group names for a user in Entra ID."""
     try:
         response = await client.get(
             f"{GRAPH_BASE_URL}/users/{user_id}/memberOf",
             headers=_auth_headers(token),
             params={"$select": "id,displayName"},
+            timeout=timeout,
         )
         response.raise_for_status()
 
@@ -248,10 +269,10 @@ async def _get_user_groups(client: httpx.AsyncClient, token: str, user_id: str) 
 
 
 async def _add_user_to_group_by_name(
-    client: httpx.AsyncClient, token: str, user_id: str, group_name: str
+    client: AsyncHTTPClient, token: str, user_id: str, group_name: str, timeout: float
 ) -> None:
     """Add a user to a group by group display name."""
-    group_id = await _find_group_id_by_name(client, token, group_name)
+    group_id = await _find_group_id_by_name(client, token, group_name, timeout=timeout)
     if not group_id:
         raise EntraAdminError(f"Group '{group_name}' not found")
 
@@ -261,6 +282,7 @@ async def _add_user_to_group_by_name(
         f"{GRAPH_BASE_URL}/groups/{group_id}/members/$ref",
         headers=_auth_headers(token),
         json=payload,
+        timeout=timeout,
     )
 
     # 204 = success, 400 with "already exist" = also acceptable
@@ -271,10 +293,10 @@ async def _add_user_to_group_by_name(
 
 
 async def _remove_user_from_group_by_name(
-    client: httpx.AsyncClient, token: str, user_id: str, group_name: str
+    client: AsyncHTTPClient, token: str, user_id: str, group_name: str, timeout: float
 ) -> None:
     """Remove a user from a group by group display name."""
-    group_id = await _find_group_id_by_name(client, token, group_name)
+    group_id = await _find_group_id_by_name(client, token, group_name, timeout=timeout)
     if not group_id:
         logger.warning(f"Group '{group_name}' not found, skipping removal")
         return
@@ -282,6 +304,7 @@ async def _remove_user_from_group_by_name(
     response = await client.delete(
         f"{GRAPH_BASE_URL}/groups/{group_id}/members/{user_id}/$ref",
         headers=_auth_headers(token),
+        timeout=timeout,
     )
 
     # 204 = success, 404 = user not in group (also acceptable)
@@ -292,7 +315,7 @@ async def _remove_user_from_group_by_name(
 
 
 async def _add_service_principal_to_group(
-    client: httpx.AsyncClient, token: str, sp_id: str, group_name: str
+    client: AsyncHTTPClient, token: str, sp_id: str, group_name: str, timeout: float
 ) -> None:
     """Add a service principal to a group by group display name.
 
@@ -300,7 +323,7 @@ async def _add_service_principal_to_group(
     the service principal may not be immediately available after creation.
     """
     logger.debug(f"Looking up group '{group_name}' for SP assignment")
-    group_id = await _find_group_id_by_name(client, token, group_name)
+    group_id = await _find_group_id_by_name(client, token, group_name, timeout=timeout)
     if not group_id:
         logger.warning(f"Group '{group_name}' not found in Entra ID, skipping assignment")
         return
@@ -318,6 +341,7 @@ async def _add_service_principal_to_group(
             f"{GRAPH_BASE_URL}/groups/{group_id}/members/$ref",
             headers=_auth_headers(token),
             json=payload,
+            timeout=timeout,
         )
 
         # 204 = success, 400 with "already exist" = also acceptable
@@ -388,47 +412,52 @@ async def list_entra_users(
     """
     admin_token = await _get_entra_admin_token()
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        # Build query parameters
-        params: dict[str, Any] = {
-            "$top": max_results,
-            "$select": "id,displayName,userPrincipalName,mail,givenName,surname,accountEnabled",
+    client = shared_plain_async_client()
+    # Build query parameters
+    params: dict[str, Any] = {
+        "$top": max_results,
+        "$select": "id,displayName,userPrincipalName,mail,givenName,surname,accountEnabled",
+    }
+
+    if search:
+        # Graph API filter syntax
+        params["$filter"] = (
+            f"startswith(displayName,'{search}') or startswith(userPrincipalName,'{search}')"
+        )
+
+    response = await client.get(
+        f"{GRAPH_BASE_URL}/users",
+        headers=_auth_headers(admin_token),
+        params=params,
+        timeout=_ADMIN_API_LONG_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
+
+    data = response.json()
+    users = data.get("value", [])
+
+    # Transform to match Keycloak format
+    result = []
+    for user in users:
+        user_entry = {
+            "id": user.get("id", ""),
+            "username": user.get("userPrincipalName", ""),
+            "email": user.get("mail"),
+            "firstName": user.get("givenName"),
+            "lastName": user.get("surname"),
+            "enabled": user.get("accountEnabled", True),
+            "groups": [],
         }
 
-        if search:
-            # Graph API filter syntax
-            params["$filter"] = (
-                f"startswith(displayName,'{search}') or startswith(userPrincipalName,'{search}')"
+        # Optionally fetch group memberships
+        if include_groups:
+            user_entry["groups"] = await _get_user_groups(
+                client, admin_token, user["id"], timeout=_ADMIN_API_LONG_TIMEOUT_SECONDS
             )
 
-        response = await client.get(
-            f"{GRAPH_BASE_URL}/users", headers=_auth_headers(admin_token), params=params
-        )
-        response.raise_for_status()
+        result.append(user_entry)
 
-        data = response.json()
-        users = data.get("value", [])
-
-        # Transform to match Keycloak format
-        result = []
-        for user in users:
-            user_entry = {
-                "id": user.get("id", ""),
-                "username": user.get("userPrincipalName", ""),
-                "email": user.get("mail"),
-                "firstName": user.get("givenName"),
-                "lastName": user.get("surname"),
-                "enabled": user.get("accountEnabled", True),
-                "groups": [],
-            }
-
-            # Optionally fetch group memberships
-            if include_groups:
-                user_entry["groups"] = await _get_user_groups(client, admin_token, user["id"])
-
-            result.append(user_entry)
-
-        return result
+    return result
 
 
 async def create_entra_human_user(
@@ -476,31 +505,36 @@ async def create_entra_human_user(
         },
     }
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.post(
-            f"{GRAPH_BASE_URL}/users", headers=_auth_headers(admin_token), json=user_payload
+    client = shared_plain_async_client()
+    response = await client.post(
+        f"{GRAPH_BASE_URL}/users",
+        headers=_auth_headers(admin_token),
+        json=user_payload,
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
+    )
+
+    if response.status_code == 409:
+        raise EntraAdminError(f"User '{username}' already exists")
+
+    response.raise_for_status()
+    user_data = response.json()
+
+    # Add user to groups
+    user_id = user_data["id"]
+    for group_name in groups:
+        await _add_user_to_group_by_name(
+            client, admin_token, user_id, group_name, timeout=_ADMIN_API_TIMEOUT_SECONDS
         )
 
-        if response.status_code == 409:
-            raise EntraAdminError(f"User '{username}' already exists")
-
-        response.raise_for_status()
-        user_data = response.json()
-
-        # Add user to groups
-        user_id = user_data["id"]
-        for group_name in groups:
-            await _add_user_to_group_by_name(client, admin_token, user_id, group_name)
-
-        return {
-            "id": user_data.get("id"),
-            "username": user_data.get("userPrincipalName"),
-            "email": user_data.get("mail"),
-            "firstName": user_data.get("givenName"),
-            "lastName": user_data.get("surname"),
-            "enabled": user_data.get("accountEnabled", True),
-            "groups": groups,
-        }
+    return {
+        "id": user_data.get("id"),
+        "username": user_data.get("userPrincipalName"),
+        "email": user_data.get("mail"),
+        "firstName": user_data.get("givenName"),
+        "lastName": user_data.get("surname"),
+        "enabled": user_data.get("accountEnabled", True),
+        "groups": groups,
+    }
 
 
 async def delete_entra_user(username_or_id: str) -> bool:
@@ -515,19 +549,21 @@ async def delete_entra_user(username_or_id: str) -> bool:
     """
     admin_token = await _get_entra_admin_token()
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.delete(
-            f"{GRAPH_BASE_URL}/users/{username_or_id}", headers=_auth_headers(admin_token)
-        )
+    client = shared_plain_async_client()
+    response = await client.delete(
+        f"{GRAPH_BASE_URL}/users/{username_or_id}",
+        headers=_auth_headers(admin_token),
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
+    )
 
-        if response.status_code == 404:
-            raise EntraAdminError(f"User '{username_or_id}' not found")
+    if response.status_code == 404:
+        raise EntraAdminError(f"User '{username_or_id}' not found")
 
-        if response.status_code != 204:
-            raise EntraAdminError(f"Failed to delete user (HTTP {response.status_code})")
+    if response.status_code != 204:
+        raise EntraAdminError(f"Failed to delete user (HTTP {response.status_code})")
 
-        logger.info(f"Deleted Entra ID user: {username_or_id}")
-        return True
+    logger.info(f"Deleted Entra ID user: {username_or_id}")
+    return True
 
 
 # ==================== GROUP MANAGEMENT ====================
@@ -559,35 +595,36 @@ async def list_entra_groups() -> list[dict[str, Any]]:
             IDP_GROUP_FILTER_PREFIXES,
         )
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.get(
-            f"{GRAPH_BASE_URL}/groups",
-            headers=_auth_headers(admin_token),
-            params=params,
-        )
-        response.raise_for_status()
+    client = shared_plain_async_client()
+    response = await client.get(
+        f"{GRAPH_BASE_URL}/groups",
+        headers=_auth_headers(admin_token),
+        params=params,
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
 
-        data = response.json()
-        groups = data.get("value", [])
+    data = response.json()
+    groups = data.get("value", [])
 
-        logger.info(
-            "Retrieved %d groups from Entra ID%s",
-            len(groups),
-            f" (prefix filter: {IDP_GROUP_FILTER_PREFIXES})" if IDP_GROUP_FILTER_PREFIXES else "",
-        )
+    logger.info(
+        "Retrieved %d groups from Entra ID%s",
+        len(groups),
+        f" (prefix filter: {IDP_GROUP_FILTER_PREFIXES})" if IDP_GROUP_FILTER_PREFIXES else "",
+    )
 
-        return [
-            {
-                "id": g.get("id", ""),
-                "name": g.get("displayName", ""),
-                "path": f"/{g.get('displayName', '')}",  # Emulate Keycloak path format
-                "attributes": {
-                    "description": [g.get("description", "")],
-                    "securityEnabled": g.get("securityEnabled", True),
-                },
-            }
-            for g in groups
-        ]
+    return [
+        {
+            "id": g.get("id", ""),
+            "name": g.get("displayName", ""),
+            "path": f"/{g.get('displayName', '')}",  # Emulate Keycloak path format
+            "attributes": {
+                "description": [g.get("description", "")],
+                "securityEnabled": g.get("securityEnabled", True),
+            },
+        }
+        for g in groups
+    ]
 
 
 async def create_entra_group(group_name: str, description: str = "") -> dict[str, Any]:
@@ -611,29 +648,32 @@ async def create_entra_group(group_name: str, description: str = "") -> dict[str
         "securityEnabled": True,
     }
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.post(
-            f"{GRAPH_BASE_URL}/groups", headers=_auth_headers(admin_token), json=group_payload
-        )
+    client = shared_plain_async_client()
+    response = await client.post(
+        f"{GRAPH_BASE_URL}/groups",
+        headers=_auth_headers(admin_token),
+        json=group_payload,
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
+    )
 
-        if response.status_code == 400:
-            error_data = response.json()
-            error_msg = error_data.get("error", {}).get("message", "")
-            if "already exists" in error_msg.lower():
-                raise EntraAdminError(f"Group '{group_name}' already exists")
-            raise EntraAdminError(f"Failed to create group: {error_msg}")
+    if response.status_code == 400:
+        error_data = response.json()
+        error_msg = error_data.get("error", {}).get("message", "")
+        if "already exists" in error_msg.lower():
+            raise EntraAdminError(f"Group '{group_name}' already exists")
+        raise EntraAdminError(f"Failed to create group: {error_msg}")
 
-        response.raise_for_status()
-        group_data = response.json()
+    response.raise_for_status()
+    group_data = response.json()
 
-        logger.info(f"Created Entra ID group: {group_name}")
+    logger.info(f"Created Entra ID group: {group_name}")
 
-        return {
-            "id": group_data.get("id", ""),
-            "name": group_data.get("displayName", ""),
-            "path": f"/{group_data.get('displayName', '')}",
-            "attributes": {"description": [description]},
-        }
+    return {
+        "id": group_data.get("id", ""),
+        "name": group_data.get("displayName", ""),
+        "path": f"/{group_data.get('displayName', '')}",
+        "attributes": {"description": [description]},
+    }
 
 
 async def delete_entra_group(group_name_or_id: str) -> bool:
@@ -648,26 +688,30 @@ async def delete_entra_group(group_name_or_id: str) -> bool:
     """
     admin_token = await _get_entra_admin_token()
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        # If it looks like a name (not a GUID), find the group ID first
-        group_id = group_name_or_id
-        if not _is_guid(group_name_or_id):
-            group_id = await _find_group_id_by_name(client, admin_token, group_name_or_id)
-            if not group_id:
-                raise EntraAdminError(f"Group '{group_name_or_id}' not found")
-
-        response = await client.delete(
-            f"{GRAPH_BASE_URL}/groups/{group_id}", headers=_auth_headers(admin_token)
+    client = shared_plain_async_client()
+    # If it looks like a name (not a GUID), find the group ID first
+    group_id = group_name_or_id
+    if not _is_guid(group_name_or_id):
+        group_id = await _find_group_id_by_name(
+            client, admin_token, group_name_or_id, timeout=_ADMIN_API_TIMEOUT_SECONDS
         )
-
-        if response.status_code == 404:
+        if not group_id:
             raise EntraAdminError(f"Group '{group_name_or_id}' not found")
 
-        if response.status_code != 204:
-            raise EntraAdminError(f"Failed to delete group (HTTP {response.status_code})")
+    response = await client.delete(
+        f"{GRAPH_BASE_URL}/groups/{group_id}",
+        headers=_auth_headers(admin_token),
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
+    )
 
-        logger.info(f"Deleted Entra ID group: {group_name_or_id}")
-        return True
+    if response.status_code == 404:
+        raise EntraAdminError(f"Group '{group_name_or_id}' not found")
+
+    if response.status_code != 204:
+        raise EntraAdminError(f"Failed to delete group (HTTP {response.status_code})")
+
+    logger.info(f"Deleted Entra ID group: {group_name_or_id}")
+    return True
 
 
 async def update_entra_group(
@@ -689,51 +733,55 @@ async def update_entra_group(
     """
     admin_token = await _get_entra_admin_token()
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        # If it looks like a name (not a GUID), find the group ID first
-        group_id = group_name_or_id
-        group_display_name = group_name_or_id
+    client = shared_plain_async_client()
+    # If it looks like a name (not a GUID), find the group ID first
+    group_id = group_name_or_id
+    group_display_name = group_name_or_id
 
-        if not _is_guid(group_name_or_id):
-            found_id = await _find_group_id_by_name(client, admin_token, group_name_or_id)
-            if not found_id:
-                raise EntraAdminError(f"Group '{group_name_or_id}' not found")
-            group_id = found_id
-        else:
-            # If GUID provided, fetch the display name
-            get_response = await client.get(
-                f"{GRAPH_BASE_URL}/groups/{group_id}",
-                headers=_auth_headers(admin_token),
-                params={"$select": "displayName"},
-            )
-            if get_response.status_code == 404:
-                raise EntraAdminError(f"Group '{group_name_or_id}' not found")
-            get_response.raise_for_status()
-            group_data = get_response.json()
-            group_display_name = group_data.get("displayName", group_name_or_id)
-
-        # Update group description via PATCH request
-        update_payload = {"description": description}
-
-        response = await client.patch(
+    if not _is_guid(group_name_or_id):
+        found_id = await _find_group_id_by_name(
+            client, admin_token, group_name_or_id, timeout=_ADMIN_API_TIMEOUT_SECONDS
+        )
+        if not found_id:
+            raise EntraAdminError(f"Group '{group_name_or_id}' not found")
+        group_id = found_id
+    else:
+        # If GUID provided, fetch the display name
+        get_response = await client.get(
             f"{GRAPH_BASE_URL}/groups/{group_id}",
             headers=_auth_headers(admin_token),
-            json=update_payload,
+            params={"$select": "displayName"},
+            timeout=_ADMIN_API_TIMEOUT_SECONDS,
         )
-
-        if response.status_code == 404:
+        if get_response.status_code == 404:
             raise EntraAdminError(f"Group '{group_name_or_id}' not found")
+        get_response.raise_for_status()
+        group_data = get_response.json()
+        group_display_name = group_data.get("displayName", group_name_or_id)
 
-        if response.status_code != 204:
-            raise EntraAdminError(f"Failed to update group (HTTP {response.status_code})")
+    # Update group description via PATCH request
+    update_payload = {"description": description}
 
-        logger.info(f"Updated Entra ID group: {group_display_name}")
+    response = await client.patch(
+        f"{GRAPH_BASE_URL}/groups/{group_id}",
+        headers=_auth_headers(admin_token),
+        json=update_payload,
+        timeout=_ADMIN_API_TIMEOUT_SECONDS,
+    )
 
-        return {
-            "id": group_id,
-            "name": group_display_name,
-            "description": description,
-        }
+    if response.status_code == 404:
+        raise EntraAdminError(f"Group '{group_name_or_id}' not found")
+
+    if response.status_code != 204:
+        raise EntraAdminError(f"Failed to update group (HTTP {response.status_code})")
+
+    logger.info(f"Updated Entra ID group: {group_display_name}")
+
+    return {
+        "id": group_id,
+        "name": group_display_name,
+        "description": description,
+    }
 
 
 # ==================== SERVICE PRINCIPAL (M2M) MANAGEMENT ====================
@@ -761,141 +809,147 @@ async def create_service_principal_client(
     """
     admin_token = await _get_entra_admin_token()
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        # 1. Create App Registration
-        app_payload = {
-            "displayName": client_id_name,
-            "description": description or f"Service account for {client_id_name}",
-            "signInAudience": "AzureADMyOrg",
-            "api": {"requestedAccessTokenVersion": 2},
-        }
+    client = shared_plain_async_client()
+    # 1. Create App Registration
+    app_payload = {
+        "displayName": client_id_name,
+        "description": description or f"Service account for {client_id_name}",
+        "signInAudience": "AzureADMyOrg",
+        "api": {"requestedAccessTokenVersion": 2},
+    }
 
-        app_response = await client.post(
-            f"{GRAPH_BASE_URL}/applications", headers=_auth_headers(admin_token), json=app_payload
+    app_response = await client.post(
+        f"{GRAPH_BASE_URL}/applications",
+        headers=_auth_headers(admin_token),
+        json=app_payload,
+        timeout=_ADMIN_API_LONG_TIMEOUT_SECONDS,
+    )
+
+    if app_response.status_code == 400:
+        error_data = app_response.json()
+        error_msg = error_data.get("error", {}).get("message", "")
+        raise EntraAdminError(f"Failed to create app registration: {error_msg}")
+
+    app_response.raise_for_status()
+    app_data = app_response.json()
+
+    app_id = app_data["appId"]  # This is the client_id
+    app_object_id = app_data["id"]  # Object ID for managing the app
+
+    # 2. Create Service Principal for the app (with retry for eventual consistency)
+    sp_payload = {"appId": app_id}
+    sp_max_retries = 5
+    sp_retry_delay = 2.0
+    sp_object_id = None
+
+    for sp_attempt in range(sp_max_retries):
+        sp_response = await client.post(
+            f"{GRAPH_BASE_URL}/servicePrincipals",
+            headers=_auth_headers(admin_token),
+            json=sp_payload,
+            timeout=_ADMIN_API_LONG_TIMEOUT_SECONDS,
         )
 
-        if app_response.status_code == 400:
-            error_data = app_response.json()
+        if sp_response.status_code in (200, 201):
+            sp_data = sp_response.json()
+            sp_object_id = sp_data["id"]
+            logger.info(f"Created service principal: {sp_object_id}")
+            break
+
+        if sp_response.status_code == 400:
+            error_data = sp_response.json()
             error_msg = error_data.get("error", {}).get("message", "")
-            raise EntraAdminError(f"Failed to create app registration: {error_msg}")
 
-        app_response.raise_for_status()
-        app_data = app_response.json()
+            # Check if it's an eventual consistency issue
+            if "does not reference a valid application object" in error_msg:
+                if sp_attempt < sp_max_retries - 1:
+                    logger.warning(
+                        f"App not yet propagated for SP creation "
+                        f"(attempt {sp_attempt + 1}/{sp_max_retries}), "
+                        f"retrying in {sp_retry_delay}s..."
+                    )
+                    await asyncio.sleep(sp_retry_delay)
+                    sp_retry_delay *= 1.5
+                    continue
 
-        app_id = app_data["appId"]  # This is the client_id
-        app_object_id = app_data["id"]  # Object ID for managing the app
-
-        # 2. Create Service Principal for the app (with retry for eventual consistency)
-        sp_payload = {"appId": app_id}
-        sp_max_retries = 5
-        sp_retry_delay = 2.0
-        sp_object_id = None
-
-        for sp_attempt in range(sp_max_retries):
-            sp_response = await client.post(
+            # Check if SP already exists
+            logger.warning(f"Service principal creation returned 400: {error_msg}")
+            find_sp_response = await client.get(
                 f"{GRAPH_BASE_URL}/servicePrincipals",
                 headers=_auth_headers(admin_token),
-                json=sp_payload,
+                params={"$filter": f"appId eq '{app_id}'"},
+                timeout=_ADMIN_API_LONG_TIMEOUT_SECONDS,
             )
+            find_sp_response.raise_for_status()
+            find_sp_data = find_sp_response.json()
+            existing_sps = find_sp_data.get("value", [])
 
-            if sp_response.status_code in (200, 201):
-                sp_data = sp_response.json()
-                sp_object_id = sp_data["id"]
-                logger.info(f"Created service principal: {sp_object_id}")
+            if existing_sps:
+                sp_object_id = existing_sps[0]["id"]
+                logger.info(f"Found existing service principal: {sp_object_id}")
                 break
 
-            if sp_response.status_code == 400:
-                error_data = sp_response.json()
-                error_msg = error_data.get("error", {}).get("message", "")
+            raise EntraAdminError(f"Failed to create service principal: {error_msg}")
 
-                # Check if it's an eventual consistency issue
-                if "does not reference a valid application object" in error_msg:
-                    if sp_attempt < sp_max_retries - 1:
-                        logger.warning(
-                            f"App not yet propagated for SP creation "
-                            f"(attempt {sp_attempt + 1}/{sp_max_retries}), "
-                            f"retrying in {sp_retry_delay}s..."
-                        )
-                        await asyncio.sleep(sp_retry_delay)
-                        sp_retry_delay *= 1.5
-                        continue
+        sp_response.raise_for_status()
 
-                # Check if SP already exists
-                logger.warning(f"Service principal creation returned 400: {error_msg}")
-                find_sp_response = await client.get(
-                    f"{GRAPH_BASE_URL}/servicePrincipals",
-                    headers=_auth_headers(admin_token),
-                    params={"$filter": f"appId eq '{app_id}'"},
-                )
-                find_sp_response.raise_for_status()
-                find_sp_data = find_sp_response.json()
-                existing_sps = find_sp_data.get("value", [])
+    if not sp_object_id:
+        raise EntraAdminError(f"Failed to create service principal after {sp_max_retries} retries")
 
-                if existing_sps:
-                    sp_object_id = existing_sps[0]["id"]
-                    logger.info(f"Found existing service principal: {sp_object_id}")
-                    break
-
-                raise EntraAdminError(f"Failed to create service principal: {error_msg}")
-
-            sp_response.raise_for_status()
-
-        if not sp_object_id:
-            raise EntraAdminError(
-                f"Failed to create service principal after {sp_max_retries} retries"
-            )
-
-        # 3. Create client secret (with retry for eventual consistency)
-        secret_payload = {
-            "passwordCredential": {
-                "displayName": f"{client_id_name}-secret",
-                "endDateTime": "2099-12-31T23:59:59Z",  # Long-lived for M2M
-            }
+    # 3. Create client secret (with retry for eventual consistency)
+    secret_payload = {
+        "passwordCredential": {
+            "displayName": f"{client_id_name}-secret",
+            "endDateTime": "2099-12-31T23:59:59Z",  # Long-lived for M2M
         }
+    }
 
-        # Retry logic for eventual consistency in Entra ID
-        max_retries = 3
-        retry_delay = 2.0
-        client_secret = None
+    # Retry logic for eventual consistency in Entra ID
+    max_retries = 3
+    retry_delay = 2.0
+    client_secret = None
 
-        for attempt in range(max_retries):
-            secret_response = await client.post(
-                f"{GRAPH_BASE_URL}/applications/{app_object_id}/addPassword",
-                headers=_auth_headers(admin_token),
-                json=secret_payload,
+    for attempt in range(max_retries):
+        secret_response = await client.post(
+            f"{GRAPH_BASE_URL}/applications/{app_object_id}/addPassword",
+            headers=_auth_headers(admin_token),
+            json=secret_payload,
+            timeout=_ADMIN_API_LONG_TIMEOUT_SECONDS,
+        )
+
+        if secret_response.status_code == 200:
+            secret_data = secret_response.json()
+            client_secret = secret_data["secretText"]
+            break
+        elif secret_response.status_code == 404 and attempt < max_retries - 1:
+            # App not yet available due to eventual consistency
+            logger.warning(
+                f"App not ready for password creation (attempt {attempt + 1}/{max_retries}), "
+                f"retrying in {retry_delay}s..."
             )
+            await asyncio.sleep(retry_delay)
+            retry_delay *= 2  # Exponential backoff
+        else:
+            secret_response.raise_for_status()
 
-            if secret_response.status_code == 200:
-                secret_data = secret_response.json()
-                client_secret = secret_data["secretText"]
-                break
-            elif secret_response.status_code == 404 and attempt < max_retries - 1:
-                # App not yet available due to eventual consistency
-                logger.warning(
-                    f"App not ready for password creation (attempt {attempt + 1}/{max_retries}), "
-                    f"retrying in {retry_delay}s..."
-                )
-                await asyncio.sleep(retry_delay)
-                retry_delay *= 2  # Exponential backoff
-            else:
-                secret_response.raise_for_status()
+    if not client_secret:
+        raise EntraAdminError("Failed to create client secret after retries")
 
-        if not client_secret:
-            raise EntraAdminError("Failed to create client secret after retries")
+    # 4. Add service principal to groups
+    for group_name in group_names:
+        await _add_service_principal_to_group(
+            client, admin_token, sp_object_id, group_name, timeout=_ADMIN_API_LONG_TIMEOUT_SECONDS
+        )
 
-        # 4. Add service principal to groups
-        for group_name in group_names:
-            await _add_service_principal_to_group(client, admin_token, sp_object_id, group_name)
+    logger.info(f"Created Entra ID service principal: {client_id_name}")
 
-        logger.info(f"Created Entra ID service principal: {client_id_name}")
-
-        return {
-            "client_id": app_id,
-            "client_uuid": app_object_id,
-            "service_principal_id": sp_object_id,
-            "client_secret": client_secret,
-            "groups": group_names,
-        }
+    return {
+        "client_id": app_id,
+        "client_uuid": app_object_id,
+        "service_principal_id": sp_object_id,
+        "client_secret": client_secret,
+        "groups": group_names,
+    }
 
 
 async def update_entra_user_groups(
@@ -920,58 +974,69 @@ async def update_entra_user_groups(
     """
     admin_token = await _get_entra_admin_token()
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        # Try to find as a regular user first
-        user_id = await _find_user_id(client, admin_token, username_or_id)
-        is_service_principal = False
+    client = shared_plain_async_client()
+    # Try to find as a regular user first
+    user_id = await _find_user_id(
+        client, admin_token, username_or_id, timeout=_ADMIN_API_LONG_TIMEOUT_SECONDS
+    )
+    is_service_principal = False
 
-        if not user_id:
-            # Try to find as a service principal by display name
-            sp_response = await client.get(
-                f"{GRAPH_BASE_URL}/servicePrincipals",
-                headers=_auth_headers(admin_token),
-                params={"$filter": f"displayName eq '{username_or_id}'"},
+    if not user_id:
+        # Try to find as a service principal by display name
+        sp_response = await client.get(
+            f"{GRAPH_BASE_URL}/servicePrincipals",
+            headers=_auth_headers(admin_token),
+            params={"$filter": f"displayName eq '{username_or_id}'"},
+            timeout=_ADMIN_API_LONG_TIMEOUT_SECONDS,
+        )
+        if sp_response.status_code == 200:
+            sp_data = sp_response.json()
+            sp_list = sp_data.get("value", [])
+            if sp_list:
+                user_id = sp_list[0].get("id")
+                is_service_principal = True
+
+    if not user_id:
+        raise EntraAdminError(f"User or service principal '{username_or_id}' not found")
+
+    # Get current groups
+    current_groups_data = await _get_user_groups(
+        client, admin_token, user_id, timeout=_ADMIN_API_LONG_TIMEOUT_SECONDS
+    )
+    current_groups = set(current_groups_data)
+    desired_groups = set(groups)
+
+    # Calculate diff
+    groups_to_add = desired_groups - current_groups
+    groups_to_remove = current_groups - desired_groups
+
+    # Apply changes
+    for group_name in groups_to_add:
+        if is_service_principal:
+            await _add_service_principal_to_group(
+                client, admin_token, user_id, group_name, timeout=_ADMIN_API_LONG_TIMEOUT_SECONDS
             )
-            if sp_response.status_code == 200:
-                sp_data = sp_response.json()
-                sp_list = sp_data.get("value", [])
-                if sp_list:
-                    user_id = sp_list[0].get("id")
-                    is_service_principal = True
+        else:
+            await _add_user_to_group_by_name(
+                client, admin_token, user_id, group_name, timeout=_ADMIN_API_LONG_TIMEOUT_SECONDS
+            )
 
-        if not user_id:
-            raise EntraAdminError(f"User or service principal '{username_or_id}' not found")
-
-        # Get current groups
-        current_groups_data = await _get_user_groups(client, admin_token, user_id)
-        current_groups = set(current_groups_data)
-        desired_groups = set(groups)
-
-        # Calculate diff
-        groups_to_add = desired_groups - current_groups
-        groups_to_remove = current_groups - desired_groups
-
-        # Apply changes
-        for group_name in groups_to_add:
-            if is_service_principal:
-                await _add_service_principal_to_group(client, admin_token, user_id, group_name)
-            else:
-                await _add_user_to_group_by_name(client, admin_token, user_id, group_name)
-
-        for group_name in groups_to_remove:
-            await _remove_user_from_group_by_name(client, admin_token, user_id, group_name)
-
-        logger.info(
-            "Updated groups for %s '%s': added=%s, removed=%s",
-            "service principal" if is_service_principal else "user",
-            username_or_id,
-            list(groups_to_add),
-            list(groups_to_remove),
+    for group_name in groups_to_remove:
+        await _remove_user_from_group_by_name(
+            client, admin_token, user_id, group_name, timeout=_ADMIN_API_LONG_TIMEOUT_SECONDS
         )
 
-        return {
-            "username": username_or_id,
-            "groups": list(desired_groups),
-            "added": list(groups_to_add),
-            "removed": list(groups_to_remove),
-        }
+    logger.info(
+        "Updated groups for %s '%s': added=%s, removed=%s",
+        "service principal" if is_service_principal else "user",
+        username_or_id,
+        list(groups_to_add),
+        list(groups_to_remove),
+    )
+
+    return {
+        "username": username_or_id,
+        "groups": list(desired_groups),
+        "added": list(groups_to_add),
+        "removed": list(groups_to_remove),
+    }

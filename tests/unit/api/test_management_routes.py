@@ -679,6 +679,56 @@ class TestManagementUpdateUserGroupsSafety:
             for call in mock_audit.call_args_list
         )
 
+    def _patch_group_update_path(self):
+        mock_collection = MagicMock()
+        mock_collection.find_one = AsyncMock(return_value=None)
+        mock_db = MagicMock()
+        mock_db.__getitem__.return_value = mock_collection
+        return (
+            patch(
+                "registry.api.management_routes.admin_safety.would_remove_last_admin_via_groups",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "registry.api.management_routes.get_documentdb_client",
+                new=AsyncMock(return_value=mock_db),
+            ),
+        )
+
+    def test_missing_idp_group_gets_the_local_only_hint(self, test_client_admin):
+        client, mock_iam = test_client_admin
+        mock_iam.update_user_groups = AsyncMock(side_effect=ValueError("Group 'ops' not found"))
+        last_admin, documentdb = self._patch_group_update_path()
+        with last_admin, documentdb:
+            response = client.patch(
+                "/api/management/iam/users/alice/groups", json={"groups": ["ops"]}
+            )
+
+        assert response.status_code == 400
+        assert "local-only group" in response.json()["detail"]
+
+    def test_an_idp_404_on_a_groups_url_is_not_reported_as_a_local_only_group(
+        self, test_client_admin
+    ):
+        import httpx
+
+        request = httpx.Request("DELETE", "https://dev.okta.com/api/v1/groups/g1/users/u1")
+        error = httpx.HTTPStatusError(
+            "Client error '404 Not Found' for url 'https://dev.okta.com/api/v1/groups/g1/users/u1'",
+            request=request,
+            response=httpx.Response(404, request=request),
+        )
+        client, mock_iam = test_client_admin
+        mock_iam.update_user_groups = AsyncMock(side_effect=error)
+        last_admin, documentdb = self._patch_group_update_path()
+        with last_admin, documentdb:
+            response = client.patch(
+                "/api/management/iam/users/alice/groups", json={"groups": ["ops"]}
+            )
+
+        assert "local-only group" not in response.json()["detail"]
+        assert "dev.okta.com" not in response.json()["detail"]
+
     def test_group_update_no_audit_for_non_admin_grant(self, test_client_admin):
         """A non-admin group change does NOT emit the admin-grant event."""
         client, mock_iam = test_client_admin

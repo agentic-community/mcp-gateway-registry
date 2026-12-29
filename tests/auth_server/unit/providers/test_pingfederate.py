@@ -3,9 +3,9 @@
 import time
 from unittest.mock import MagicMock, patch
 
+import httpx
 import jwt as pyjwt
 import pytest
-import requests
 
 from auth_server.providers.pingfederate import PingFederateProvider
 
@@ -175,7 +175,7 @@ class TestPingFederateFactory:
 class TestPingFederateDiscovery:
     """Tests for OpenID Connect discovery."""
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_discovery_fetches_and_caches(self, mock_get):
         """Test discovery document is fetched and cached."""
         mock_response = MagicMock()
@@ -188,9 +188,9 @@ class TestPingFederateDiscovery:
 
         assert config["issuer"] == "https://pf.example.com"
         assert config["token_endpoint"] == "https://pf.example.com/as/token.oauth2"
-        mock_get.assert_called_once_with(provider.config_url, timeout=10)
+        mock_get.assert_called_once_with(provider.config_url)
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_discovery_uses_cache(self, mock_get):
         """Test subsequent calls use cached discovery doc."""
         mock_response = MagicMock()
@@ -205,7 +205,7 @@ class TestPingFederateDiscovery:
         # Should only fetch once: the discovery document is cached
         assert mock_get.call_count == 1
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_discovery_cache_shared_across_instances(self, mock_get):
         """A new provider per request reuses the cached discovery doc (issue #2012)."""
         mock_response = MagicMock()
@@ -218,7 +218,7 @@ class TestPingFederateDiscovery:
 
         assert mock_get.call_count == 1
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_discovery_caller_edit_does_not_change_cache(self, mock_get):
         """Editing a returned discovery doc cannot leak into later requests."""
         mock_response = MagicMock()
@@ -231,13 +231,13 @@ class TestPingFederateDiscovery:
 
         assert config["issuer"] == "https://pf.example.com"
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_discovery_failure_is_not_cached(self, mock_get):
         """A failed discovery fetch is retried on the next call."""
         mock_response = MagicMock()
         mock_response.json.return_value = MOCK_DISCOVERY_DOC
         mock_response.raise_for_status.return_value = None
-        mock_get.side_effect = [requests.ConnectionError("down"), mock_response]
+        mock_get.side_effect = [httpx.ConnectError("down"), mock_response]
 
         with pytest.raises(ValueError):
             _create_provider()._get_openid_configuration()
@@ -245,16 +245,16 @@ class TestPingFederateDiscovery:
 
         assert config["issuer"] == "https://pf.example.com"
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_discovery_failure_raises(self, mock_get):
         """Test discovery fetch failure raises ValueError."""
-        mock_get.side_effect = requests.ConnectionError("Connection refused")
+        mock_get.side_effect = httpx.ConnectError("Connection refused")
 
         provider = _create_provider()
         with pytest.raises(ValueError, match="OpenID configuration retrieval failed"):
             provider._get_openid_configuration()
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_endpoint_properties_resolve_from_discovery(self, mock_get):
         """Test endpoint properties use discovery document."""
         mock_response = MagicMock()
@@ -268,7 +268,7 @@ class TestPingFederateDiscovery:
         assert provider.auth_url == "https://pf.example.com/as/authorization.oauth2"
         assert provider.issuer == "https://pf.example.com"
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_logout_url_raises_when_endpoint_missing(self, mock_get):
         """Test logout_url raises when end_session_endpoint not in discovery."""
         discovery_no_logout = {**MOCK_DISCOVERY_DOC}
@@ -283,7 +283,7 @@ class TestPingFederateDiscovery:
         with pytest.raises(ValueError, match="end_session_endpoint"):
             _ = provider.logout_url
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_userinfo_url_raises_when_endpoint_missing(self, mock_get):
         """Test userinfo_url raises when userinfo_endpoint not in discovery."""
         discovery_no_userinfo = {**MOCK_DISCOVERY_DOC}
@@ -307,7 +307,7 @@ class TestPingFederateDiscovery:
 class TestPingFederateJWKS:
     """Tests for JWKS retrieval and caching."""
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_get_jwks_success(self, mock_get):
         """Test successful JWKS retrieval."""
         mock_jwks = {"keys": [{"kid": "key1", "kty": "RSA"}]}
@@ -328,7 +328,7 @@ class TestPingFederateJWKS:
 
         assert result == mock_jwks
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_get_jwks_caches_for_ttl(self, mock_get):
         """Test JWKS cache returns cached data within TTL."""
         mock_jwks = {"keys": [{"kid": "key1", "kty": "RSA"}]}
@@ -350,7 +350,7 @@ class TestPingFederateJWKS:
         # Discovery + JWKS = 2 calls total (JWKS cached on second call)
         assert mock_get.call_count == 2
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_get_jwks_cache_expiration(self, mock_get):
         """Test JWKS cache expires after TTL."""
         mock_jwks = {"keys": [{"kid": "key1", "kty": "RSA"}]}
@@ -377,7 +377,7 @@ class TestPingFederateJWKS:
         # Should fetch JWKS twice (cache expired)
         assert mock_get.call_count >= 2
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_get_jwks_falls_back_to_stale_cache_on_error(self, mock_get):
         """Test JWKS falls back to stale cache when fetch fails."""
         mock_jwks = {"keys": [{"kid": "key1", "kty": "RSA"}]}
@@ -395,7 +395,7 @@ class TestPingFederateJWKS:
             result = provider.get_jwks()
             assert result == mock_jwks  # Falls back to stale cache
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_get_jwks_no_cache_raises(self, mock_get):
         """Test JWKS raises when no cache available and fetch fails."""
         provider = _create_provider()
@@ -415,7 +415,7 @@ class TestPingFederateJWKS:
 class TestPingFederateTokenValidation:
     """Tests for token validation."""
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_validate_token_happy_path(self, mock_get):
         """Test successful token validation."""
         from cryptography.hazmat.primitives.asymmetric import rsa
@@ -560,7 +560,7 @@ class TestPingFederateTokenValidation:
                 with pytest.raises(ValueError, match="Token has expired"):
                     provider.validate_token(token)
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_validate_token_accepts_client_id_as_aud(self, mock_get):
         """Test token validation accepts client_id as valid audience."""
         import base64
@@ -615,7 +615,7 @@ class TestPingFederateTokenValidation:
 
         assert result["valid"] is True
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_validate_token_accepts_application_id_uri_as_aud(self, mock_get):
         """Test token validation accepts application_id_uri as valid audience."""
         import base64
@@ -670,7 +670,7 @@ class TestPingFederateTokenValidation:
 
         assert result["valid"] is True
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_validate_token_empty_groups_returns_empty_list(self, mock_get):
         """Test token without groups claim returns empty list."""
         import base64
@@ -726,7 +726,7 @@ class TestPingFederateTokenValidation:
         assert result["valid"] is True
         assert result["groups"] == []
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_validate_token_custom_groups_claim_name(self, mock_get):
         """Test token validation uses configured groups_claim name."""
         import base64
@@ -791,8 +791,8 @@ class TestPingFederateTokenValidation:
 class TestPingFederateCodeExchange:
     """Tests for authorization code exchange."""
 
-    @patch("auth_server.providers.pingfederate.requests.post")
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_post")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_exchange_code_for_token_happy(self, mock_get, mock_post):
         """Test successful code exchange."""
         mock_discovery_response = MagicMock()
@@ -820,8 +820,8 @@ class TestPingFederateCodeExchange:
         assert call_kwargs[1]["data"]["grant_type"] == "authorization_code"
         assert call_kwargs[1]["data"]["code"] == "auth-code-123"
 
-    @patch("auth_server.providers.pingfederate.requests.post")
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_post")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_exchange_code_failure_raises(self, mock_get, mock_post):
         """Test code exchange failure raises ValueError."""
         mock_discovery_response = MagicMock()
@@ -829,7 +829,7 @@ class TestPingFederateCodeExchange:
         mock_discovery_response.raise_for_status.return_value = None
         mock_get.return_value = mock_discovery_response
 
-        mock_post.side_effect = requests.ConnectionError("Connection refused")
+        mock_post.side_effect = httpx.ConnectError("Connection refused")
 
         provider = _create_provider()
         with pytest.raises(ValueError, match="Token exchange failed"):
@@ -844,8 +844,8 @@ class TestPingFederateCodeExchange:
 class TestPingFederateM2M:
     """Tests for machine-to-machine token operations."""
 
-    @patch("auth_server.providers.pingfederate.requests.post")
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_post")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_get_m2m_token_happy(self, mock_get, mock_post):
         """Test successful M2M token generation."""
         mock_discovery_response = MagicMock()
@@ -872,8 +872,8 @@ class TestPingFederateM2M:
         assert call_kwargs[1]["data"]["client_id"] == "m2m-app"
         assert call_kwargs[1]["data"]["client_secret"] == "m2m-secret"
 
-    @patch("auth_server.providers.pingfederate.requests.post")
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_post")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_get_m2m_token_uses_override_credentials(self, mock_get, mock_post):
         """Test M2M token generation with override credentials."""
         mock_discovery_response = MagicMock()
@@ -910,7 +910,7 @@ class TestPingFederateM2M:
 class TestPingFederateAuthUrl:
     """Tests for authorization URL generation."""
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_get_auth_url_default_scope(self, mock_get):
         """Test auth URL generation with default scope."""
         mock_response = MagicMock()
@@ -927,7 +927,7 @@ class TestPingFederateAuthUrl:
         assert "state=state123" in url
         assert "scope=openid+email+profile+groups" in url
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_get_auth_url_custom_scope(self, mock_get):
         """Test auth URL generation with custom scope."""
         mock_response = MagicMock()
@@ -944,7 +944,7 @@ class TestPingFederateAuthUrl:
 class TestPingFederateLogout:
     """Tests for logout URL generation."""
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_get_logout_url(self, mock_get):
         """Test logout URL generation."""
         mock_response = MagicMock()
@@ -968,7 +968,7 @@ class TestPingFederateLogout:
 class TestPingFederateMetadata:
     """Tests for authorization server metadata."""
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_authorization_server_metadata_returns_discovery_doc(self, mock_get):
         """Test metadata returns the cached discovery document."""
         mock_response = MagicMock()
@@ -983,7 +983,7 @@ class TestPingFederateMetadata:
         assert metadata["issuer"] == "https://pf.example.com"
         assert metadata["token_endpoint"] == "https://pf.example.com/as/token.oauth2"
 
-    @patch("auth_server.providers.pingfederate.requests.get")
+    @patch("auth_server.providers.pingfederate.PingFederateProvider._http_get")
     def test_get_provider_info(self, mock_get):
         """Test get_provider_info returns expected structure."""
         mock_response = MagicMock()
