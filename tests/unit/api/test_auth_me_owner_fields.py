@@ -70,3 +70,21 @@ class TestAuthMeOwnerFields:
         )
         assert body["owner_id"] is None
         assert body["owner_provider"] is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", ["legacy", "warn", "strict"])
+    async def test_reports_id_match_mode(
+        self,
+        mock_settings,
+        monkeypatch: pytest.MonkeyPatch,
+        mode: str,
+    ):
+        """The profile reports the configured OWNERSHIP_ID_MATCH_MODE."""
+        from registry.auth import ownership
+        from registry.main import get_current_user
+
+        monkeypatch.setattr(ownership.settings, "ownership_id_match_mode", mode)
+        body = await get_current_user(
+            user_context=_context("oauth2", "dana-account-id", "keycloak"),
+        )
+        assert body["id_match_mode"] == mode

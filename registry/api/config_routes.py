@@ -104,6 +104,8 @@ CONFIG_GROUPS: dict[str, dict[str, Any]] = {
             ("tool_filter_audit_log_level", "Tool Filter Audit Log Level", False),
             # Tool access listing (issue #2102)
             ("tool_access_owner_view", "Tool Access Owner View", False),
+            # How records without an owner account id are matched to owners
+            ("ownership_id_match_mode", "Ownership Id Match Mode", False),
             ("internal_token_ttl_seconds", "MCP Proxy Token TTL (seconds)", False),
             ("internal_token_leeway_seconds", "MCP Proxy Token Leeway (seconds)", False),
             ("secret_key", "Secret Key", True),
