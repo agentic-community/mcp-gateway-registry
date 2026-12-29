@@ -90,3 +90,7 @@ class GuardSettings(BaseSettings):
     # only calls third-party APIs, under the ordinary proxy profile.
     openapi_mcp_enabled: bool = False
     openapi_mcp_internal_url: str = "http://openapi-mcp:9876"
+    # Likewise never consulted here: it is read only by the two built-in
+    # exact-identity profiles, which this container never selects. Defined so
+    # the guard finds the attribute it reads rather than falling back.
+    builtin_proxy_allowed_query_params: str = ""

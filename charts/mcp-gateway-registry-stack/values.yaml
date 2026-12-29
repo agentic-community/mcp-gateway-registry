@@ -48,6 +48,21 @@ global:
   # not know fails the sign-in, so test with yours first. Read
   # docs/oauth-discovery-endpoints.md first.
   perServerPrmAllProviders: false
+  # BUILTIN_PROXY_ALLOWED_QUERY_PARAMS for the registry and the auth-server.
+  # The bundled airegistry-tools and openapi-mcp servers are admitted by exact
+  # URL identity, and that comparison includes the query string, so an MCP
+  # client that appends a parameter of its own to every call (commonly
+  # "codemode") is refused. Comma-separated names, case sensitive, plain
+  # unreserved tokens; only the name is matched against this list, and the whole
+  # element has to be readable exactly one way before it is ignored, so one that
+  # contains or decodes to a separator, a control character or whitespace is
+  # refused. Any other parameter still fails the match, and the full query still
+  # reaches the backend. Wins over
+  # registry.app.builtinProxyAllowedQueryParams and
+  # auth-server.app.builtinProxyAllowedQueryParams, which stay for standalone
+  # installs; the stack refuses to render if either is set to a different
+  # value. Empty (default) tolerates no query string at all.
+  builtinProxyAllowedQueryParams: ""
   # Optional service mesh (see the block comment further down near `openbao:`).
   # Under global so the one setting reaches the subcharts and the stack's own
   # mesh templates with no second copy. Only "istio" is implemented today.
