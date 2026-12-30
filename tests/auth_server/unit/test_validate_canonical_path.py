@@ -94,6 +94,20 @@ class TestCanonicalRequestPath:
     def test_missing_or_empty_url_is_root(self, url):
         assert server_module._canonical_request_path(url) == "/"
 
+    @pytest.mark.parametrize(
+        "host",
+        ["gw?x", "gw#x", "gw@x", "gw\\x", "[::1]", "gw:8443"],
+    )
+    def test_host_characters_do_not_hide_the_path(self, host):
+        """nginx 1.26.3 accepts ?, #, @ and \\ in Host and copies them into
+        X-Original-URL. The path must still be the request target after it."""
+        url = f"http://{host}/api/..%2fagent/payroll-agent/?q=/../../api/"
+        assert server_module._canonical_request_path(url) == "/agent/payroll-agent/"
+
+    @pytest.mark.parametrize("url", ["/agent/x/", "gw/agent/x/", "http://gw"])
+    def test_value_without_scheme_and_target_has_no_path(self, url):
+        assert server_module._raw_request_path(url) == ""
+
     def test_query_string_is_not_part_of_the_path(self):
         url = _url("/api/agents?next=/../agent/payroll-agent/")
         assert server_module._canonical_request_path(url) == "/api/agents"
@@ -206,6 +220,19 @@ class TestResolveA2AAgentPath:
     def test_malformed_nginx_route_is_refused(self, asserted):
         with pytest.raises(server_module.HTTPException) as exc_info:
             server_module._resolve_a2a_agent_path(_url("/agent/travel/"), asserted)
+        assert exc_info.value.status_code == 403
+
+    def test_mcp_registration_under_agent_prefix_is_not_an_agent_call(self):
+        """An MCP server may be registered at /agent/...; its nginx location
+        asserts the MCP registration, so the request is handled as MCP."""
+        url = _url("/agent/payroll-agent/tools/mcp")
+        assert server_module._resolve_a2a_agent_path(url, "", nginx_mcp_route=True) is None
+
+    def test_agent_and_mcp_assertions_together_are_refused(self):
+        with pytest.raises(server_module.HTTPException) as exc_info:
+            server_module._resolve_a2a_agent_path(
+                _url("/agent/travel/"), "/travel", nginx_mcp_route=True
+            )
         assert exc_info.value.status_code == 403
 
     def test_missing_url_with_nginx_route_is_refused(self):
@@ -336,6 +363,40 @@ class TestValidateEnforcesAgentInvoke:
             )
         assert response.status_code == 401
         mock_cognito_provider.validate_token.assert_not_called()
+
+    def test_host_with_query_character_still_authorizes_the_agent(
+        self, mock_cognito_provider, mock_scope_repository_with_data
+    ):
+        response, check = _call_validate(
+            mock_cognito_provider,
+            mock_scope_repository_with_data,
+            "http://gw?x/api/..%2fagent/payroll-agent/",
+            {"X-Registered-Agent-Path": "/payroll-agent", "X-Validate-Binding-Secret": _marker()},
+        )
+        assert response.status_code == 403
+        assert check.await_args.args[0] == "/payroll-agent"
+
+    def test_mcp_server_under_agent_prefix_gets_the_mcp_scope_check(
+        self, mock_cognito_provider, mock_scope_repository_with_data
+    ):
+        """With an MCP registration from nginx, the server scope check runs."""
+        server_check = AsyncMock(return_value=False)
+        with patch("auth_server.server.validate_server_tool_access", server_check):
+            response, agent_check = _call_validate(
+                mock_cognito_provider,
+                mock_scope_repository_with_data,
+                _url("/agent/payroll-agent/tools/mcp"),
+                {
+                    "X-Registered-Server-Path": "/agent/payroll-agent/tools",
+                    "X-Registered-Route-Mode": "direct",
+                    "X-Resolved-Upstream": "https://backend.example.com/mcp",
+                    "X-Validate-Binding-Secret": _marker(),
+                },
+            )
+        assert response.status_code == 403
+        agent_check.assert_not_awaited()
+        server_check.assert_awaited()
+        assert server_check.await_args.args[0] == "agent/payroll-agent/tools"
 
     def test_registry_api_call_is_unchanged(
         self, mock_cognito_provider, mock_scope_repository_with_data
