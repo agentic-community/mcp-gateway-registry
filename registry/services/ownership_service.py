@@ -57,7 +57,10 @@ STRICT_DEFAULT_RELEASE: str = "1.43.0"
 LEGACY_OWNER_MESSAGES: dict[IdMatchMode, str] = {
     IdMatchMode.LEGACY: "they are matched by owner name",
     IdMatchMode.WARN: "they are matched by owner name and each match is logged",
-    IdMatchMode.STRICT: "they are admin-only until an admin sets an owner id",
+    IdMatchMode.STRICT: (
+        "only admins can change them, and only admins and read-only admins see the "
+        "private ones, until an admin sets an owner id"
+    ),
 }
 
 _refresh_task: asyncio.Task | None = None
