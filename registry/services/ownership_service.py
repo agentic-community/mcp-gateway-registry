@@ -73,6 +73,7 @@ from ..schemas.ownership_models import (
     OwnerUpdateResponse,
     PreviewRecord,
     SetOwnerIdRequest,
+    UserCheckValue,
 )
 from ..utils.iam_manager import get_iam_manager
 from ..utils.path_utils import normalize_skill_path
@@ -131,10 +132,10 @@ USER_CHECK_PROVIDERS: frozenset[str] = frozenset({"keycloak", "entra", "okta", "
 # Most records listed for one deleted user.
 MAX_OWNED_ASSETS: int = 1000
 
-USER_CHECK_NOT_CHECKED: str = "not_checked"
-USER_CHECK_PRESENT: str = "present"
-USER_CHECK_MISSING: str = "missing"
-USER_CHECK_UNAVAILABLE: str = "unavailable"
+USER_CHECK_NOT_CHECKED: UserCheckValue = "not_checked"
+USER_CHECK_PRESENT: UserCheckValue = "present"
+USER_CHECK_MISSING: UserCheckValue = "missing"
+USER_CHECK_UNAVAILABLE: UserCheckValue = "unavailable"
 
 PROVIDER_NOTE: str = (
     "Owner names do not say which identity provider issued them. Where more than "
