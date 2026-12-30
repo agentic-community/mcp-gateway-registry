@@ -29,7 +29,7 @@ from functools import lru_cache, wraps
 from pathlib import Path
 from string import Template
 from typing import Any
-from urllib.parse import unquote, urlparse, urlsplit
+from urllib.parse import unquote, urlparse
 
 import boto3
 import httpx
@@ -891,6 +891,41 @@ def _audit_request_id_from_token(claims: dict) -> str | None:
     return _claim_str(raw.get("rid"))
 
 
+# The request target's path ends at the first raw "?" (query) or "#" (fragment).
+_REQUEST_TARGET_PATH_END = re.compile(r"[?#]")
+
+
+def _raw_request_path(
+    original_url: str | None,
+) -> str:
+    """Return the path of ``X-Original-URL`` as the client sent it, not yet decoded.
+
+    nginx builds the header as ``$scheme://$host$request_uri``. ``$host`` comes
+    from the client's Host header, and nginx accepts ``?``, ``#``, ``@`` and
+    ``\\`` there (verified against nginx 1.26.3), so a URL parser can mistake
+    part of the request target for a query or fragment: ``urlsplit`` reads
+    ``http://gw?x/agent/a/`` as path ``""``. nginx refuses a Host containing
+    ``/``, so the request target starts at the first ``/`` after ``://``. The
+    path then ends at the first raw ``?`` or ``#``, as nginx's own does. ``;``
+    is an ordinary character.
+
+    Args:
+        original_url: The ``X-Original-URL`` (or ``X-Virtual-Original-URL``)
+            header value from nginx.
+
+    Returns:
+        The raw path, or ``""`` when the value is missing or not of that form.
+    """
+    if not original_url:
+        return ""
+    _, separator, rest = original_url.partition("://")
+    target_start = rest.find("/")
+    if not separator or target_start < 0:
+        return ""
+    target = rest[target_start:]
+    return _REQUEST_TARGET_PATH_END.split(target, maxsplit=1)[0]
+
+
 def _canonical_request_path(
     original_url: str | None,
 ) -> str:
@@ -904,9 +939,8 @@ def _canonical_request_path(
 
     This matches nginx (verified against nginx 1.26.3):
 
-    - The path ends at the first raw ``?`` or ``#``. ``;`` is an ordinary
-      character, so the URL is split with ``urlsplit``, which, unlike
-      ``urlparse``, does not cut ``;params`` off the last segment.
+    - The path is the request target after ``$host`` (see ``_raw_request_path``),
+      ending at the first raw ``?`` or ``#``. ``;`` is an ordinary character.
     - Percent escapes are decoded exactly once, so ``%2f`` is a separator and
       ``%2e%2e`` is a dot segment, while ``%252e`` stays the literal ``%2e``.
     - Runs of slashes are merged and ``.``/``..`` segments are resolved.
@@ -923,9 +957,7 @@ def _canonical_request_path(
     Returns:
         The canonical absolute path, or ``"/"`` when the URL is missing or empty.
     """
-    if not original_url:
-        return "/"
-    raw_path = urlsplit(original_url).path
+    raw_path = _raw_request_path(original_url)
     path = normalize_request_path(raw_path)
     decoded = unquote(raw_path)
     if not path.endswith("/") and decoded.endswith(("/", "/.", "/..")):
@@ -4231,12 +4263,13 @@ def _get_a2a_agent_path(
 # a leading slash, then one or more segments of the characters
 # _NGINX_AGENT_PATH_SAFE allows. A "." or ".." segment is excluded separately,
 # since nginx never selects a location containing one.
-_REGISTERED_AGENT_PATH = re.compile(r"^(?:/[A-Za-z0-9._-]+)+$")
+_REGISTERED_AGENT_PATH = re.compile(r"(?:/[A-Za-z0-9._-]+)+")
 
 
 def _resolve_a2a_agent_path(
     original_url: str | None,
     nginx_agent_path: str,
+    nginx_mcp_route: bool = False,
 ) -> str | None:
     """Return the agent a request must be authorized to invoke, or None.
 
@@ -4248,13 +4281,20 @@ def _resolve_a2a_agent_path(
     lie inside ``{root}/agent/{path}/``; a request outside it gets a 403. This
     keeps the authorized agent and the agent nginx sends the request to the same.
 
-    Without the header (an nginx template that predates it, or a location that
-    is not an agent route) the agent comes from the canonical URL alone.
+    When nginx instead asserted an MCP registration (a direct or virtual MCP
+    location), the request is handled as an MCP call, even if its path starts
+    with ``/agent/``: an MCP server can be registered under that prefix, and
+    its requests get the MCP scope check.
+
+    With neither assertion (an nginx template that predates the agent header,
+    or a location that asserts nothing) the agent comes from the canonical URL.
 
     Args:
         original_url: The X-Original-URL header value from nginx.
         nginx_agent_path: The trusted ``X-Registered-Agent-Path`` value, or
             ``""`` when nginx did not assert an agent route.
+        nginx_mcp_route: True when nginx asserted a trusted MCP registration
+            (``X-Registered-Server-Path`` or ``X-Registered-Route-Mode``).
 
     Returns:
         The agent path (leading slash) to authorize, or None for a non-agent
@@ -4262,16 +4302,18 @@ def _resolve_a2a_agent_path(
 
     Raises:
         HTTPException: 403 when nginx asserted an agent route and the asserted
-            path is malformed or the URL does not lie inside that route.
+            path is malformed, the URL does not lie inside that route, or nginx
+            also asserted an MCP registration.
     """
     if not nginx_agent_path:
-        return _get_a2a_agent_path(original_url)
+        return None if nginx_mcp_route else _get_a2a_agent_path(original_url)
 
     route = f"{REGISTRY_ROOT_PATH.rstrip('/')}/agent{nginx_agent_path}/"
     path = _canonical_request_path(original_url)
     if (
         not original_url
-        or not _REGISTERED_AGENT_PATH.match(nginx_agent_path)
+        or nginx_mcp_route
+        or not _REGISTERED_AGENT_PATH.fullmatch(nginx_agent_path)
         or any(segment in (".", "..") for segment in nginx_agent_path.split("/"))
         or not path.startswith(route)
     ):
@@ -4553,7 +4595,9 @@ def _virtual_parent_server_path(
     """
     if route_mode != "virtual" or not virtual_original_url:
         return None
-    parent = classify_request_url(urlsplit(virtual_original_url).path, root_path=REGISTRY_ROOT_PATH)
+    parent = classify_request_url(
+        _raw_request_path(virtual_original_url), root_path=REGISTRY_ROOT_PATH
+    )
     if parent is None or parent[0] != ResourceType.VIRTUAL_SERVER:
         return None
     return parent[1]
@@ -4659,7 +4703,11 @@ async def _validate_request(request: Request):
         # precedence (X-Authorization first, then Authorization) is preserved.
         # Resolved once, from nginx's routing decision when it asserted one, so
         # the token precedence, the invoke check and the rate limit all agree.
-        a2a_agent_path = _resolve_a2a_agent_path(original_url, registration["agent_path"])
+        a2a_agent_path = _resolve_a2a_agent_path(
+            original_url,
+            registration["agent_path"],
+            nginx_mcp_route=bool(registration["registered_path"] or registration["route_mode"]),
+        )
         is_a2a_request = a2a_agent_path is not None
         if x_authorization:
             authorization = x_authorization
@@ -5760,8 +5808,8 @@ async def _validate_request(request: Request):
 
             # Not yet decoded on purpose: the resource_binding helpers canonicalize
             # it the way nginx does, so _canonical_request_path() here would decode
-            # twice. urlsplit, not urlparse, which would drop a trailing ";x".
-            request_path = urlsplit(original_url).path
+            # twice.
+            request_path = _raw_request_path(original_url)
             if not check_resource_token_allowed(request_path, root_path=REGISTRY_ROOT_PATH):
                 logger.warning(
                     f"Resource token for {hash_username(validation_result.get('username') or '')} "
@@ -5792,7 +5840,7 @@ async def _validate_request(request: Request):
                     # virtual_original_url is non-empty only behind a current
                     # nginx template (_nginx_registration), and only the internal
                     # virtual-backend auth location asserts route mode "virtual".
-                    parent_path = urlsplit(virtual_original_url).path
+                    parent_path = _raw_request_path(virtual_original_url)
                     parent = classify_request_url(parent_path, root_path=REGISTRY_ROOT_PATH)
                     if (
                         registration["route_mode"] != "virtual"
