@@ -1945,6 +1945,10 @@ module "ecs_service_registry" {
           name  = "SEARCH_EXACT_TERM_FIRST_ENABLED"
           value = tostring(var.search_exact_term_first_enabled)
         },
+        {
+          name  = "SKILL_SEARCH_MAX_TOOLS"
+          value = tostring(var.skill_search_max_tools)
+        },
         # Registration gate / admission control (issue #809)
         {
           name  = "REGISTRATION_GATE_ENABLED"

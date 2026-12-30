@@ -54,7 +54,7 @@ def _utc_now() -> datetime:
 RESERVED_SKILL_NAMES: frozenset[str] = frozenset({"mcp-manifests"})
 
 
-# Most tools one skill may list. Search returns the list with every skill hit.
+# Most tools one skill may store. SKILL_SEARCH_MAX_TOOLS sets how many search returns.
 MAX_SKILL_TOOLS: int = 100
 
 

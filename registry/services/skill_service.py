@@ -1565,9 +1565,8 @@ async def _refresh_skill_content(
         content_updated_at=integrity.computed_at.isoformat(),
         tags=_tags_without_drift(existing, updates),
     )
-    # Tools set by hand stay; tools read from the old SKILL.md follow the new one.
-    from_file = existing.allowed_tools in ([], _listed_registry_tools(existing.content_integrity))
-    if from_file and not updates.get("allowed_tools"):
+    # Tools set by hand stay. None, or those read from the old SKILL.md, follow the new one.
+    if merged.allowed_tools in ([], _listed_registry_tools(existing.content_integrity)):
         updates["allowed_tools"] = [t.model_dump() for t in _listed_registry_tools(integrity)]
     logger.info(
         "Refreshed content of %s: %d file(s), scan state %s",

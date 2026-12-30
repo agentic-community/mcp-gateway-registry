@@ -119,6 +119,19 @@ async def test_search_returns_only_the_linked_tools_the_caller_may_see():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [0, 2])
+async def test_search_lists_at_most_the_configured_number_of_tools(
+    limit: int, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr("registry.api.search_routes.settings.skill_search_max_tools", limit)
+    listed = [{"tool_name": f"tool_{i}", "server_path": "/github"} for i in range(3)]
+    response = await _search({SKILL_PATH: {"allowed_tools": listed}})
+
+    names = [tool["tool_name"] for tool in response.skills[0].allowed_tools]
+    assert names == [f"tool_{i}" for i in range(limit)]
+
+
+@pytest.mark.asyncio
 async def test_search_projects_metadata_alongside_health():
     response = await _search(
         {

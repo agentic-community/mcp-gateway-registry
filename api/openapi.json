@@ -28539,7 +28539,7 @@
             },
             "type": "array",
             "title": "Allowed Tools",
-            "description": "MCP server tools the skill uses that the caller may see"
+            "description": "First MCP server tools the skill uses that the caller may see, up to SKILL_SEARCH_MAX_TOOLS. The skill's content route returns all of them."
           },
           "version": {
             "anyOf": [

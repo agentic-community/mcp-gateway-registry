@@ -280,7 +280,7 @@ const SkillFormModal: React.FC<SkillFormModalProps> = ({
           <div>
             <span className={LABEL}>Tools</span>
             <p className="mb-2 text-xs text-gray-500 dark:text-gray-400">
-              Registered tools this skill uses. Leave empty to use the ones its SKILL.md lists.
+              Registered tools this skill uses. When empty, the ones its SKILL.md lists are filled in each time its content is fetched.
             </p>
             <ToolSelector
               namesOnly

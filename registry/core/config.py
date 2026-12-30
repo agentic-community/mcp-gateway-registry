@@ -490,6 +490,17 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Search repeats a skill's tool list on every hit, so it sends only the first few.
+    skill_search_max_tools: int = Field(
+        default=10,
+        ge=0,
+        le=100,
+        description=(
+            "Most allowed_tools entries a skill search result carries. Opening the "
+            "skill always gives the whole list. 0 leaves the list out of search."
+        ),
+    )
+
     # Debug aid: log the raw user search query. Off by default because a query is
     # free text a user typed and can contain PII. Turning it on logs the query at
     # INFO in both the registry and mcpgw, and each logs a startup warning so it

@@ -376,7 +376,11 @@ class SkillSearchResult(BaseModel):
     skill_md_url: str | None = None
     skill_md_raw_url: str | None = None
     allowed_tools: list[dict[str, str]] = Field(
-        default_factory=list, description="MCP server tools the skill uses that the caller may see"
+        default_factory=list,
+        description=(
+            "First MCP server tools the skill uses that the caller may see, up to "
+            "SKILL_SEARCH_MAX_TOOLS. The skill's content route returns all of them."
+        ),
     )
     version: str | None = None
     author: str | None = None
@@ -778,7 +782,8 @@ async def _apply_skill_records(
     for skill in skills:
         record = records.get(skill.path, {})
         skill.health_status, skill.last_checked_time = _skill_health_from_record(record)
-        skill.allowed_tools = visible_skill_tools(record.get("allowed_tools") or [], user_context)
+        tools = visible_skill_tools(record.get("allowed_tools") or [], user_context)
+        skill.allowed_tools = tools[: settings.skill_search_max_tools]
         if metadata_paths is not None:
             raw_meta = record.get("metadata")
             skill.metadata = project_metadata(

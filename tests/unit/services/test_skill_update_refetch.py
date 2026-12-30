@@ -262,6 +262,7 @@ class TestListedTools:
         before: list[ToolReference],
         listed_before: str,
         listed_now: str,
+        updates: dict | None = None,
     ) -> dict:
         monkeypatch.setattr(_REFETCH, True)
         existing = _skill()
@@ -271,7 +272,7 @@ class TestListedTools:
         skill_md = f"---\nname: pdf\ndescription: d\nallowed-tools: {listed_now}\n---\n# PDF\n"
         p1, p2, p3, p4 = _fetch_patches(skill_md.encode())
         with p1, p2, p3, p4:
-            await service.update_skill("pdf", {}, accept_new_content=True)
+            await service.update_skill("pdf", updates or {}, accept_new_content=True)
         return service._repo.update.call_args.args[1]
 
     async def test_tools_from_the_file_follow_the_new_file(
@@ -285,6 +286,24 @@ class TestListedTools:
         by_hand = ToolReference(tool_name="by_hand", server_path="/github")
         saved = await self._accept(monkeypatch, [by_hand], "github/old", "github/new")
         assert "allowed_tools" not in saved
+
+    async def test_tools_sent_with_the_update_are_kept(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sent = [{"tool_name": "by_hand", "server_path": "/github"}]
+        saved = await self._accept(
+            monkeypatch, [], "github/old", "github/new", {"allowed_tools": sent}
+        )
+        assert saved["allowed_tools"] == sent
+
+    async def test_emptying_tools_set_by_hand_takes_the_new_file(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        by_hand = ToolReference(tool_name="by_hand", server_path="/github")
+        saved = await self._accept(
+            monkeypatch, [by_hand], "github/old", "github/new", {"allowed_tools": []}
+        )
+        assert [t["tool_name"] for t in saved["allowed_tools"]] == ["new"]
 
 
 @pytest.mark.asyncio

@@ -209,6 +209,9 @@ app:
   # ABCASD-S1) in their name, path, tags or metadata first. false restores the
   # previous ranking exactly (issue #2184). ON by default.
   searchExactTermFirstEnabled: true
+  # Most tools a skill search result lists in allowed_tools (0 to 100). Opening the
+  # skill always gives the whole list. 0 leaves the list out of search results.
+  skillSearchMaxTools: 10
   # Registration gate / admission control (issue #809)
   # Calls an external endpoint to approve or deny registrations and updates
   # BEFORE they are persisted. Fail-closed when gate is unreachable.

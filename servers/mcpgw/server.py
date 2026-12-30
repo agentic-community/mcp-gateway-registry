@@ -1244,8 +1244,8 @@ async def search_registry(
       "unhealthy" (SKILL.md was gone or blocked when last checked, so
       get_skill_content is likely to fail). Prefer healthy or unknown skills; a
       successful get_skill_content call marks an unhealthy skill healthy again.
-      allowed_tools names the MCP server tools a skill uses, by server_path and
-      tool_name
+      allowed_tools names the first MCP server tools a skill uses, by server_path
+      and tool_name; get_skill_content names all of them
     - Custom: records of a catalog type the registry administrator defined, each
       naming its type in entity_type. These are catalogued assets rather than
       endpoints. The search result carries name, description, tags, owner and
