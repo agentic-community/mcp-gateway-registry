@@ -446,6 +446,39 @@ async def update_server(
     return server, await _push_and_refresh(server, rescan=False)
 
 
+async def set_owner_fields(
+    slug: str,
+    owner_id: str,
+    owner_provider: str | None,
+    owner_name: str | None = None,
+) -> None:
+    """Copy an owner set by an admin onto the OpenAPI MCP server record.
+
+    The ServerInfo record is rebuilt from this record, so the owner the admin
+    set on the ServerInfo must be stored here too or a later rebuild would
+    put the old owner back. Only the owner fields change.
+
+    Args:
+        slug: The OpenAPI MCP server's slug.
+        owner_id: The new owner account id.
+        owner_provider: The login provider of ``owner_id``, display only.
+        owner_name: The new owner name, or None to keep ``created_by``.
+
+    Raises:
+        OpenApiServerError: 404 when the record is gone, 409 when another
+            writer kept winning.
+    """
+
+    def _change(server: OpenApiServer) -> None:
+        server.owner_id = owner_id
+        server.owner_provider = owner_provider
+        if owner_name is not None:
+            server.created_by = owner_name
+
+    await _save_with_retry(slug, _change)
+    logger.info(f"Owner fields of OpenAPI MCP server '{slug}' set by an admin")
+
+
 async def _delete_unused_specs(
     shas: set[str],
 ) -> None:

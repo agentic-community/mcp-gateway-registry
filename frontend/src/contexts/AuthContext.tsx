@@ -52,6 +52,8 @@ interface User {
   // The caller's identity-provider account id and OWNERSHIP_ID_MATCH_MODE, so
   // the UI can show owner controls on the registry's ownership rule.
   owner_id?: string | null;
+  // Login provider that issued owner_id; display only.
+  owner_provider?: string | null;
   id_match_mode?: string | null;
   ui_permissions?: UIPermissions;
 }
@@ -120,6 +122,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         view_all: userData.view_all === true,
         tool_access_owner_view: userData.tool_access_owner_view === true,
         owner_id: typeof userData.owner_id === 'string' ? userData.owner_id : null,
+        owner_provider: typeof userData.owner_provider === 'string' ? userData.owner_provider : null,
         id_match_mode: typeof userData.id_match_mode === 'string' ? userData.id_match_mode : null,
         ui_permissions: userData.ui_permissions || {},
       });

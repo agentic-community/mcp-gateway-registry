@@ -1517,11 +1517,32 @@ class UserListResponse(BaseModel):
     total: int = Field(..., description="Total number of users")
 
 
+class OwnedAsset(BaseModel):
+    """A record the deleted user owned. The registry keeps it."""
+
+    entity_type: str = Field(
+        ..., description="server, agent, skill, custom_entity or virtual_server"
+    )
+    path: str = Field(..., description="Record path")
+    display_name: str | None = Field(None, description="Record name")
+    state: str = Field(..., description="verified (has an owner id) or legacy (owner name only)")
+    owner_id: str | None = Field(None, description="The record's owner account id, if any")
+    is_enabled: bool | None = Field(None, description="Whether the record is enabled")
+
+
 class UserDeleteResponse(BaseModel):
     """Response model for delete user endpoint."""
 
     username: str = Field(..., description="Deleted username")
     deleted: bool = Field(True, description="Deletion status")
+    owned_assets: list[OwnedAsset] = Field(
+        default_factory=list,
+        description="Records the user owned; they stay in the registry",
+    )
+    group_store_row_removed: bool = Field(
+        False,
+        description="Whether the user's idp_user_groups row was removed",
+    )
 
 
 class M2MAccountResponse(BaseModel):
@@ -4596,6 +4617,145 @@ class RegistryClient:
         result = UserDeleteResponse(**response.json())
         logger.info(f"User deleted successfully: {username}")
         return result
+
+    def get_ownership_report(
+        self,
+        entity_type: str | None = None,
+        state: str | None = None,
+        check_users: bool = False,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Get the ownership report (admin only).
+
+        Args:
+            entity_type: Only this entity type.
+            state: Only this ownership state (verified, legacy, federated, unowned).
+            check_users: Compare legacy owner names with the identity provider (read-only).
+            limit: Page size, at most 500.
+            offset: Rows to skip.
+
+        Returns:
+            The report: mode, counts, notes and one page of rows.
+        """
+        params: dict[str, Any] = {
+            "check_users": str(check_users).lower(),
+            "limit": limit,
+            "offset": offset,
+        }
+        if entity_type:
+            params["entity_type"] = entity_type
+        if state:
+            params["state"] = state
+        response = self._make_request(
+            method="GET",
+            endpoint="/api/admin/ownership/report",
+            params=params,
+        )
+        return response.json()
+
+    def preview_ownership_bulk(
+        self,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Preview a bulk owner id (admin only). Writes nothing.
+
+        Args:
+            payload: owner_name, owner_id, owner_provider and, optionally,
+                registered_before and entity_types.
+
+        Returns:
+            The covered records, the excluded ones and the digest.
+        """
+        response = self._make_request(
+            method="POST",
+            endpoint="/api/admin/ownership/bulk/preview",
+            data=payload,
+        )
+        return response.json()
+
+    def apply_ownership_bulk(
+        self,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Apply a previewed bulk owner id (admin only).
+
+        Args:
+            payload: The preview request plus ``digest`` and ``reason``.
+
+        Returns:
+            Per-record results.
+
+        Raises:
+            requests.HTTPError: 409 when the set changed since the preview.
+        """
+        response = self._make_request(
+            method="POST",
+            endpoint="/api/admin/ownership/bulk/apply",
+            data=payload,
+        )
+        return response.json()
+
+    def set_record_owner_id(
+        self,
+        entity_type: str,
+        path: str,
+        owner_id: str,
+        reason: str,
+        owner_provider: str | None = None,
+    ) -> dict[str, Any]:
+        """Set the owner id of one record that has none (admin only).
+
+        Args:
+            entity_type: server, agent, skill, custom_entity or virtual_server.
+            path: The record path.
+            owner_id: The owner's account id.
+            reason: Why, for the audit record.
+            owner_provider: The login provider of the id, display only.
+
+        Returns:
+            The record's owner fields after the change.
+        """
+        response = self._make_request(
+            method="PUT",
+            endpoint=f"/api/admin/ownership/{entity_type}/{path.lstrip('/')}/owner-id",
+            data={"owner_id": owner_id, "owner_provider": owner_provider, "reason": reason},
+        )
+        return response.json()
+
+    def change_record_owner(
+        self,
+        entity_type: str,
+        path: str,
+        owner_id: str,
+        owner_name: str,
+        reason: str,
+        owner_provider: str | None = None,
+    ) -> dict[str, Any]:
+        """Give one record to another account (admin only).
+
+        Args:
+            entity_type: server, agent, skill, custom_entity or virtual_server.
+            path: The record path.
+            owner_id: The new owner's account id.
+            owner_name: The new owner's username.
+            reason: Why, for the audit record.
+            owner_provider: The login provider of the id, display only.
+
+        Returns:
+            The record's owner fields before and after the change.
+        """
+        response = self._make_request(
+            method="PUT",
+            endpoint=f"/api/admin/ownership/{entity_type}/{path.lstrip('/')}",
+            data={
+                "owner_id": owner_id,
+                "owner_provider": owner_provider,
+                "owner_name": owner_name,
+                "reason": reason,
+            },
+        )
+        return response.json()
 
     def list_keycloak_iam_groups(self) -> GroupListResponse:
         """

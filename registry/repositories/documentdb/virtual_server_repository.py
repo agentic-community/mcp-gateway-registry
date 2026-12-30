@@ -23,6 +23,7 @@ from ...schemas.virtual_server_models import VirtualServerConfig
 from ..interfaces import VirtualServerRepositoryBase
 from ._identity_url_sidecar import ensure_is_proxied_index
 from ._owner_indexes import ensure_owner_indexes
+from ._owner_writes import set_owner_fields_if_unchanged
 from .client import get_collection_name, get_documentdb_client
 
 # Configure logging
@@ -307,3 +308,22 @@ class DocumentDBVirtualServerRepository(VirtualServerRepositoryBase):
                 "rating_details": doc.get("rating_details", []),
             }
         return None
+
+    async def set_owner_fields(
+        self,
+        path: str,
+        expected: dict[str, Any],
+        fields: dict[str, Any],
+    ) -> bool:
+        """Set owner fields on one record while it still matches ``expected``.
+
+        Only ``fields`` are written; see ``_owner_writes``.
+        """
+        collection = await self._get_collection()
+        return await set_owner_fields_if_unchanged(
+            collection,
+            self._collection_name,
+            path,
+            expected,
+            fields,
+        )

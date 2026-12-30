@@ -110,8 +110,25 @@ User Management (IAM):
     # Create human user
     uv run python registry_management.py user-create-human --username john.doe --email john@example.com --first-name John --last-name Doe --groups registry-admins
 
-    # Delete user
+    # Delete user (prints the records the user owned; the registry keeps them)
     uv run python registry_management.py user-delete --username john.doe
+
+Asset Ownership (admin only, see docs/asset-ownership.md):
+    # Report records and who owns them, records without an owner id first
+    uv run python registry_management.py ownership-report --state legacy --output report.json
+
+    # Also compare owner names with the identity provider (read-only)
+    uv run python registry_management.py ownership-report --state legacy --check-users
+
+    # Preview setting one account as owner of every record a name covers
+    uv run python registry_management.py ownership-bulk-preview --owner-name alice --owner-id 6f1c2b9e-0d7e-4f5a-9a51-2c1e3f7d8b10 --owner-provider keycloak --registered-before 2026-11-30T00:00:00Z --output preview.json
+
+    # Apply exactly that preview
+    uv run python registry_management.py ownership-bulk-apply --preview preview.json --reason "Confirmed with alice"
+
+    # Set the owner id of one record, or give a record to another account
+    uv run python registry_management.py ownership-set-id --entity-type skill --path /skills/pdf-tools --owner-id 6f1c2b9e-0d7e-4f5a-9a51-2c1e3f7d8b10 --owner-provider keycloak --reason "Confirmed"
+    uv run python registry_management.py ownership-change --entity-type server --path /team-tools --owner-id 0a1b2c3d-1111-2222-3333-444455556666 --owner-provider keycloak --owner-name bob --reason "Team transfer"
 
 Group Management (IAM):
     # List IAM groups
@@ -4652,6 +4669,25 @@ def cmd_user_create_human(args: argparse.Namespace) -> int:
         return 1
 
 
+def _print_owned_assets(
+    result: Any,
+) -> None:
+    """Print the records a deleted user owned, and the group-row cleanup."""
+    print(f"Group store row removed: {result.group_store_row_removed}")
+    if not result.owned_assets:
+        print("Owned assets: none")
+        return
+    print(f"Owned assets ({len(result.owned_assets)}), kept in the registry:")
+    print(f"  {'Type':<15} {'State':<9} {'Enabled':<8} {'Owner id':<38} Path")
+    for asset in result.owned_assets:
+        enabled = "-" if asset.is_enabled is None else str(asset.is_enabled)
+        print(
+            f"  {asset.entity_type:<15} {asset.state:<9} {enabled:<8} "
+            f"{asset.owner_id or '-':<38} {asset.path}"
+        )
+    print("Records with different owner ids belong to different accounts.")
+
+
 def cmd_user_delete(args: argparse.Namespace) -> int:
     """
     Delete a user.
@@ -4673,10 +4709,231 @@ def cmd_user_delete(args: argparse.Namespace) -> int:
         result = client.delete_user(args.username)
 
         logger.info(f"User '{result.username}' deleted successfully")
+        _print_owned_assets(result)
         return 0
 
     except Exception as e:
         logger.error(f"Delete user failed: {e}")
+        return 1
+
+
+def _write_json_file(
+    path: str,
+    data: dict[str, Any],
+) -> None:
+    """Write a JSON document for a later command to read."""
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2)
+        handle.write("\n")
+    print(f"Written to {path}")
+
+
+def _print_ownership_rows(
+    rows: list[dict[str, Any]],
+) -> None:
+    """Print report rows as a table."""
+    print(f"  {'Rank':<5} {'Type':<15} {'State':<10} {'Owner name':<25} {'User check':<12} Path")
+    for row in rows:
+        print(
+            f"  {row['risk_rank']:<5} {row['entity_type']:<15} {row['state']:<10} "
+            f"{(row.get('owner_name') or '-'):<25} {row['user_check']:<12} {row['path']}"
+        )
+        print(f"        {row['risk_reason']}")
+
+
+def cmd_ownership_report(args: argparse.Namespace) -> int:
+    """Print the ownership report, records without an owner id first.
+
+    Args:
+        args: Command arguments
+
+    Returns:
+        Exit code (0 for success, 1 for failure)
+    """
+    try:
+        client = _create_client(args)
+        report = client.get_ownership_report(
+            entity_type=args.entity_type,
+            state=args.state,
+            check_users=args.check_users,
+            limit=args.limit,
+            offset=args.offset,
+        )
+        if args.output:
+            _write_json_file(args.output, report)
+        if args.json:
+            print(json.dumps(report, indent=2))
+            return 0
+        print(f"OWNERSHIP_ID_MATCH_MODE: {report['id_match_mode']}")
+        print(f"Records without an owner id: {report['records_without_owner_id']}")
+        print(report["mode_note"])
+        for note in report.get("notes", []):
+            print(f"Note: {note}")
+        if args.check_users:
+            print("The user check is read-only and only a hint; it changes no record.")
+        shown = len(report["items"])
+        print(f"\nShowing {shown} of {report['total']} records (offset {report['offset']}):")
+        _print_ownership_rows(report["items"])
+        return 0
+    except Exception as e:
+        logger.error(f"Ownership report failed: {e}")
+        return 1
+
+
+def _bulk_payload(
+    args: argparse.Namespace,
+) -> dict[str, Any]:
+    """Build a bulk owner request from command arguments."""
+    payload: dict[str, Any] = {
+        "owner_name": args.owner_name,
+        "owner_id": args.owner_id,
+        "owner_provider": args.owner_provider,
+    }
+    if args.registered_before:
+        payload["registered_before"] = args.registered_before
+    if args.entity_types:
+        payload["entity_types"] = [t.strip() for t in args.entity_types.split(",") if t.strip()]
+    return payload
+
+
+def _print_preview(
+    preview: dict[str, Any],
+) -> None:
+    """Print what a bulk apply would write."""
+    print(f"Owner name: {preview['owner_name']}  ->  owner id: {preview['owner_id']}")
+    print(f"Registered before: {preview.get('registered_before') or '(no cutoff)'}")
+    sections = (
+        ("Records that will be assigned", "records"),
+        ("Excluded: registered at or after the cutoff", "excluded_newer"),
+        ("Excluded: no registration time", "excluded_no_timestamp"),
+    )
+    for title, key in sections:
+        records = preview.get(key, [])
+        print(f"\n{title} ({len(records)}):")
+        for record in records:
+            print(
+                f"  {record['entity_type']:<15} {record.get('registered_at') or '-':<33} {record['path']}"
+            )
+    print(f"\n{preview['warning']}")
+    print(f"Digest: {preview['digest']}")
+
+
+def cmd_ownership_bulk_preview(args: argparse.Namespace) -> int:
+    """Preview a bulk owner id. Writes nothing in the registry.
+
+    Args:
+        args: Command arguments
+
+    Returns:
+        Exit code (0 for success, 1 for failure)
+    """
+    try:
+        client = _create_client(args)
+        payload = _bulk_payload(args)
+        preview = client.preview_ownership_bulk(payload)
+        _print_preview(preview)
+        if args.output:
+            _write_json_file(args.output, {"request": payload, "preview": preview})
+        return 0
+    except Exception as e:
+        logger.error(f"Ownership bulk preview failed: {e}")
+        return 1
+
+
+def cmd_ownership_bulk_apply(args: argparse.Namespace) -> int:
+    """Apply a preview written by ownership-bulk-preview.
+
+    Exits non-zero when the set of records changed since the preview (409).
+
+    Args:
+        args: Command arguments
+
+    Returns:
+        Exit code (0 for success, 1 for failure)
+    """
+    try:
+        with open(args.preview, encoding="utf-8") as handle:
+            saved = json.load(handle)
+        payload = dict(saved["request"])
+        payload["digest"] = saved["preview"]["digest"]
+        payload["reason"] = args.reason
+        client = _create_client(args)
+        result = client.apply_ownership_bulk(payload)
+        print(f"Applied: {result['applied']}  Skipped (changed): {result['skipped_changed']}")
+        for item in result["results"]:
+            print(f"  {item['result']:<16} {item['entity_type']:<15} {item['path']}")
+        return 0
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code == 409:
+            logger.error("The set of records changed since the preview. Preview again.")
+        else:
+            logger.error(f"Ownership bulk apply failed: {e}")
+        return 1
+    except Exception as e:
+        logger.error(f"Ownership bulk apply failed: {e}")
+        return 1
+
+
+def _print_owner_update(
+    result: dict[str, Any],
+) -> None:
+    """Print a record's owner fields after an admin change."""
+    print(f"{result['entity_type']} {result['path']}")
+    print(
+        f"  Owner name: {result.get('previous_owner_name') or '-'} -> {result.get('owner_name') or '-'}"
+    )
+    print(f"  Owner id:   {result.get('previous_owner_id') or '-'} -> {result['owner_id']}")
+    print(f"  Provider:   {result.get('owner_provider') or '-'}")
+
+
+def cmd_ownership_set_id(args: argparse.Namespace) -> int:
+    """Set the owner id of one record that has none.
+
+    Args:
+        args: Command arguments
+
+    Returns:
+        Exit code (0 for success, 1 for failure)
+    """
+    try:
+        client = _create_client(args)
+        result = client.set_record_owner_id(
+            entity_type=args.entity_type,
+            path=args.path,
+            owner_id=args.owner_id,
+            owner_provider=args.owner_provider,
+            reason=args.reason,
+        )
+        _print_owner_update(result)
+        return 0
+    except Exception as e:
+        logger.error(f"Setting the owner id failed: {e}")
+        return 1
+
+
+def cmd_ownership_change(args: argparse.Namespace) -> int:
+    """Give one record to another account.
+
+    Args:
+        args: Command arguments
+
+    Returns:
+        Exit code (0 for success, 1 for failure)
+    """
+    try:
+        client = _create_client(args)
+        result = client.change_record_owner(
+            entity_type=args.entity_type,
+            path=args.path,
+            owner_id=args.owner_id,
+            owner_name=args.owner_name,
+            owner_provider=args.owner_provider,
+            reason=args.reason,
+        )
+        _print_owner_update(result)
+        return 0
+    except Exception as e:
+        logger.error(f"Changing the owner failed: {e}")
         return 1
 
 
@@ -8496,6 +8753,79 @@ Examples:
     user_delete_parser.add_argument("--username", required=True, help="Username to delete")
     user_delete_parser.add_argument("--force", action="store_true", help="Skip confirmation prompt")
 
+    # Asset ownership commands (admin only)
+    ownership_entity_types = ["server", "agent", "skill", "custom_entity", "virtual_server"]
+    ownership_report_parser = subparsers.add_parser(
+        "ownership-report",
+        help="Report records and who owns them, records without an owner id first (admin only)",
+    )
+    ownership_report_parser.add_argument(
+        "--entity-type",
+        choices=[*ownership_entity_types, "agent_batch_job"],
+        help="Only this entity type",
+    )
+    ownership_report_parser.add_argument(
+        "--state",
+        choices=["verified", "legacy", "federated", "unowned"],
+        help="Only records in this ownership state",
+    )
+    ownership_report_parser.add_argument(
+        "--check-users",
+        action="store_true",
+        help="Compare legacy owner names with the identity provider (read-only)",
+    )
+    ownership_report_parser.add_argument(
+        "--limit", type=int, default=100, help="Page size (max 500)"
+    )
+    ownership_report_parser.add_argument("--offset", type=int, default=0, help="Rows to skip")
+    ownership_report_parser.add_argument(
+        "--output", help="Also write the report as JSON to this file"
+    )
+    ownership_report_parser.add_argument("--json", action="store_true", help="Print raw JSON")
+
+    ownership_preview_parser = subparsers.add_parser(
+        "ownership-bulk-preview",
+        help="Preview setting an owner id on every legacy record a name covers (admin only)",
+    )
+    ownership_preview_parser.add_argument(
+        "--owner-name", required=True, help="Stored owner name, exact"
+    )
+    ownership_preview_parser.add_argument(
+        "--owner-id", required=True, help="The owner's account id"
+    )
+    ownership_preview_parser.add_argument("--owner-provider", help="Login provider of the id")
+    ownership_preview_parser.add_argument(
+        "--registered-before",
+        help="Only records registered before this ISO time with a timezone, e.g. 2026-11-30T00:00:00Z",
+    )
+    ownership_preview_parser.add_argument(
+        "--entity-types",
+        help=f"Comma-separated subset of: {', '.join(ownership_entity_types)}",
+    )
+    ownership_preview_parser.add_argument(
+        "--output", help="Write the request and preview for ownership-bulk-apply"
+    )
+
+    ownership_apply_parser = subparsers.add_parser(
+        "ownership-bulk-apply",
+        help="Apply a preview written by ownership-bulk-preview (admin only)",
+    )
+    ownership_apply_parser.add_argument("--preview", required=True, help="File from --output")
+    ownership_apply_parser.add_argument("--reason", required=True, help="Why, for the audit record")
+
+    for command, help_text in (
+        ("ownership-set-id", "Set the owner id of one record that has none (admin only)"),
+        ("ownership-change", "Give one record to another account (admin only)"),
+    ):
+        owner_parser = subparsers.add_parser(command, help=help_text)
+        owner_parser.add_argument("--entity-type", required=True, choices=ownership_entity_types)
+        owner_parser.add_argument("--path", required=True, help="Record path")
+        owner_parser.add_argument("--owner-id", required=True, help="The owner's account id")
+        owner_parser.add_argument("--owner-provider", help="Login provider of the id")
+        owner_parser.add_argument("--reason", required=True, help="Why, for the audit record")
+        if command == "ownership-change":
+            owner_parser.add_argument("--owner-name", required=True, help="New owner's username")
+
     # -------------------------------------------------------------------------
     # M2M direct registration commands (issue #851)
     # Write to idp_m2m_clients without IdP Admin API. Admin only for mutations.
@@ -9218,6 +9548,11 @@ Examples:
         "user-create-m2m": cmd_user_create_m2m,
         "user-create-human": cmd_user_create_human,
         "user-delete": cmd_user_delete,
+        "ownership-report": cmd_ownership_report,
+        "ownership-bulk-preview": cmd_ownership_bulk_preview,
+        "ownership-bulk-apply": cmd_ownership_bulk_apply,
+        "ownership-set-id": cmd_ownership_set_id,
+        "ownership-change": cmd_ownership_change,
         # Direct M2M client registration (issue #851)
         "m2m-client-create": cmd_m2m_client_create,
         "m2m-client-list": cmd_m2m_client_list,
