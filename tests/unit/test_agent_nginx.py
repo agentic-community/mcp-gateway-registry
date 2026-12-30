@@ -686,3 +686,71 @@ class TestCreateAgentLocationBlock:
         # neither clear it nor rewrite it to the gateway's own credential.
         assert 'proxy_set_header Authorization "";' not in block
         assert "proxy_set_header Authorization $http_authorization;" not in block
+
+
+class TestAgentRouteAssertion:
+    """Each agent location tells /validate which agent nginx selected.
+
+    /validate authorizes that agent (X-Registered-Agent-Path) instead of
+    re-deriving one from the raw X-Original-URL, which nginx decodes and
+    normalizes differently before it picks a location.
+    """
+
+    @staticmethod
+    def _locations(block: str) -> dict[str, str]:
+        """Split a rendered agent block into {location line: body}."""
+        import re
+
+        parts = block.split("\n    location ")[1:]
+        return {re.match(r"(.*?) \{\n", part).group(1): part for part in parts}
+
+    def test_both_authorized_locations_set_the_agent_path(self):
+        block = NginxConfigService()._create_agent_location_block(
+            "lob1/travel", "https://travel.example.com", "Travel"
+        )
+        locations = self._locations(block)
+        card = locations["= {{ROOT_PATH}}/agent/lob1/travel/.well-known/agent-card.json"]
+        rpc = locations["{{ROOT_PATH}}/agent/lob1/travel/"]
+        upstream = locations["= {{ROOT_PATH}}/agent/lob1/travel/_agent_card_upstream"]
+
+        for body in (card, rpc):
+            assert 'set $registered_agent_path "/lob1/travel";' in body
+            # A rewrite-phase set must come before the access-phase subrequest
+            # reads it; keep it above auth_request for readers.
+            assert body.index("set $registered_agent_path") < body.index("auth_request /validate;")
+        assert "registered_agent_path" not in upstream
+
+
+class TestTemplatesForwardAgentRoute:
+    """The shared /validate blocks force-set X-Registered-Agent-Path from nginx state."""
+
+    @staticmethod
+    def _templates():
+        from pathlib import Path
+
+        docker = Path(__file__).resolve().parents[2] / "docker"
+        return [
+            docker / "nginx_rev_proxy_http_only.conf",
+            docker / "nginx_rev_proxy_http_and_https.conf",
+        ]
+
+    def test_every_validate_block_force_sets_the_header(self):
+        for template in self._templates():
+            text = template.read_text()
+            blocks = text.split("location = /validate {")[1:]
+            assert blocks, template.name
+            for block in blocks:
+                body = block.split("\n    }", 1)[0]
+                assert "proxy_set_header X-Registered-Agent-Path $registered_agent_path;" in body, (
+                    template.name
+                )
+
+    def test_variable_has_an_http_scope_default_and_no_server_scope_set(self):
+        import re
+
+        for template in self._templates():
+            text = template.read_text()
+            assert 'map $host $registered_agent_path { default ""; }' in text, template.name
+            assert not re.search(r"^\s*set\s+\$registered_agent_path\b", text, re.MULTILINE), (
+                f"{template.name}: a server-scope set re-runs in the /validate subrequest"
+            )

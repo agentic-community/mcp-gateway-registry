@@ -29,7 +29,7 @@ from functools import lru_cache, wraps
 from pathlib import Path
 from string import Template
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse, urlsplit
 
 import boto3
 import httpx
@@ -891,6 +891,48 @@ def _audit_request_id_from_token(claims: dict) -> str | None:
     return _claim_str(raw.get("rid"))
 
 
+def _canonical_request_path(
+    original_url: str | None,
+) -> str:
+    """Return the path nginx routed this request on, derived from ``X-Original-URL``.
+
+    nginx picks a location using the normalized ``$uri``, and forwards the raw
+    ``$request_uri`` to ``/validate`` in ``X-Original-URL``. Code that classifies
+    a request by its path reads this function's result so it agrees with nginx.
+    For example, nginx routes ``/api/..%2fagent/x/`` to the ``/agent/x/``
+    location, and this function returns ``/agent/x/`` for it.
+
+    This matches nginx (verified against nginx 1.26.3):
+
+    - The path ends at the first raw ``?`` or ``#``. ``;`` is an ordinary
+      character, so the URL is split with ``urlsplit``, which, unlike
+      ``urlparse``, does not cut ``;params`` off the last segment.
+    - Percent escapes are decoded exactly once, so ``%2f`` is a separator and
+      ``%2e%2e`` is a dot segment, while ``%252e`` stays the literal ``%2e``.
+    - Runs of slashes are merged and ``.``/``..`` segments are resolved.
+    - A trailing slash is kept, including the one a trailing dot segment leaves
+      behind (``/api/x/..`` is ``/api/``).
+
+    A path that climbs above the root is clamped to ``/`` here. nginx refuses
+    such a request with 400 before any location runs, so it never reaches
+    ``/validate``.
+
+    Args:
+        original_url: The ``X-Original-URL`` header value from nginx.
+
+    Returns:
+        The canonical absolute path, or ``"/"`` when the URL is missing or empty.
+    """
+    if not original_url:
+        return "/"
+    raw_path = urlsplit(original_url).path
+    path = normalize_request_path(raw_path)
+    decoded = unquote(raw_path)
+    if not path.endswith("/") and decoded.endswith(("/", "/.", "/..")):
+        path += "/"
+    return path
+
+
 def _registered_proxy_url_matches(
     original_url: str,
     registered_path: str,
@@ -906,10 +948,8 @@ def _registered_proxy_url_matches(
     that location and fails closed. A virtual backend auth subrequest forces its
     URL to exactly ``<root>/<registered>/mcp``.
 
-    nginx matches locations on the normalized ``$uri`` while ``X-Original-URL``
-    carries the raw ``$request_uri``, so the raw path is canonicalized the same
-    way first (decoded once, slashes merged, dot-segments resolved; the trailing
-    slash kept, as in ``$uri``). Otherwise ``//jira/mcp``, which nginx routes to
+    The URL is compared in the form nginx routed on (see
+    ``_canonical_request_path``). Otherwise ``//jira/mcp``, which nginx routes to
     ``/jira/``, would be refused here.
 
     Like nginx, this decodes only once, so a double-encoded dot segment
@@ -921,10 +961,7 @@ def _registered_proxy_url_matches(
     """
     if not registered_path.startswith("/") or not registered_path.strip("/"):
         return False
-    raw_path = urlparse(original_url).path
-    path = normalize_request_path(raw_path)
-    if raw_path.endswith("/") and not path.endswith("/"):
-        path += "/"
+    path = _canonical_request_path(original_url)
     base_path = f"{REGISTRY_ROOT_PATH.rstrip('/')}/{registered_path.strip('/')}"
     if route_mode == "virtual":
         return path == f"{base_path}/mcp"
@@ -945,6 +982,9 @@ _NGINX_REGISTRATION_HEADERS: dict[str, str] = {
     "route_mode": "X-Registered-Route-Mode",
     "resolved_version": "X-Resolved-Version",
     "virtual_original_url": "X-Virtual-Original-URL",
+    # Set only by a generated A2A agent location (card and JSON-RPC): the
+    # registered path of the agent whose location nginx selected.
+    "agent_path": "X-Registered-Agent-Path",
 }
 
 
@@ -2588,6 +2628,7 @@ def parse_server_and_tool_from_url(original_url: str) -> tuple[str | None, str |
 def _classify_rate_limit_target(
     original_url: str | None,
     server_name: str | None,
+    a2a_agent_path: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Classify the request target into a (entity_type, name) pair for Limit B.
 
@@ -2598,8 +2639,12 @@ def _classify_rate_limit_target(
     Fine-grained tool/skill targets are a later phase (they need the JSON-RPC
     payload) and are not classified here. Returns (None, None) when the request
     is neither, so the caller simply skips the target gate.
+
+    ``a2a_agent_path`` is the agent ``/validate`` already authorized (see
+    ``_resolve_a2a_agent_path``). When given it is used instead of parsing the URL, so the
+    limit counts against the same agent the invoke check used.
     """
-    agent_path = _get_a2a_agent_path(original_url)
+    agent_path = a2a_agent_path or _get_a2a_agent_path(original_url)
     if agent_path:
         return "a2a_agent", agent_path
     if server_name:
@@ -2669,6 +2714,7 @@ async def _enforce_rate_limit(
     validation_result: dict,
     original_url: str | None,
     server_name: str | None,
+    a2a_agent_path: str | None = None,
 ) -> None:
     """Enforce caller + target rate limits; raise HTTPException(429) if over a limit.
 
@@ -2702,7 +2748,9 @@ async def _enforce_rate_limit(
     if not username and not client_id:
         return
 
-    target_entity_type, target_name = _classify_rate_limit_target(original_url, server_name)
+    target_entity_type, target_name = _classify_rate_limit_target(
+        original_url, server_name, a2a_agent_path
+    )
 
     # Scope: rate limiting applies to DATA-PLANE calls only (an MCP server or A2A
     # agent target). Control-plane /api/* requests have no classified target, so
@@ -4130,15 +4178,8 @@ def _is_registry_api_request(
     """
     if not original_url:
         return False
-
-    parsed = urlparse(original_url)
-    path = parsed.path
-
-    for pattern in REGISTRY_API_PATTERNS:
-        if path.startswith(pattern):
-            return True
-
-    return False
+    path = _canonical_request_path(original_url)
+    return any(path.startswith(pattern) for pattern in REGISTRY_API_PATTERNS)
 
 
 def _get_a2a_agent_path(
@@ -4152,7 +4193,8 @@ def _get_a2a_agent_path(
     resources. Agent paths may be multi-segment (e.g. "/lob1/travel"); the trailing
     agent-card discovery suffix is stripped so the card and JSON-RPC requests
     resolve to the same agent path. Returns None for any non-agent request so the
-    caller falls back to MCP handling.
+    caller falls back to MCP handling. The URL is read in the form nginx routed
+    on (see ``_canonical_request_path``).
 
     Args:
         original_url: The X-Original-URL header value from nginx.
@@ -4163,11 +4205,10 @@ def _get_a2a_agent_path(
     if not original_url:
         return None
 
-    parsed = urlparse(original_url)
-    path = parsed.path.strip("/")
+    path = _canonical_request_path(original_url).strip("/")
 
     registry_prefix = REGISTRY_ROOT_PATH.strip("/")
-    if registry_prefix and path.startswith(registry_prefix):
+    if registry_prefix and (path == registry_prefix or path.startswith(f"{registry_prefix}/")):
         path = path[len(registry_prefix) :].lstrip("/")
 
     parts = path.split("/") if path else []
@@ -4184,6 +4225,66 @@ def _get_a2a_agent_path(
         return None
 
     return "/" + "/".join(agent_segments)
+
+
+# A registered agent path as nginx_service renders it into X-Registered-Agent-Path:
+# a leading slash, then one or more segments of the characters
+# _NGINX_AGENT_PATH_SAFE allows. A "." or ".." segment is excluded separately,
+# since nginx never selects a location containing one.
+_REGISTERED_AGENT_PATH = re.compile(r"^(?:/[A-Za-z0-9._-]+)+$")
+
+
+def _resolve_a2a_agent_path(
+    original_url: str | None,
+    nginx_agent_path: str,
+) -> str | None:
+    """Return the agent a request must be authorized to invoke, or None.
+
+    When nginx selected a generated agent location, it says so in
+    ``X-Registered-Agent-Path`` (read only with the binding marker; see
+    ``_nginx_registration``). The caller then needs ``invoke_agent`` on that
+    agent, including for a sub-path of its route (``/agent/x/v1/message:send``),
+    which nginx sends to the same backend. The canonical URL is also expected to
+    lie inside ``{root}/agent/{path}/``; a request outside it gets a 403. This
+    keeps the authorized agent and the agent nginx sends the request to the same.
+
+    Without the header (an nginx template that predates it, or a location that
+    is not an agent route) the agent comes from the canonical URL alone.
+
+    Args:
+        original_url: The X-Original-URL header value from nginx.
+        nginx_agent_path: The trusted ``X-Registered-Agent-Path`` value, or
+            ``""`` when nginx did not assert an agent route.
+
+    Returns:
+        The agent path (leading slash) to authorize, or None for a non-agent
+        request.
+
+    Raises:
+        HTTPException: 403 when nginx asserted an agent route and the asserted
+            path is malformed or the URL does not lie inside that route.
+    """
+    if not nginx_agent_path:
+        return _get_a2a_agent_path(original_url)
+
+    route = f"{REGISTRY_ROOT_PATH.rstrip('/')}/agent{nginx_agent_path}/"
+    path = _canonical_request_path(original_url)
+    if (
+        not original_url
+        or not _REGISTERED_AGENT_PATH.match(nginx_agent_path)
+        or any(segment in (".", "..") for segment in nginx_agent_path.split("/"))
+        or not path.startswith(route)
+    ):
+        logger.warning(
+            "A2A request path is outside the route of agent %s that nginx selected",
+            nginx_agent_path,
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="Request path does not match the agent route",
+            headers={"Connection": "close"},
+        )
+    return nginx_agent_path
 
 
 # Admin scope/group markers that grant A2A invoke regardless of scope-doc shape.
@@ -4327,15 +4428,8 @@ def _is_federation_api_request(
     """
     if not original_url:
         return False
-
-    parsed = urlparse(original_url)
-    path = parsed.path
-
-    for pattern in FEDERATION_API_PATTERNS:
-        if path.startswith(pattern):
-            return True
-
-    return False
+    path = _canonical_request_path(original_url)
+    return any(path.startswith(pattern) for pattern in FEDERATION_API_PATTERNS)
 
 
 def _server_advertises_per_server_prm() -> bool:
@@ -4459,7 +4553,7 @@ def _virtual_parent_server_path(
     """
     if route_mode != "virtual" or not virtual_original_url:
         return None
-    parent = classify_request_url(urlparse(virtual_original_url).path, root_path=REGISTRY_ROOT_PATH)
+    parent = classify_request_url(urlsplit(virtual_original_url).path, root_path=REGISTRY_ROOT_PATH)
     if parent is None or parent[0] != ResourceType.VIRTUAL_SERVER:
         return None
     return parent[1]
@@ -4563,7 +4657,9 @@ async def _validate_request(request: Request):
         # fallback would authenticate on (and, since it is forwarded, leak) the
         # target-agent credential. For every non-agent path the historic
         # precedence (X-Authorization first, then Authorization) is preserved.
-        a2a_agent_path = _get_a2a_agent_path(original_url)
+        # Resolved once, from nginx's routing decision when it asserted one, so
+        # the token precedence, the invoke check and the rate limit all agree.
+        a2a_agent_path = _resolve_a2a_agent_path(original_url, registration["agent_path"])
         is_a2a_request = a2a_agent_path is not None
         if x_authorization:
             authorization = x_authorization
@@ -4647,13 +4743,14 @@ async def _validate_request(request: Request):
         endpoint_from_url = None
         if original_url:
             try:
-                parsed_url = urlparse(original_url)
-                path = parsed_url.path.strip("/")
+                path = _canonical_request_path(original_url).strip("/")
 
                 # Strip the registry's root path prefix so server_name extraction
                 # works correctly when the registry is hosted on a sub-path (e.g. /registry)
                 registry_prefix = REGISTRY_ROOT_PATH.strip("/")
-                if registry_prefix and path.startswith(registry_prefix):
+                if registry_prefix and (
+                    path == registry_prefix or path.startswith(f"{registry_prefix}/")
+                ):
                     path = path[len(registry_prefix) :].lstrip("/")
 
                 path_parts = path.split("/") if path else []
@@ -5661,7 +5758,10 @@ async def _validate_request(request: Request):
                     headers={"Connection": "close"},
                 )
 
-            request_path = urlparse(original_url).path
+            # Not yet decoded on purpose: the resource_binding helpers canonicalize
+            # it the way nginx does, so _canonical_request_path() here would decode
+            # twice. urlsplit, not urlparse, which would drop a trailing ";x".
+            request_path = urlsplit(original_url).path
             if not check_resource_token_allowed(request_path, root_path=REGISTRY_ROOT_PATH):
                 logger.warning(
                     f"Resource token for {hash_username(validation_result.get('username') or '')} "
@@ -5692,7 +5792,7 @@ async def _validate_request(request: Request):
                     # virtual_original_url is non-empty only behind a current
                     # nginx template (_nginx_registration), and only the internal
                     # virtual-backend auth location asserts route mode "virtual".
-                    parent_path = urlparse(virtual_original_url).path
+                    parent_path = urlsplit(virtual_original_url).path
                     parent = classify_request_url(parent_path, root_path=REGISTRY_ROOT_PATH)
                     if (
                         registration["route_mode"] != "virtual"
@@ -5769,7 +5869,7 @@ async def _validate_request(request: Request):
         # Rate limiting (issue #295): enforced AFTER authorization, keyed on the
         # validated-token identity. No-op unless RATE_LIMITING_ENABLED. Raises 429
         # on limit exceeded, which the outer 4xx handler re-raises as-is.
-        await _enforce_rate_limit(validation_result, original_url, server_name)
+        await _enforce_rate_limit(validation_result, original_url, server_name, a2a_agent_path)
 
         # Prepare JSON response data
         response_data = {

@@ -2904,6 +2904,9 @@ class NginxConfigService:
         proxy_set_header X-Virtual-Original-URL $scheme://$host$request_uri;
         proxy_set_header X-Registered-Server-Path "{safe_backend_path}";
         proxy_set_header X-Registered-Route-Mode "virtual";
+        # Not an agent route. Cleared because this location sends the binding
+        # marker, which makes /validate read the registration headers.
+        proxy_set_header X-Registered-Agent-Path "";
         proxy_set_header X-Resolved-Version $resolved_version;
         proxy_set_header X-Original-URI {{{{ROOT_PATH}}}}{safe_backend_path}/mcp;
         proxy_set_header X-Original-Method POST;
@@ -3289,6 +3292,11 @@ class NginxConfigService:
         dns_resolver_timeout = os.environ.get("NGINX_DNS_RESOLVER_TIMEOUT", "5")
         safe_name = self._sanitize_for_nginx_comment(agent_name)
         route = f"{AGENT_ROUTE_PREFIX}/{agent_path}"
+        # Tells /validate (X-Registered-Agent-Path) which agent this location
+        # serves. A rewrite-phase `set` is shared with the auth_request
+        # subrequest, and the shared /validate block sets the header from it,
+        # replacing any client-sent value.
+        registered_agent_path = self._sanitize_for_nginx_set(f"/{agent_path}")
         # Per the A2A spec the card document lives at a well-known path on the
         # ORIGIN, while the card's own "url" names the JSON-RPC endpoint and may
         # carry a path. Appending the suffix to backend_url asks the backend one
@@ -3312,6 +3320,7 @@ class NginxConfigService:
     location = {{{{ROOT_PATH}}}}{route}/.well-known/agent-card.json {{
         resolver {dns_resolver} valid=10s;
         resolver_timeout {dns_resolver_timeout}s;
+        set $registered_agent_path "{registered_agent_path}";
         auth_request /validate;
         auth_request_set $auth_subrequest_status $upstream_status;
         auth_request_set $auth_entra_outage_marker $upstream_http_x_entra_group_lookup_unavailable;
@@ -3352,6 +3361,7 @@ class NginxConfigService:
     location {{{{ROOT_PATH}}}}{route}/ {{
         resolver {dns_resolver} valid=10s;
         resolver_timeout {dns_resolver_timeout}s;
+        set $registered_agent_path "{registered_agent_path}";
         auth_request /validate;
         auth_request_set $auth_subrequest_status $upstream_status;
         auth_request_set $auth_entra_outage_marker $upstream_http_x_entra_group_lookup_unavailable;
