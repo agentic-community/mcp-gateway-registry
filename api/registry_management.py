@@ -2834,6 +2834,57 @@ def cmd_set_default_version(args: argparse.Namespace) -> int:
 # Agent Management Command Handlers
 
 
+# Keys of an agent config file that are sent to the registry
+AGENT_CONFIG_FIELDS = {
+    "protocol_version",
+    "name",
+    "description",
+    "path",
+    "url",
+    "id",  # caller-supplied asset id (#1276)
+    "version",
+    "capabilities",
+    "metadata",
+    "default_input_modes",
+    "default_output_modes",
+    "provider",
+    "security_schemes",
+    "skills",
+    "tags",
+    "visibility",
+    "allowed_groups",
+    "license",
+    "supported_protocol",
+    "trust_level",
+}
+
+
+def _agent_registration_fields(config: dict[str, Any]) -> dict[str, Any]:
+    """Return the known fields of an agent config, with camelCase A2A keys as field names."""
+    field_names = {
+        field.alias: name for name, field in AgentRegistration.model_fields.items() if field.alias
+    }
+    renamed = {field_names.get(key, key): value for key, value in config.items()}
+    return {key: value for key, value in renamed.items() if key in AGENT_CONFIG_FIELDS}
+
+
+def _normalize_security_schemes(schemes: dict[str, Any]) -> dict[str, Any]:
+    """Map common spellings of the scheme types to the values of the A2A spec."""
+    type_map = {
+        "http": "http",  # HTTP auth (including bearer)
+        "bearer": "http",  # Bearer is a type of HTTP auth
+        "apikey": "apiKey",
+        "api_key": "apiKey",
+        "oauth2": "oauth2",
+        "openidconnect": "openIdConnect",
+        "openid": "openIdConnect",
+    }
+    return {
+        name: {**scheme, "type": type_map.get(scheme.get("type", "").lower(), "http")}
+        for name, scheme in schemes.items()
+    }
+
+
 def cmd_agent_register(args: argparse.Namespace) -> int:
     """
     Register a new A2A agent from JSON configuration.
@@ -2853,13 +2904,7 @@ def cmd_agent_register(args: argparse.Namespace) -> int:
         with open(config_path) as f:
             config = json.load(f)
 
-        # A2A agent cards spell multi-word keys in camelCase; use the field names here.
-        field_names = {
-            field.alias: name
-            for name, field in AgentRegistration.model_fields.items()
-            if field.alias
-        }
-        config = {field_names.get(key, key): value for key, value in config.items()}
+        config = _agent_registration_fields(config)
 
         # Convert skills list of dicts to Skill objects
         # Handle both 'input_schema' and 'parameters' field names
@@ -2902,56 +2947,8 @@ def cmd_agent_register(args: argparse.Namespace) -> int:
                 logger.warning(f"Unknown visibility '{config['visibility']}', using 'public'")
                 config["visibility"] = AgentVisibility.PUBLIC
 
-        # Handle security_schemes conversion
-        # Normalize common security type variations to A2A spec values
         if "security_schemes" in config:
-            transformed_schemes = {}
-            for scheme_name, scheme_data in config["security_schemes"].items():
-                scheme_type = scheme_data.get("type", "").lower()
-                # Normalize to A2A spec values: apiKey, http, oauth2, openIdConnect
-                # Keep 'http' as is (for bearer auth), not 'bearer'
-                type_map = {
-                    "http": "http",  # HTTP auth (including bearer)
-                    "bearer": "http",  # Bearer is a type of HTTP auth
-                    "apikey": "apiKey",
-                    "api_key": "apiKey",
-                    "oauth2": "oauth2",
-                    "openidconnect": "openIdConnect",
-                    "openid": "openIdConnect",
-                }
-                mapped_type = type_map.get(scheme_type, "http")
-
-                # Preserve all fields from the original scheme data
-                transformed_scheme = dict(scheme_data)
-                transformed_scheme["type"] = mapped_type
-
-                transformed_schemes[scheme_name] = transformed_scheme
-            config["security_schemes"] = transformed_schemes
-
-        # Remove fields that aren't in AgentRegistration model
-        valid_fields = {
-            "protocol_version",
-            "name",
-            "description",
-            "path",
-            "url",
-            "id",  # caller-supplied asset id (#1276)
-            "version",
-            "capabilities",
-            "metadata",
-            "default_input_modes",
-            "default_output_modes",
-            "provider",
-            "security_schemes",
-            "skills",
-            "tags",
-            "visibility",
-            "allowed_groups",
-            "license",
-            "supported_protocol",
-            "trust_level",
-        }
-        config = {k: v for k, v in config.items() if k in valid_fields}
+            config["security_schemes"] = _normalize_security_schemes(config["security_schemes"])
 
         agent = AgentRegistration(**config)
         preflight = _preflight_duplicate_check(args, "agent", config)
@@ -3126,6 +3123,8 @@ def cmd_agent_update(args: argparse.Namespace) -> int:
         with open(config_path) as f:
             config = json.load(f)
 
+        config = _agent_registration_fields(config)
+
         # Convert skills list of dicts to Skill objects
         # Handle both 'input_schema' and 'parameters' field names
         skills = []
@@ -3170,46 +3169,8 @@ def cmd_agent_update(args: argparse.Namespace) -> int:
                 logger.warning(f"Unknown visibility '{config['visibility']}', using 'public'")
                 config["visibility"] = AgentVisibility.PUBLIC
 
-        # Handle security_schemes conversion
         if "security_schemes" in config:
-            transformed_schemes = {}
-            for scheme_name, scheme_data in config["security_schemes"].items():
-                scheme_type = scheme_data.get("type", "").lower()
-                type_map = {
-                    "http": "bearer",
-                    "bearer": "bearer",
-                    "apikey": "api_key",
-                    "api_key": "api_key",
-                    "oauth2": "oauth2",
-                }
-                mapped_type = type_map.get(scheme_type, "bearer")
-                transformed_schemes[scheme_name] = {
-                    "type": mapped_type,
-                    "description": scheme_data.get("description", ""),
-                }
-            config["security_schemes"] = transformed_schemes
-
-        # Remove fields that aren't in AgentRegistration model
-        valid_fields = {
-            "name",
-            "description",
-            "path",
-            "url",
-            "version",
-            "capabilities",
-            "metadata",
-            "provider",
-            "security_schemes",
-            "skills",
-            "tags",
-            "visibility",
-            "license",
-            "supported_protocol",
-            "supportedProtocol",
-            "trust_level",
-            "trustLevel",
-        }
-        config = {k: v for k, v in config.items() if k in valid_fields}
+            config["security_schemes"] = _normalize_security_schemes(config["security_schemes"])
 
         agent = AgentRegistration(**config)
         client = _create_client(args)

@@ -99,3 +99,24 @@ def test_server_managed_keys_are_still_left_out(tmp_path):
 
     assert agent.is_enabled is False
     assert agent.num_stars == 0
+
+
+def test_agent_update_sends_the_same_fields(tmp_path):
+    config_file = _write_config(
+        tmp_path,
+        visibility="group-restricted",
+        allowedGroups=["hr-team"],
+        defaultInputModes=["application/json"],
+        securitySchemes={"google": {"type": "openIdConnect", "openIdConnectUrl": "https://x"}},
+    )
+    client = MagicMock()
+    args = SimpleNamespace(config=str(config_file), path="/salary-calculator")
+    with patch.object(registry_management, "_create_client", return_value=client):
+        assert registry_management.cmd_agent_update(args) == 0
+    agent = client.update_agent.call_args[0][1]
+
+    request = AgentRegistrationRequest(**agent.model_dump(exclude_none=True, by_alias=True))
+
+    assert request.allowed_groups == ["hr-team"]
+    assert request.default_input_modes == ["application/json"]
+    assert request.security_schemes["google"]["type"] == "openIdConnect"
