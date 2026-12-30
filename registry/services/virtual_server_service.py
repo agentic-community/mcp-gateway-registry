@@ -436,6 +436,80 @@ class VirtualServerService:
 
         return success
 
+    async def visible_mappings(
+        self,
+        config: VirtualServerConfig,
+        user_context: dict | None,
+    ) -> list[ToolMapping]:
+        """Return the tool mappings this caller may see, as the tools route resolves them.
+
+        A mapping is kept only when ``_resolve_tool_list`` resolves it for this
+        caller, so every read of a virtual server agrees with its tools route:
+        backend server access, tool scopes, required scope overrides, version
+        pins, security blocks and app-only tools all apply.
+
+        Args:
+            config: The stored configuration.
+            user_context: The authenticated caller, or None (sees nothing).
+
+        Returns:
+            The visible mappings, in their stored order.
+        """
+        resolved = await self._resolve_tool_list(config, user_context)
+        names = {tool.name for tool in resolved}
+        return [m for m in config.tool_mappings if _get_effective_tool_name(m) in names]
+
+    async def config_for_caller(
+        self,
+        config: VirtualServerConfig,
+        user_context: dict | None,
+    ) -> VirtualServerConfig:
+        """Return a virtual server's configuration limited to the caller's mappings.
+
+        A caller who may read the virtual server but not all of its backends or
+        tools gets the mappings the tools route resolves for them, and the scope
+        overrides of those mappings.
+
+        Args:
+            config: The stored configuration.
+            user_context: The authenticated caller, or None (sees nothing).
+
+        Returns:
+            A copy holding only the mappings, and their scope overrides, the
+            tools route resolves for this caller. The input is not modified.
+        """
+        kept = await self.visible_mappings(config, user_context)
+        kept_names = {_get_effective_tool_name(m) for m in kept}
+        overrides = [o for o in config.tool_scope_overrides if o.tool_alias in kept_names]
+        return config.model_copy(update={"tool_mappings": kept, "tool_scope_overrides": overrides})
+
+    async def summary_for_caller(
+        self,
+        config: VirtualServerConfig,
+        user_context: dict | None,
+        *,
+        full_access: bool = False,
+    ) -> VirtualServerInfo:
+        """Return a virtual server's summary counting only what the caller may see.
+
+        ``tool_count``, ``backend_count`` and ``backend_paths`` cover only the
+        mappings the tools route resolves for this caller, so the summary agrees
+        with that route.
+
+        Args:
+            config: The stored configuration.
+            user_context: The authenticated caller, or None (sees nothing).
+            full_access: True for a caller who manages virtual servers; the
+                summary then covers every mapping.
+
+        Returns:
+            The caller's summary.
+        """
+        if full_access:
+            return self._config_to_info(config)
+        kept = await self.visible_mappings(config, user_context)
+        return self._config_to_info(config.model_copy(update={"tool_mappings": kept}))
+
     async def resolve_tools(
         self,
         path: str,

@@ -52,6 +52,29 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _is_virtual_server_admin(
+    user_context: dict,
+) -> bool:
+    """Return True when the caller may create and edit virtual servers.
+
+    The admin signals ``_require_admin`` accepts: ``is_admin``, or the
+    ``mcp-registry-admin`` group or scope. ``can_modify_servers`` is not one.
+
+    Args:
+        user_context: Authenticated user context.
+
+    Returns:
+        True for a registry administrator.
+    """
+    groups = user_context.get("groups", [])
+    scopes = user_context.get("scopes", [])
+    return bool(
+        user_context.get("is_admin", False)
+        or "mcp-registry-admin" in groups
+        or "mcp-registry-admin" in scopes
+    )
+
+
 def _require_admin(
     user_context: dict,
 ) -> None:
@@ -74,16 +97,9 @@ def _require_admin(
     Raises:
         HTTPException: 403 if the user is not an administrator.
     """
-    is_admin = user_context.get("is_admin", False)
-
     # Explicit admin group/scope membership is also accepted as an admin
     # signal. can_modify_servers is intentionally excluded.
-    groups = user_context.get("groups", [])
-    scopes = user_context.get("scopes", [])
-    has_admin_group = "mcp-registry-admin" in groups
-    has_admin_scope = "mcp-registry-admin" in scopes
-
-    if not (is_admin or has_admin_group or has_admin_scope):
+    if not _is_virtual_server_admin(user_context):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Administrator privileges required",
@@ -209,29 +225,34 @@ async def list_virtual_servers(
 ) -> dict:
     """List all virtual servers with summary information."""
     service = get_virtual_server_service()
-    all_servers = await service.list_virtual_servers()
+    all_configs = await service.list_virtual_server_configs()
 
     # Filter based on list_virtual_server permission
     ui_permissions = user_context.get("ui_permissions", {})
     list_virtual_perms = ui_permissions.get("list_virtual_server", [])
 
-    # Admin users or users with "all" permission see everything
     # Admins, view_all holders (issue #2099) and "all" grants see every one.
     if user_context.get("is_admin") or can_view_all(user_context) or "all" in list_virtual_perms:
-        filtered_servers = all_servers
+        filtered_configs = all_configs
     else:
-        # Filter to only virtual servers the user has explicit permission for
         # Permission values are virtual server paths like "/virtual/my-server"
         normalized_perms = [p.strip("/") for p in list_virtual_perms]
-        filtered_servers = [s for s in all_servers if s.path.strip("/") in normalized_perms]
+        filtered_configs = [c for c in all_configs if c.path.strip("/") in normalized_perms]
 
     logger.info(
-        f"Returning {len(filtered_servers)} virtual servers for user "
-        f"{user_context.get('username', 'unknown')} (filtered from {len(all_servers)} total)"
+        f"Returning {len(filtered_configs)} virtual servers for user "
+        f"{user_context.get('username', 'unknown')} (filtered from {len(all_configs)} total)"
     )
+    # Each summary counts and lists only the mappings the tools route resolves
+    # for this caller. Admins manage virtual servers and see every mapping.
+    full_access = _is_virtual_server_admin(user_context)
+    summaries = [
+        await service.summary_for_caller(c, user_context, full_access=full_access)
+        for c in filtered_configs
+    ]
     return {
-        "virtual_servers": [s.model_dump(mode="json") for s in filtered_servers],
-        "total_count": len(filtered_servers),
+        "virtual_servers": [s.model_dump(mode="json") for s in summaries],
+        "total_count": len(summaries),
     }
 
 
@@ -368,7 +389,12 @@ async def get_virtual_server(
             detail=f"Virtual server not found: {normalized}",
         )
 
-    return config
+    # Admins manage virtual servers and the edit form saves the mappings back,
+    # so they get every mapping. Anyone else sees exactly the mappings the
+    # tools route resolves for them.
+    if _is_virtual_server_admin(user_context):
+        return config
+    return await service.config_for_caller(config, user_context)
 
 
 @router.post(
