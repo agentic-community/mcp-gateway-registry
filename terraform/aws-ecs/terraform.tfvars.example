@@ -726,6 +726,10 @@ registry_api_token = "m3zT65wREARMVDToKosg_DgNkKqS_434hNxy3sslGPY"
 # ranking exactly. Default: true
 # search_exact_term_first_enabled = true
 
+# Search: most tools a skill result lists in allowed_tools (0 to 100). Opening the
+# skill always gives the whole list. 0 returns an empty list in search. Default: 10
+# skill_search_max_tools = 10
+
 # ============================================================================
 # REGISTRATION GATE / ADMISSION CONTROL (Issue #809)
 # ============================================================================

@@ -19,6 +19,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from registry.schemas.skill_models import ToolReference
+
 logger = logging.getLogger(__name__)
 
 
@@ -33,6 +35,7 @@ INLINE_SKILL_MD_CONTENT: str = "# Inline Skill\n\nThis content is stored in the 
 SKILL_MD_URL: str = "https://example.com/SKILL.md"
 SKILL_MD_RAW_URL: str = "https://raw.example.com/SKILL.md"
 URL_FETCHED_CONTENT: str = "# URL Skill\n\nThis content was fetched from a URL."
+LINKED_TOOLS: list[ToolReference] = [ToolReference(tool_name="create_issue", server_path="/github")]
 PNG_RESOURCE_PATH: str = "assets/logo.png"
 PNG_SIZE_BYTES: int = 76_091
 PNG_SIGNATURE: bytes = b"\x89PNG\r\n\x1a\n"
@@ -200,6 +203,7 @@ class TestSkillInlineContent:
         """When a skill has skill_md_content set, the endpoint returns it directly."""
         # Arrange
         mock_skill = _make_mock_skill(skill_md_content=INLINE_SKILL_MD_CONTENT)
+        mock_skill.allowed_tools = LINKED_TOOLS
         mock_skill_service.get_skill.return_value = mock_skill
 
         # Act
@@ -211,6 +215,7 @@ class TestSkillInlineContent:
         assert data["content"] == INLINE_SKILL_MD_CONTENT
         assert data["source"] == "inline"
         assert data["path"] == INLINE_SKILL_PATH
+        assert data["allowed_tools"] == [{"server_path": "/github", "tool_name": "create_issue"}]
 
     def test_inline_content_response_has_no_url_field(
         self,
@@ -238,6 +243,7 @@ class TestSkillInlineContent:
         """When skill_md_content is None, the endpoint fetches from the URL."""
         # Arrange
         mock_skill = _make_mock_skill(skill_md_content=None)
+        mock_skill.allowed_tools = LINKED_TOOLS
         mock_skill_service.get_skill.return_value = mock_skill
 
         # Mock the httpx fetch and SSRF check (avoids DNS resolution in tests)
@@ -266,6 +272,7 @@ class TestSkillInlineContent:
         data = response.json()
         assert data["content"] == URL_FETCHED_CONTENT
         assert data["url"] == SKILL_MD_RAW_URL
+        assert data["allowed_tools"] == [{"server_path": "/github", "tool_name": "create_issue"}]
         assert "source" not in data
 
     def test_falls_through_to_url_fetch_when_skill_md_content_is_empty_string(

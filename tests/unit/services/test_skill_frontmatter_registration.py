@@ -3,15 +3,23 @@
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from pydantic import ValidationError
 
 from registry.exceptions import SkillValidationError
-from registry.schemas.skill_models import SkillCard, SkillRegistrationRequest
+from registry.schemas.skill_models import (
+    MAX_SKILL_TOOLS,
+    ContentIntegrity,
+    SkillCard,
+    SkillRegistrationRequest,
+    ToolReference,
+)
 from registry.services.skill_frontmatter import read_registration_frontmatter
 from registry.services.skill_service import (
     SkillService,
     _apply_frontmatter_version,
     _check_skill_md_frontmatter,
     _fill_update_version,
+    _listed_registry_tools,
     _validate_skill_md_frontmatter,
 )
 from registry.utils.url_utils import skill_md_folder_name
@@ -273,12 +281,84 @@ class TestApplyFrontmatterVersion:
         assert "differs from SKILL.md frontmatter version" in caplog.text
 
 
+_CREATE_ISSUE = ToolReference(tool_name="create_issue", server_path="/github")
+
+
+def _listing(
+    allowed_tools: object,
+) -> ContentIntegrity:
+    return ContentIntegrity(
+        composite_hash="c" * 64, skill_md_frontmatter={"allowed-tools": allowed_tools}
+    )
+
+
+class TestListedRegistryTools:
+    @pytest.mark.parametrize(
+        "listed",
+        [
+            "github/create_issue",
+            "/github/create_issue",
+            "mcp__github__create_issue",
+            "Read, github/create_issue, Bash(git add *)",
+            "Bash(scripts/run.sh *) mcp__github__create_issue github/create_issue",
+            ["Read", "github/create_issue"],
+        ],
+    )
+    def test_reads_tools_that_name_a_server(self, listed: object) -> None:
+        assert _listed_registry_tools(_listing(listed)) == [_CREATE_ISSUE]
+
+    @pytest.mark.parametrize(
+        "listed",
+        [
+            None,
+            "",
+            5,
+            [],
+            {"github/x": "y"},
+            [{"github/x": "y"}],
+            "Read Bash(git:*)",
+            "mcp__github",
+            "mcp__github__*",
+            "github/*",
+            "/x",
+        ],
+    )
+    def test_ignores_everything_else(self, listed: object) -> None:
+        assert _listed_registry_tools(_listing(listed)) == []
+
+    def test_keeps_at_most_the_limit_and_logs_it(self, caplog: pytest.LogCaptureFixture) -> None:
+        listed = [f"github/tool_{i}" for i in range(MAX_SKILL_TOOLS + 1)]
+        tools = _listed_registry_tools(_listing(listed))
+        assert [t.tool_name for t in tools] == [f"tool_{i}" for i in range(MAX_SKILL_TOOLS)]
+        assert "keeping the first" in caplog.text
+
+    def test_request_over_the_limit_is_refused(self) -> None:
+        with pytest.raises(ValidationError, match="allowed_tools"):
+            _request(allowed_tools=[_CREATE_ISSUE] * (MAX_SKILL_TOOLS + 1))
+
+    def test_stored_card_over_the_limit_is_trimmed(self, caplog: pytest.LogCaptureFixture) -> None:
+        card = SkillCard(
+            path="/skills/triage",
+            name="triage",
+            description="Triage issues",
+            skill_md_url="https://example.com/SKILL.md",
+            allowed_tools=[_CREATE_ISSUE] * (MAX_SKILL_TOOLS + 1),
+        )
+        assert len(card.allowed_tools) == MAX_SKILL_TOOLS
+        assert "/skills/triage has 101 allowed_tools" in caplog.text
+
+    def test_no_baseline_or_no_frontmatter(self) -> None:
+        assert _listed_registry_tools(None) == []
+        assert _listed_registry_tools(ContentIntegrity(composite_hash="c" * 64)) == []
+
+
 class TestRegisterSkill:
     @staticmethod
     async def _register(
         skill_md: bytes,
         request: SkillRegistrationRequest,
         integrity_fetch_fails: bool = False,
+        integrity: ContentIntegrity | None = None,
     ) -> tuple[SkillCard | None, AsyncMock]:
         service = SkillService()
         service._repo = AsyncMock()
@@ -291,7 +371,7 @@ class TestRegisterSkill:
                 return None
             if skill_md_check is not None:
                 skill_md_check(skill_md)
-            return None
+            return integrity
 
         validation = {
             "valid": True,
@@ -327,6 +407,23 @@ class TestRegisterSkill:
     async def test_keeps_request_version(self) -> None:
         skill, _ = await self._register(_skill_md(version="1.2.0"), _request(version="9.9"))
         assert skill.metadata.version == "9.9"
+
+    @pytest.mark.asyncio
+    async def test_stores_listed_tools_when_request_has_none(self) -> None:
+        skill, _ = await self._register(
+            _skill_md(), _request(), integrity=_listing("github/create_issue Read")
+        )
+        assert skill.allowed_tools == [_CREATE_ISSUE]
+
+    @pytest.mark.asyncio
+    async def test_keeps_request_tools(self) -> None:
+        by_hand = ToolReference(tool_name="get_me", server_path="/github")
+        skill, _ = await self._register(
+            _skill_md(),
+            _request(allowed_tools=[by_hand]),
+            integrity=_listing("github/create_issue"),
+        )
+        assert skill.allowed_tools == [by_hand]
 
     @pytest.mark.asyncio
     async def test_failed_baseline_fetch_is_refused_when_validation_is_on(

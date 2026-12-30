@@ -17,11 +17,16 @@ from ..auth.asset_permissions import (
     user_can_discover_asset,
 )
 from ..auth.dependencies import nginx_proxied_auth
-from ..auth.tool_filter import filter_tools_for_user, tool_allowed_for_user
+from ..auth.tool_filter import (
+    filter_tools_for_user,
+    tool_allowed_for_user,
+    tool_visible_without_audit,
+)
 from ..constants import DeploymentType
 from ..core.config import DeploymentMode, RegistryMode, settings
 from ..repositories.factory import get_search_repository, get_skill_repository
 from ..repositories.interfaces import SearchRepositoryBase
+from ..schemas.skill_models import MAX_SKILL_TOOLS
 from ..services.agent_service import agent_service
 from ..services.custom_entity_scopes import entity_scope as _entity_scope
 from ..services.custom_entity_scopes import resolve_list_grant as _resolve_list_grant
@@ -371,6 +376,13 @@ class SkillSearchResult(BaseModel):
     tags: list[str] = Field(default_factory=list)
     skill_md_url: str | None = None
     skill_md_raw_url: str | None = None
+    allowed_tools: list[dict[str, str]] = Field(
+        default_factory=list,
+        description=(
+            "First MCP server tools the skill uses that the caller may see, up to "
+            "SKILL_SEARCH_MAX_TOOLS. The skill's content route returns all of them."
+        ),
+    )
     version: str | None = None
     author: str | None = None
     visibility: str | None = None
@@ -740,25 +752,67 @@ def _skill_health_from_record(
     return status_value, checked
 
 
+async def visible_skill_tools(
+    tools: list[dict[str, Any]],
+    user_context: dict,
+    blocked_cache: dict[str, set[str]],
+) -> list[dict[str, str]]:
+    """Return the MCP server tools a skill lists that tool search would show this caller.
+
+    Runs tool search's three checks: the caller's scopes, access to the server,
+    and tools blocked by the security scan.
+
+    Args:
+        tools: The skill's ``allowed_tools`` as dicts.
+        user_context: The caller.
+        blocked_cache: Per-request memo for ``blocked_names_for``.
+
+    Returns:
+        ``server_path`` and ``tool_name`` of each visible tool. Tools that name
+        no server are left out, because no allowlist covers them.
+    """
+    linked = [
+        {"server_path": tool["server_path"], "tool_name": tool["tool_name"]}
+        for tool in tools
+        if isinstance(tool, dict)
+        and tool.get("server_path")
+        and tool_visible_without_audit(tool["server_path"], tool["tool_name"], user_context)
+    ]
+    shown: set[tuple[str, str]] = set()
+    for path in {tool["server_path"] for tool in linked}:
+        if not await _user_can_access_server(path, "", user_context, honor_view_all=True):
+            continue
+        on_server = [tool for tool in linked if tool["server_path"] == path]
+        if path.startswith("/virtual/"):
+            on_server = await _hide_blocked_virtual_tools(path, on_server, blocked_cache)
+        blocked = await blocked_names_for(path, blocked_cache)
+        shown.update((path, t["tool_name"]) for t in on_server if t["tool_name"] not in blocked)
+    return [tool for tool in linked if (tool["server_path"], tool["tool_name"]) in shown]
+
+
 async def _apply_skill_records(
     skills: list[SkillSearchResult],
     metadata_paths: list[str] | None,
+    user_context: dict,
+    blocked_cache: dict[str, set[str]],
 ) -> None:
-    """Overlay health and projected metadata from the skills collection.
+    """Overlay health, tools and projected metadata from the skills collection.
 
-    One batch read covers both: health always, metadata only when the caller
-    requested a projection (Issue #1277). Reading health here, not from the
+    One batch read covers them: health and tools always, metadata only when the
+    caller requested a projection (Issue #1277). Reading health here, not from the
     search index, keeps search in step with the UI and the health endpoint,
     which use the same collection (issue #1952).
 
     Args:
         skills: Skill results that passed the access checks; updated in place.
         metadata_paths: Validated metadata projection paths, or None.
+        user_context: The caller, used to leave out tools they may not see.
+        blocked_cache: Per-request memo shared with the other search sections.
     """
     if not skills:
         return
 
-    fields = list(SKILL_HEALTH_FIELDS)
+    fields = [*SKILL_HEALTH_FIELDS, "allowed_tools"]
     if metadata_paths is not None:
         fields.append("metadata")
 
@@ -769,6 +823,10 @@ async def _apply_skill_records(
     for skill in skills:
         record = records.get(skill.path, {})
         skill.health_status, skill.last_checked_time = _skill_health_from_record(record)
+        tools = await visible_skill_tools(
+            (record.get("allowed_tools") or [])[:MAX_SKILL_TOOLS], user_context, blocked_cache
+        )
+        skill.allowed_tools = tools[: settings.skill_search_max_tools]
         if metadata_paths is not None:
             raw_meta = record.get("metadata")
             skill.metadata = project_metadata(
@@ -1163,7 +1221,7 @@ async def semantic_search(
             )
         )
 
-    await _apply_skill_records(filtered_skills, _metadata_paths)
+    await _apply_skill_records(filtered_skills, _metadata_paths, user_context, blocked_cache)
 
     # Process virtual servers
     filtered_virtual_servers: list[VirtualServerSearchResult] = []

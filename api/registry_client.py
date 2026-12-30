@@ -1128,6 +1128,9 @@ class SkillSearchResult(BaseModel):
     tags: list[str] = Field(default_factory=list, description="Skill tags")
     skill_md_url: str | None = Field(None, description="Skill markdown URL")
     skill_md_raw_url: str | None = Field(None, description="Skill markdown raw URL")
+    allowed_tools: list[dict[str, Any]] = Field(
+        default_factory=list, description="First MCP server tools the skill uses"
+    )
     version: str | None = Field(None, description="Skill version")
     author: str | None = Field(None, description="Skill author")
     visibility: str | None = Field(None, description="Visibility setting")
@@ -1723,6 +1726,9 @@ class SkillCard(BaseModel):
     is_enabled: bool = Field(default=True, description="Whether skill is enabled")
     tags: list[str] = Field(default_factory=list, description="Tags")
     target_agents: list[str] = Field(default_factory=list, description="Target coding assistants")
+    allowed_tools: list[dict[str, Any]] = Field(
+        default_factory=list, description="Tools the skill uses"
+    )
     metadata: dict[str, Any] | None = Field(
         None, description="Skill metadata (author, version, extra)"
     )
@@ -1819,6 +1825,9 @@ class SkillContentResponse(BaseModel):
 
     content: str = Field(..., description="SKILL.md content")
     url: str = Field(..., description="URL content was fetched from")
+    allowed_tools: list[dict[str, Any]] = Field(
+        default_factory=list, description="MCP server tools the skill uses"
+    )
 
 
 class SkillMcpManifestFile(BaseModel):

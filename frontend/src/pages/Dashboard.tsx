@@ -197,7 +197,7 @@ const Toast: React.FC<ToastProps> = ({ message, type, onClose }) => {
   }, [onClose]);
 
   return (
-    <div className="fixed top-4 right-4 z-50 animate-slide-in-top">
+    <div className="fixed top-4 right-4 z-[60] animate-slide-in-top">
       <div className={`flex items-center p-4 rounded-lg shadow-lg border ${
         type === 'success'
           ? 'bg-success-50 border-success-200 text-success-800 dark:bg-success-900/50 dark:border-success-700 dark:text-success-200'
@@ -228,6 +228,21 @@ const normalizeAgentStatus = (status?: string | null): Agent['status'] => {
     return 'unhealthy';
   }
   return 'unknown';
+};
+
+const MAX_MISSING_TOOLS_NAMED = 5;
+
+// Tools a saved skill lists that no enabled server has. A failed check says nothing.
+const missingToolsNote = async (skillPath: string): Promise<string> => {
+  try {
+    const { data } = await axios.get(`/api/skills/${skillPath.replace(/^\/skills\//, '')}/tools`);
+    const missing: string[] = data.missing_tools || [];
+    if (!missing.length) return '';
+    const more = missing.length - MAX_MISSING_TOOLS_NAMED;
+    return ` Tools not available in the registry: ${missing.slice(0, MAX_MISSING_TOOLS_NAMED).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+  } catch {
+    return '';
+  }
 };
 
 const buildAgentAuthHeaders = (token?: string | null) =>
@@ -605,6 +620,7 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
     visibility: 'public' as 'public' | 'private' | 'group',
     tags: '',  // Raw string, parsed on save
     target_agents: '',  // Raw string, parsed on save
+    allowed_tools: [],
     metadata: '',  // JSON string for custom metadata
     status: 'draft' as 'active' | 'draft' | 'deprecated' | 'beta',
     auth_scheme: 'none' as 'none' | 'global_credentials' | 'bearer' | 'api_key',
@@ -1980,6 +1996,7 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
         visibility: skill.visibility || 'public',
         tags: (skill.tags || []).join(', '),
         target_agents: (skill.target_agents || []).join(', '),
+        allowed_tools: skill.allowed_tools || [],
         metadata: skill.metadata?.extra ? JSON.stringify(skill.metadata.extra, null, 2) : '',
         status: (skill.status || 'active') as 'active' | 'draft' | 'deprecated' | 'beta',
         auth_scheme: (skill.auth_scheme || 'none') as 'none' | 'global_credentials' | 'bearer' | 'api_key',
@@ -2010,6 +2027,7 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
         visibility: 'public',
         tags: '',
         target_agents: '',
+        allowed_tools: [],
         metadata: '',
         status: 'draft',
         auth_scheme: 'none',
@@ -2124,6 +2142,11 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
         visibility: skillForm.visibility,
         tags: parseTags(skillForm.tags),
         target_agents: parseTags(skillForm.target_agents),
+        // Left out when untouched, so tools read from SKILL.md keep following it.
+        allowed_tools:
+          skillForm.allowed_tools === editingSkill?.allowed_tools
+            ? undefined
+            : skillForm.allowed_tools,
         metadata: parsedMetadata,
         status: skillForm.status,
         auth_scheme: skillForm.auth_scheme,
@@ -2172,15 +2195,15 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
             custom_headers: upstreamHeaders,
           });
         }
-        showToast('Skill updated successfully!', 'success');
+        showToast(`Skill updated successfully!${await missingToolsNote(editingSkill.path)}`, 'success');
         notifyDataChanged();
       } else {
         // Create new skill (custom_headers accepted on the create payload).
         if (upstreamHeaders.length > 0) {
           payload.custom_headers = upstreamHeaders;
         }
-        await axios.post('/api/skills', payload);
-        showToast('Skill registered successfully!', 'success');
+        const { data } = await axios.post('/api/skills', payload);
+        showToast(`Skill registered successfully!${await missingToolsNote(data.path)}`, 'success');
         notifyDataChanged();
       }
 
@@ -2189,8 +2212,7 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
       handleCloseSkillModal();
     } catch (error: any) {
       console.error('Failed to save skill:', error);
-      const errorMsg = error.response?.data?.detail || 'Failed to save skill';
-      showToast(errorMsg, 'error');
+      showToast(extractErrorDetail(error, 'Failed to save skill'), 'error');
     } finally {
       setSkillFormLoading(false);
     }

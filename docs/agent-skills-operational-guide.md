@@ -384,7 +384,17 @@ References, scripts and agents always come back in `content`, with any invalid U
 
 ## Tool Validation
 
-Skills can reference required MCP server tools. Validate tool availability:
+Skills can reference MCP server tools. List them in `allowed-tools` in the SKILL.md frontmatter, as `server/tool` or `mcp__server__tool`, where `server` is the server's path in the registry:
+
+```yaml
+allowed-tools: github/create_issue mcp__jira__add_comment Read
+```
+
+The registry saves these tools when the skill is registered and when its content is fetched again. Tools set in the API request are kept instead. Names without a server, such as `Read`, are the assistant's own tools and are not saved as registry tools. A skill can hold up to 100: extra tools in SKILL.md are dropped with a log line, and a request with more is refused.
+
+Agents get these tools as `allowed_tools`, limited to the tools the caller may see. A skill search result lists the first 10, which `SKILL_SEARCH_MAX_TOOLS` changes. Opening the skill gives all of them.
+
+Validate tool availability:
 
 **UI:** Click the wrench icon on a skill card.
 

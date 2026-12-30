@@ -26,6 +26,7 @@ from pydantic import (
     ConfigDict,
     Field,
     HttpUrl,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -52,6 +53,10 @@ def _utc_now() -> datetime:
 
 # Skill names that would collide with a fixed route under /api/skills/.
 RESERVED_SKILL_NAMES: frozenset[str] = frozenset({"mcp-manifests"})
+
+
+# Most tools one skill may store. SKILL_SEARCH_MAX_TOOLS sets how many search returns.
+MAX_SKILL_TOOLS: int = 100
 
 
 class VisibilityEnum(str, Enum):
@@ -379,6 +384,23 @@ class SkillCard(ProxyableMixin):
             raise ValueError("Path must start with /skills/")
         return v
 
+    @field_validator("allowed_tools")
+    @classmethod
+    def _cap_allowed_tools(
+        cls,
+        v: list[ToolReference],
+        info: ValidationInfo,
+    ) -> list[ToolReference]:
+        """Keep the first MAX_SKILL_TOOLS. Refusing more would stop a stored skill loading."""
+        if len(v) > MAX_SKILL_TOOLS:
+            logger.warning(
+                "Skill %s has %d allowed_tools; keeping the first %d",
+                info.data.get("path"),
+                len(v),
+                MAX_SKILL_TOOLS,
+            )
+        return v[:MAX_SKILL_TOOLS]
+
     @model_validator(mode="after")
     def _validate_proxy_target(self) -> "SkillCard":
         """If proxied, require an explicit proxy_target_url (skills have no native backend).
@@ -420,6 +442,7 @@ class SkillInfo(BaseModel):
     metadata: SkillMetadata | None = None
     compatibility: str | None = None
     target_agents: list[str] = Field(default_factory=list)
+    allowed_tools: list[ToolReference] = Field(default_factory=list)
     is_enabled: bool = True
     visibility: VisibilityEnum = VisibilityEnum.PUBLIC
     allowed_groups: list[str] = Field(default_factory=list)
@@ -531,7 +554,7 @@ class SkillRegistrationRequest(ProxyableMixin):
     requirements: list[CompatibilityRequirement] = Field(default_factory=list)
     target_agents: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] | None = None
-    allowed_tools: list[ToolReference] = Field(default_factory=list)
+    allowed_tools: list[ToolReference] = Field(default_factory=list, max_length=MAX_SKILL_TOOLS)
     tags: list[str] = Field(default_factory=list)
     visibility: VisibilityEnum = Field(default=VisibilityEnum.PUBLIC)
     allowed_groups: list[str] = Field(default_factory=list)

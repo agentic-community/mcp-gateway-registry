@@ -6856,7 +6856,7 @@
           "skills"
         ],
         "summary": "List all skills",
-        "description": "List all registered skills with visibility filtering and pagination.",
+        "description": "List all registered skills with visibility filtering and pagination.\n\nEach skill's ``allowed_tools`` is the whole stored list, not only the tools\nthe caller may see. The edit form saves the list back, so it needs all of it.",
         "operationId": "list_skills_api_skills_get",
         "parameters": [
           {
@@ -7414,7 +7414,7 @@
           "skills"
         ],
         "summary": "Get SKILL.md content",
-        "description": "Fetch skill content.\n\nWith ``encoding=base64`` every read (SKILL.md or a resource) returns\n``content_base64``, ``encoding``, ``size_bytes`` and ``path`` holding the\nexact bytes, after the same access, drift, manifest and size checks.\n\nWithout ``resource``: returns SKILL.md markdown and the resource manifest.\nWith ``include_frontmatter=true`` the SKILL.md response also carries two\nfields for display. ``frontmatter`` is the leading ``---`` block parsed\nwith the loader registration uses: a mapping of strings, lists and nested\nmappings, or ``null`` when the document has no block or the block is not\nvalid, plain YAML. ``frontmatter_block`` is that block exactly as\n``content`` starts with it, marker lines included, or ``null`` when there\nis no block; the markdown body is the rest of ``content``. Both fields are\nomitted for a document longer than 524,288 characters. ``content`` is\nalways the whole, unchanged document.\n\nWith ``resource``: returns the content of the specified companion file\n(validated against the stored manifest to prevent path traversal).\n``reference``, ``script`` and ``agent`` resources are returned as text in\n``content`` (invalid bytes are replaced, not rejected). ``asset`` resources\nthat are valid UTF-8 with no NUL bytes (templates, schemas, data files) are\nalso returned as text in ``content``, byte-exact. Other assets are returned\nas base64 in ``content_base64`` with ``encoding: \"base64\"``. The asset shape\ndepends on the file's bytes, so clients must branch on ``encoding`` rather\nthan on the path. Every resource response includes ``size_bytes``, the byte\nlength of the file as fetched upstream. Every branch returns JSON, so an\nattacker-controlled extension or body can never select an executable\nresponse content type.\n\nA SKILL.md read also updates the skill's ``health_status``: a successful\nread, or serving inline content, marks a skill that is not already healthy\nas healthy, and a 404 or 410 from the SKILL.md URL marks a skill that is\nnot already unhealthy as unhealthy. Other failures, and companion resource\nreads, leave it unchanged.",
+        "description": "Fetch skill content.\n\nWith ``encoding=base64`` every read (SKILL.md or a resource) returns\n``content_base64``, ``encoding``, ``size_bytes`` and ``path`` holding the\nexact bytes, after the same access, drift, manifest and size checks.\n\nWithout ``resource``: returns SKILL.md markdown, the resource manifest and,\nin ``allowed_tools``, the MCP server tools the skill lists that the caller\nmay see.\nWith ``include_frontmatter=true`` the SKILL.md response also carries two\nfields for display. ``frontmatter`` is the leading ``---`` block parsed\nwith the loader registration uses: a mapping of strings, lists and nested\nmappings, or ``null`` when the document has no block or the block is not\nvalid, plain YAML. ``frontmatter_block`` is that block exactly as\n``content`` starts with it, marker lines included, or ``null`` when there\nis no block; the markdown body is the rest of ``content``. Both fields are\nomitted for a document longer than 524,288 characters. ``content`` is\nalways the whole, unchanged document.\n\nWith ``resource``: returns the content of the specified companion file\n(validated against the stored manifest to prevent path traversal).\n``reference``, ``script`` and ``agent`` resources are returned as text in\n``content`` (invalid bytes are replaced, not rejected). ``asset`` resources\nthat are valid UTF-8 with no NUL bytes (templates, schemas, data files) are\nalso returned as text in ``content``, byte-exact. Other assets are returned\nas base64 in ``content_base64`` with ``encoding: \"base64\"``. The asset shape\ndepends on the file's bytes, so clients must branch on ``encoding`` rather\nthan on the path. Every resource response includes ``size_bytes``, the byte\nlength of the file as fetched upstream. Every branch returns JSON, so an\nattacker-controlled extension or body can never select an executable\nresponse content type.\n\nA SKILL.md read also updates the skill's ``health_status``: a successful\nread, or serving inline content, marks a skill that is not already healthy\nas healthy, and a 404 or 410 from the SKILL.md URL marks a skill that is\nnot already unhealthy as unhealthy. Other failures, and companion resource\nreads, leave it unchanged.",
         "operationId": "get_skill_content_api_skills__skill_path__content_get",
         "parameters": [
           {
@@ -28282,6 +28282,7 @@
               "$ref": "#/components/schemas/ToolReference"
             },
             "type": "array",
+            "maxItems": 100,
             "title": "Allowed Tools"
           },
           "tags": {
@@ -28528,6 +28529,17 @@
               }
             ],
             "title": "Skill Md Raw Url"
+          },
+          "allowed_tools": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Allowed Tools",
+            "description": "First MCP server tools the skill uses that the caller may see, up to SKILL_SEARCH_MAX_TOOLS. The skill's content route returns all of them."
           },
           "version": {
             "anyOf": [

@@ -53,6 +53,7 @@ jest.mock('../../hooks/useSkills', () => ({
 jest.mock('../../hooks/useVirtualServers', () => ({
   useVirtualServers: () => virtualState,
   useVirtualServer: () => ({ virtualServer: null, loading: false }),
+  useToolCatalog: () => ({ catalog: [], loading: false, error: null }),
 }));
 jest.mock('../../contexts/AuthContext', () => ({
   useAuth: () => ({ user: authUser }),
@@ -87,7 +88,11 @@ jest.mock('../../components/AgentCard', () => {
   return M;
 });
 jest.mock('../../components/SkillCard', () => {
-  const M = (props: any) => <div data-testid="skill-card">{props.skill.name}</div>;
+  const M = (props: any) => (
+    <div data-testid="skill-card" onClick={() => props.onEdit(props.skill)}>
+      {props.skill.name}
+    </div>
+  );
   M.displayName = 'SkillCard';
   return M;
 });
@@ -327,6 +332,38 @@ describe('Dashboard entity collections', () => {
   });
 });
 
+
+describe('Dashboard skill save', () => {
+  const saveSkill = () => {
+    skillsState.skills = [
+      makeSkill('doc-writer', { description: 'x', skill_md_url: 'https://x.test/SKILL.md' }),
+    ];
+    renderDashboard();
+    fireEvent.click(screen.getByRole('button', { name: 'Agent Skills' }));
+    fireEvent.click(screen.getByTestId('skill-card'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+  };
+
+  it('shows the message when the server refuses the tool list', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(axios, 'put').mockRejectedValue({
+      response: { data: { detail: [{ msg: 'List should have at most 100 items' }] } },
+    });
+    saveSkill();
+    expect(await screen.findByText('List should have at most 100 items')).toBeInTheDocument();
+  });
+
+  it('names only the first five missing tools', async () => {
+    jest.spyOn(axios, 'put').mockResolvedValue({ data: {} });
+    jest.spyOn(axios, 'get').mockImplementation((url: string) =>
+      url.endsWith('/tools')
+        ? Promise.resolve({ data: { missing_tools: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] } })
+        : Promise.reject(new Error(`unmocked GET ${url}`)),
+    );
+    saveSkill();
+    expect(await screen.findByText(/registry: a, b, c, d, e and 2 more$/)).toBeInTheDocument();
+  });
+});
 
 describe('Dashboard OpenAPI MCP servers view (issue #2022)', () => {
   it('hides the OpenAPI tab when the feature flag is off', () => {

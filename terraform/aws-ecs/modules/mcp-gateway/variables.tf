@@ -1308,6 +1308,17 @@ variable "search_exact_term_first_enabled" {
   default     = true
 }
 
+variable "skill_search_max_tools" {
+  description = "Most tools a skill search result lists in allowed_tools (0 to 100). Opening the skill always gives the whole list. 0 returns an empty list in search results. Default: 10."
+  type        = number
+  default     = 10
+
+  validation {
+    condition     = var.skill_search_max_tools >= 0 && var.skill_search_max_tools <= 100
+    error_message = "skill_search_max_tools must be between 0 and 100."
+  }
+}
+
 # SKILL.md frontmatter validation on skill register and update
 variable "skill_frontmatter_validation_enabled" {
   description = "Reject a skill registration (or a URL-changing update) with 400 when the SKILL.md frontmatter name differs from its folder or the registry name, the description is empty, or the MCP Skills extension could not list it. OFF by default. Default: false."

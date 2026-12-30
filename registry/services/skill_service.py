@@ -48,6 +48,7 @@ from ..schemas.proxy_mixin import (
     validate_and_pin_proxy_target,
 )
 from ..schemas.skill_models import (
+    MAX_SKILL_TOOLS,
     ContentIntegrity,
     FileHash,
     SkillCard,
@@ -59,6 +60,7 @@ from ..schemas.skill_models import (
     SkillRegistrationRequest,
     SkillResource,
     SkillResourceManifest,
+    ToolReference,
     VisibilityEnum,
 )
 from ..utils.path_utils import normalize_skill_path
@@ -1365,6 +1367,34 @@ def _request_version(
     return None
 
 
+def _listed_registry_tools(
+    integrity: ContentIntegrity | None,
+) -> list[ToolReference]:
+    """Return the MCP server tools that the SKILL.md lists in allowed-tools.
+
+    They are written "server/tool" or "mcp__server__tool". Names without a
+    server, such as "Read" or "Bash(git:*)", are the assistant's own tools.
+    Only the first ``MAX_SKILL_TOOLS`` are kept.
+    """
+    listed = ((integrity and integrity.skill_md_frontmatter) or {}).get("allowed-tools")
+    entries = listed if isinstance(listed, list) else [listed]
+    text = " ".join(entry for entry in entries if isinstance(entry, str))
+    tools = {}
+    for name in re.sub(r"\([^)]*\)", "", text).replace(",", " ").split():
+        if name.startswith("mcp__"):
+            server, _, tool = name.removeprefix("mcp__").partition("__")
+        else:
+            server, _, tool = name.rpartition("/")
+        if server.strip("/") and tool and tool != "*":
+            path = f"/{server.strip('/')}"
+            tools[path, tool] = ToolReference(tool_name=tool, server_path=path)
+    if len(tools) > MAX_SKILL_TOOLS:
+        logger.warning(
+            "SKILL.md lists %d MCP server tools; keeping the first %d", len(tools), MAX_SKILL_TOOLS
+        )
+    return list(tools.values())[:MAX_SKILL_TOOLS]
+
+
 def _apply_frontmatter_version(
     request: SkillRegistrationRequest,
     frontmatter_version: str | None,
@@ -1536,6 +1566,11 @@ async def _refresh_skill_content(
         content_updated_at=integrity.computed_at.isoformat(),
         tags=_tags_without_drift(existing, updates),
     )
+    # Tools set by hand stay. None, or those read from the old SKILL.md, follow the new one.
+    # Tools sent with this update are dicts here, so they never equal a ToolReference and
+    # always win. Keep it that way: they are the caller's choice.
+    if merged.allowed_tools in ([], _listed_registry_tools(existing.content_integrity)):
+        updates["allowed_tools"] = [t.model_dump() for t in _listed_registry_tools(integrity)]
     logger.info(
         "Refreshed content of %s: %d file(s), scan state %s",
         existing.path,
@@ -2000,6 +2035,9 @@ class SkillService:
             )
         if declared_versions:
             request = _apply_frontmatter_version(request, declared_versions[0])
+        if not request.allowed_tools:
+            tools = _listed_registry_tools(content_integrity)
+            request = request.model_copy(update={"allowed_tools": tools})
 
         # Build SkillCard. _build_skill_card validates custom_headers against the
         # gateway header policy (reserved-name block + count cap) and raises
@@ -2104,6 +2142,7 @@ class SkillService:
                 metadata=s.metadata,
                 compatibility=s.compatibility,
                 target_agents=s.target_agents,
+                allowed_tools=s.allowed_tools,
                 is_enabled=s.is_enabled,
                 visibility=s.visibility,
                 allowed_groups=s.allowed_groups,
