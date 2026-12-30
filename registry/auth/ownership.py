@@ -98,6 +98,9 @@ CHECK_RESULT_DENIED: str = "denied"
 WARN_LOG_INTERVAL_SECONDS: int = 3600
 WARN_LOG_MAX_KEYS: int = 10000
 
+# Action label for a rating lookup; a rating has no owner id an admin can set.
+RATING_ACTION: str = "rate"
+
 _last_warned: dict[tuple[str, str, str, str], float] = {}
 
 
@@ -196,6 +199,15 @@ def _report_name_match(
     if len(_last_warned) >= WARN_LOG_MAX_KEYS:
         _last_warned.clear()
     _last_warned[key] = now
+    if action == RATING_ACTION:
+        logger.warning(
+            "Rating matched by name on an entry with no owner_id: entity_type=%s path=%s "
+            "username=%s. OWNERSHIP_ID_MATCH_MODE=strict would add a new entry instead",
+            entity_type,
+            path,
+            username,
+        )
+        return
     logger.warning(
         "Owner matched by name on a record with no owner_id: entity_type=%s path=%s "
         "username=%s action=%s. OWNERSHIP_ID_MATCH_MODE=strict would refuse this "
@@ -717,7 +729,7 @@ def find_own_rating_index(
             caller_name,
             entity_type=entity_type,
             path=path,
-            action="rate",
+            action=RATING_ACTION,
         ):
             _count_check(entity_type, CHECK_RESULT_OWNER_NAME)
             return index

@@ -710,7 +710,7 @@ class Settings(BaseSettings):
             "the private ones, until an admin sets an owner id. Records with an owner "
             "id are compared by id in every mode. Any other value, an empty one "
             "included, stops the registry at startup. The default becomes "
-            "'strict' in 1.43.0."
+            "'strict' no earlier than 1.43.0."
         ),
     )
 

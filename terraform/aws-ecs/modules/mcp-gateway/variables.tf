@@ -1640,7 +1640,7 @@ variable "tool_access_owner_view" {
 }
 
 variable "ownership_id_match_mode" {
-  description = "How the registry matches records and ratings that have no owner account id (created before account ids were recorded) to their owners: legacy (by owner name, no log), warn (by owner name, and every match is logged and counted) or strict (only admins can change them, and only admins and read-only admins see the private ones, until an admin sets an owner id). A record with an owner id is always compared by account id. Default warn; the default becomes strict in 1.43.0."
+  description = "How the registry matches records and ratings that have no owner account id (created before account ids were recorded) to their owners: legacy (by owner name, no log), warn (by owner name, and every match is logged and counted) or strict (only admins can change them, and only admins and read-only admins see the private ones, until an admin sets an owner id). A record with an owner id is always compared by account id. Default warn; the default becomes strict no earlier than 1.43.0."
   type        = string
   default     = "warn"
 
