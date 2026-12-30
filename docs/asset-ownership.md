@@ -23,7 +23,7 @@ Records created before the registry recorded account ids have only a username. `
 | --- | --- |
 | `legacy` | The stored username matches, as in 1.41.0, with no log. |
 | `warn` (default in 1.42.0) | The stored username matches, and each match logs a WARNING and increments `registry_owner_name_match_total`. |
-| `strict` (default from 1.43.0) | Only admins can change them, and only admins and read-only admins see the private ones, until an admin sets an owner id. |
+| `strict` (planned default, no earlier than 1.43.0) | Only admins can change them, and only admins and read-only admins see the private ones, until an admin sets an owner id. |
 
 A username match never writes an `owner_id`. Only the admin tools below do.
 
@@ -31,13 +31,30 @@ In `warn` mode the registry logs one WARNING per record, user and action per hou
 
 At startup the registry logs the mode and, when any remain, a WARNING with the count of records without an owner id per entity type. The `registry_records_without_owner_id` gauge carries the same counts. The parameter itself is described in the [parameter reference](unified-parameter-reference.md).
 
-### The 1.43.0 default
+### Upgrading, and the planned `strict` default
 
-From 1.43.0 the default becomes `strict`. A deployment that has not given its older records an owner id by then will see their owners lose the ability to change them. To keep the 1.42.0 behavior for longer, set `OWNERSHIP_ID_MATCH_MODE=warn` explicitly. To find and fix the records first, use the report and the backfill below, then set `strict`.
+Upgrading to 1.42.0 changes nothing for existing records: the default `warn` keeps matching them by username, as 1.41.0 does, and only adds the log line and the counter. Nothing changes until `OWNERSHIP_ID_MATCH_MODE` is set to `strict`.
+
+The default is planned to become `strict` no earlier than 1.43.0, and the release notes of that release will say so at the top. A deployment that has not given its older records an owner id by then would see their owners lose the ability to change them. Start now: use the report and the backfill below, then set `strict` yourself when no records are left. To keep the 1.42.0 behavior after the default changes, set `OWNERSHIP_ID_MATCH_MODE=warn` explicitly.
 
 ## Where a user finds their account id
 
 The account id appears in the web UI's profile menu (the username at the top right) under "Your account id", with the provider and a copy button. It is not a password. An admin asks for it to confirm that someone owns older records. On Entra ID this menu is the only place a user can see the value. `GET /api/auth/me` returns it too, as `owner_id`.
+
+## The Ownership page
+
+Admins manage owner ids in the web UI under Settings, IAM, Ownership (`/settings/iam/ownership`). The page calls the same admin-only API as the command line below, so every change it makes needs a reason and lands in the audit log. A read-only admin cannot use it: the API refuses every request with 403.
+
+![The Ownership page, filtered to legacy virtual servers, with the Set owner id panel open on one record](img/ownership-page-set-owner-id.png)
+
+From top to bottom, the page shows:
+
+- The current `OWNERSHIP_ID_MATCH_MODE`, the number of records without an owner id, and what the mode does with them. A note reminds you that a username does not say which identity provider issued it.
+- "Set an owner id by owner name", the bulk form described in [Set owner ids in bulk](#set-owner-ids-in-bulk). Preview lists the records first, and Apply writes exactly those records.
+- The ownership report. Filter it by entity type and state, and tick "Check users in the identity provider" to run the [optional user check](#the-optional-user-check). Each row shows the record, its owner name and owner id, its state, why it is ranked where it is, and the user check result.
+- Two actions on each row. "Set owner id" appears only on records without an owner id, and keeps their username. "Change owner" appears on every local record and writes a new username and account id. Peer and catalog copies have neither action.
+
+Clicking either action opens a panel under the row. Enter the account id, optionally the provider, and a reason, then Save. The account id comes from the identity provider: on Keycloak it is the user's ID in the admin console, on Cognito the user's `sub`, and every user can read their own from the profile menu. The registry does not look the id up, so confirm it belongs to the right person before you save.
 
 ## Find records without an owner id
 
@@ -48,7 +65,7 @@ The ownership report lists every record with its ownership state: `verified` (ha
 3. An email-shaped name on Cognito, where a user may be able to change their own email.
 4. Any other email-shaped name.
 
-In the web UI, open Settings, IAM, Ownership. From the command line:
+In the web UI, use [the Ownership page](#the-ownership-page). From the command line:
 
 ```bash
 uv run python api/registry_management.py --registry-url "$REGISTRY_URL" --token-file "$TOKEN_FILE" \
@@ -69,7 +86,7 @@ To give every legacy record of one username to one account, preview first and th
 
 ```bash
 uv run python api/registry_management.py --registry-url "$REGISTRY_URL" --token-file "$TOKEN_FILE" \
-  ownership-bulk-preview --owner-name alice --owner-id 6f1c2b9e-0d7e-4f5a-9a51-2c1e3f7d8b10 \
+  ownership-bulk-preview --owner-name alice --owner-id 00000000-0000-4000-8000-000000000001 \
   --owner-provider keycloak --registered-before 2026-11-30T00:00:00Z --output preview.json
 
 uv run python api/registry_management.py --registry-url "$REGISTRY_URL" --token-file "$TOKEN_FILE" \
@@ -89,7 +106,7 @@ To set the owner id of one record that has none, keeping its username:
 ```bash
 uv run python api/registry_management.py --registry-url "$REGISTRY_URL" --token-file "$TOKEN_FILE" \
   ownership-set-id --entity-type skill --path /skills/pdf-tools \
-  --owner-id 6f1c2b9e-0d7e-4f5a-9a51-2c1e3f7d8b10 --owner-provider keycloak --reason "Confirmed"
+  --owner-id 00000000-0000-4000-8000-000000000001 --owner-provider keycloak --reason "Confirmed"
 ```
 
 This returns 409 when the record already has an owner id. To give a record to another account, whether or not it has an owner id, change its owner. That writes the account id, the provider and the username:
@@ -97,7 +114,7 @@ This returns 409 when the record already has an owner id. To give a record to an
 ```bash
 uv run python api/registry_management.py --registry-url "$REGISTRY_URL" --token-file "$TOKEN_FILE" \
   ownership-change --entity-type server --path /team-tools \
-  --owner-id 0a1b2c3d-1111-2222-3333-444455556666 --owner-provider keycloak --owner-name bob --reason "Team transfer"
+  --owner-id 00000000-0000-4000-8000-000000000002 --owner-provider keycloak --owner-name bob --reason "Team transfer"
 ```
 
 The API routes are `PUT /api/admin/ownership/{entity_type}/{path}/owner-id` and `PUT /api/admin/ownership/{entity_type}/{path}`. Both return 404 for an unknown record and 409 for a peer or catalog copy.

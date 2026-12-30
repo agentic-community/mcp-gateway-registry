@@ -361,7 +361,7 @@ def _legacy_owner_warning(
         f"{LEGACY_OWNER_MESSAGES[mode]}."
     )
     if mode != IdMatchMode.STRICT:
-        message += f" The default becomes strict in {STRICT_DEFAULT_RELEASE}."
+        message += f" The default becomes strict no earlier than {STRICT_DEFAULT_RELEASE}."
     message += " Run the ownership report and set owner ids; see docs/asset-ownership.md"
     return message
 
@@ -655,7 +655,7 @@ def _mode_note(
     if mode != IdMatchMode.STRICT:
         note += (
             f" In strict mode {LEGACY_OWNER_MESSAGES[IdMatchMode.STRICT]}."
-            f" The default becomes strict in {STRICT_DEFAULT_RELEASE}."
+            f" The default becomes strict no earlier than {STRICT_DEFAULT_RELEASE}."
         )
     return note
 

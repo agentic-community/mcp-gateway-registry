@@ -5394,7 +5394,7 @@
           "Management API"
         ],
         "summary": "Management Delete User",
-        "description": "Delete a user by username (admin only).\n\nIntra-admin safety guards (applied before any deletion):\n- An admin may not delete their own account (self-deletion guard).\n- The last remaining administrator may not be deleted (lockout guard).\nBoth fail closed: an inability to determine the admin population refuses\nthe delete rather than allowing it.",
+        "description": "Delete a user by username (admin only).\n\nIntra-admin safety guards (applied before any deletion):\n- An admin may not delete their own account (self-deletion guard).\n- The last remaining administrator may not be deleted (lockout guard).\nBoth fail closed: an inability to determine the admin population refuses\nthe delete rather than allowing it.\n\nThe user's records stay in the registry and keep their enabled state; the\nresponse lists them in ``owned_assets``. The user's ``idp_user_groups`` row\nis removed so a later account with the same name does not inherit it.",
         "operationId": "management_delete_user_api_management_iam_users__username__delete",
         "parameters": [
           {
@@ -13705,6 +13705,366 @@
         ]
       }
     },
+    "/api/admin/ownership/report": {
+      "get": {
+        "tags": [
+          "Ownership Admin"
+        ],
+        "summary": "Ownership Report",
+        "description": "Report every record's ownership state, legacy records ranked first.\n\n``check_users=true`` compares legacy owner names with the identity\nprovider's user list. That read never changes a record.",
+        "operationId": "ownership_report_api_admin_ownership_report_get",
+        "parameters": [
+          {
+            "name": "entity_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "server",
+                    "agent",
+                    "skill",
+                    "custom_entity",
+                    "virtual_server",
+                    "agent_batch_job"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Entity Type"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "verified",
+                    "legacy",
+                    "federated",
+                    "unowned"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "name": "check_users",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Check Users"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnershipReport"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ]
+      }
+    },
+    "/api/admin/ownership/bulk/preview": {
+      "post": {
+        "tags": [
+          "Ownership Admin"
+        ],
+        "summary": "Ownership Bulk Preview",
+        "description": "List the legacy records one owner name covers. Writes nothing.",
+        "operationId": "ownership_bulk_preview_api_admin_ownership_bulk_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkOwnerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkPreviewResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ]
+      }
+    },
+    "/api/admin/ownership/bulk/apply": {
+      "post": {
+        "tags": [
+          "Ownership Admin"
+        ],
+        "summary": "Ownership Bulk Apply",
+        "description": "Set the owner id on exactly the records the preview listed.\n\nReturns 409 and writes nothing when the set changed since the preview.",
+        "operationId": "ownership_bulk_apply_api_admin_ownership_bulk_apply_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkApplyResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ]
+      }
+    },
+    "/api/admin/ownership/{entity_type}/{path}/owner-id": {
+      "put": {
+        "tags": [
+          "Ownership Admin"
+        ],
+        "summary": "Ownership Set Owner Id",
+        "description": "Set the owner id of one record that has none, keeping its owner name.",
+        "operationId": "ownership_set_owner_id_api_admin_ownership__entity_type___path__owner_id_put",
+        "parameters": [
+          {
+            "name": "entity_type",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "server",
+                "agent",
+                "skill",
+                "custom_entity",
+                "virtual_server"
+              ],
+              "type": "string",
+              "title": "Entity Type"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetOwnerIdRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerUpdateResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ]
+      }
+    },
+    "/api/admin/ownership/{entity_type}/{path}": {
+      "put": {
+        "tags": [
+          "Ownership Admin"
+        ],
+        "summary": "Ownership Change Owner",
+        "description": "Give one record to another account: owner id, provider and name.",
+        "operationId": "ownership_change_owner_api_admin_ownership__entity_type___path__put",
+        "parameters": [
+          {
+            "name": "entity_type",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "server",
+                "agent",
+                "skill",
+                "custom_entity",
+                "virtual_server"
+              ],
+              "type": "string",
+              "title": "Entity Type"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeOwnerRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerUpdateResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ]
+      }
+    },
     "/api/iam/okta/m2m/sync": {
       "post": {
         "tags": [
@@ -19724,6 +20084,402 @@
         ],
         "title": "Body_update_peer_token_api_peers__peer_id__token_patch"
       },
+      "BulkApplyRecordResult": {
+        "properties": {
+          "entity_type": {
+            "type": "string",
+            "enum": [
+              "server",
+              "agent",
+              "skill",
+              "custom_entity",
+              "virtual_server"
+            ],
+            "title": "Entity Type"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "result": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "skipped_changed"
+            ],
+            "title": "Result"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entity_type",
+          "path",
+          "result"
+        ],
+        "title": "BulkApplyRecordResult",
+        "description": "What bulk apply did to one record."
+      },
+      "BulkApplyRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "description": "Why the owner is set or changed. Stored in the audit record."
+          },
+          "owner_id": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Owner Id",
+            "description": "The owner's identity-provider account id, as shown on their profile menu under 'Your account id'."
+          },
+          "owner_provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Provider",
+            "description": "Login provider that issued owner_id. Display only; never compared."
+          },
+          "owner_name": {
+            "type": "string",
+            "maxLength": 320,
+            "minLength": 1,
+            "title": "Owner Name",
+            "description": "The stored owner name, matched exactly."
+          },
+          "registered_before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registered Before",
+            "description": "Only records registered before this time, with a timezone. Set it to when the current account was created whenever the name may have belonged to someone else before."
+          },
+          "entity_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "server",
+                    "agent",
+                    "skill",
+                    "custom_entity",
+                    "virtual_server"
+                  ]
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entity Types",
+            "description": "Asset types to include. All of them when omitted."
+          },
+          "digest": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Digest",
+            "description": "The digest the preview returned."
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason",
+          "owner_id",
+          "owner_name",
+          "digest"
+        ],
+        "title": "BulkApplyRequest",
+        "description": "The preview request plus the preview's digest and a reason.",
+        "example": {
+          "entity_types": [
+            "server",
+            "agent",
+            "skill",
+            "custom_entity",
+            "virtual_server"
+          ],
+          "owner_id": "6f1c2b9e-0d7e-4f5a-9a51-2c1e3f7d8b10",
+          "owner_name": "alice",
+          "owner_provider": "keycloak",
+          "registered_before": "2026-11-30T00:00:00Z"
+        }
+      },
+      "BulkApplyResponse": {
+        "properties": {
+          "owner_name": {
+            "type": "string",
+            "title": "Owner Name"
+          },
+          "owner_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Provider"
+          },
+          "applied": {
+            "type": "integer",
+            "title": "Applied"
+          },
+          "skipped_changed": {
+            "type": "integer",
+            "title": "Skipped Changed"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/BulkApplyRecordResult"
+            },
+            "type": "array",
+            "title": "Results"
+          }
+        },
+        "type": "object",
+        "required": [
+          "owner_name",
+          "applied",
+          "skipped_changed",
+          "results"
+        ],
+        "title": "BulkApplyResponse",
+        "description": "Per-record results of a bulk apply."
+      },
+      "BulkOwnerRequest": {
+        "properties": {
+          "owner_id": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Owner Id",
+            "description": "The owner's identity-provider account id, as shown on their profile menu under 'Your account id'."
+          },
+          "owner_provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Provider",
+            "description": "Login provider that issued owner_id. Display only; never compared."
+          },
+          "owner_name": {
+            "type": "string",
+            "maxLength": 320,
+            "minLength": 1,
+            "title": "Owner Name",
+            "description": "The stored owner name, matched exactly."
+          },
+          "registered_before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registered Before",
+            "description": "Only records registered before this time, with a timezone. Set it to when the current account was created whenever the name may have belonged to someone else before."
+          },
+          "entity_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "server",
+                    "agent",
+                    "skill",
+                    "custom_entity",
+                    "virtual_server"
+                  ]
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entity Types",
+            "description": "Asset types to include. All of them when omitted."
+          }
+        },
+        "type": "object",
+        "required": [
+          "owner_id",
+          "owner_name"
+        ],
+        "title": "BulkOwnerRequest",
+        "description": "Set one account as owner of every legacy record a name covers.",
+        "example": {
+          "entity_types": [
+            "server",
+            "agent",
+            "skill",
+            "custom_entity",
+            "virtual_server"
+          ],
+          "owner_id": "6f1c2b9e-0d7e-4f5a-9a51-2c1e3f7d8b10",
+          "owner_name": "alice",
+          "owner_provider": "keycloak",
+          "registered_before": "2026-11-30T00:00:00Z"
+        }
+      },
+      "BulkPreviewResponse": {
+        "properties": {
+          "owner_name": {
+            "type": "string",
+            "title": "Owner Name"
+          },
+          "owner_id": {
+            "type": "string",
+            "title": "Owner Id"
+          },
+          "owner_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Provider"
+          },
+          "registered_before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registered Before"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewRecord"
+            },
+            "type": "array",
+            "title": "Records"
+          },
+          "excluded_newer": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewRecord"
+            },
+            "type": "array",
+            "title": "Excluded Newer"
+          },
+          "excluded_no_timestamp": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewRecord"
+            },
+            "type": "array",
+            "title": "Excluded No Timestamp"
+          },
+          "digest": {
+            "type": "string",
+            "title": "Digest"
+          },
+          "warning": {
+            "type": "string",
+            "title": "Warning"
+          }
+        },
+        "type": "object",
+        "required": [
+          "owner_name",
+          "owner_id",
+          "records",
+          "excluded_newer",
+          "excluded_no_timestamp",
+          "digest",
+          "warning"
+        ],
+        "title": "BulkPreviewResponse",
+        "description": "What a bulk apply with the same request would write."
+      },
+      "ChangeOwnerRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "description": "Why the owner is set or changed. Stored in the audit record."
+          },
+          "owner_id": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Owner Id",
+            "description": "The owner's identity-provider account id, as shown on their profile menu under 'Your account id'."
+          },
+          "owner_provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Provider",
+            "description": "Login provider that issued owner_id. Display only; never compared."
+          },
+          "owner_name": {
+            "type": "string",
+            "maxLength": 320,
+            "minLength": 1,
+            "title": "Owner Name",
+            "description": "The new owner's username, stored as the record's owner name."
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason",
+          "owner_id",
+          "owner_name"
+        ],
+        "title": "ChangeOwnerRequest",
+        "description": "Give a record to another account.",
+        "example": {
+          "owner_id": "6f1c2b9e-0d7e-4f5a-9a51-2c1e3f7d8b10",
+          "owner_name": "bob",
+          "owner_provider": "keycloak",
+          "reason": "Team transfer"
+        }
+      },
       "CloudProviderHintRequest": {
         "properties": {
           "hint": {
@@ -23671,6 +24427,349 @@
         "title": "OpenApiTargetUpdateRequest",
         "description": "Body of PATCH /api/openapi-servers/{slug}/targets/{name}. A missing auth keeps the stored one."
       },
+      "OwnedAsset": {
+        "properties": {
+          "entity_type": {
+            "type": "string",
+            "enum": [
+              "server",
+              "agent",
+              "skill",
+              "custom_entity",
+              "virtual_server"
+            ],
+            "title": "Entity Type"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "legacy",
+              "federated",
+              "unowned"
+            ],
+            "title": "State"
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
+          },
+          "is_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Enabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entity_type",
+          "path",
+          "state"
+        ],
+        "title": "OwnedAsset",
+        "description": "A record a deleted user owned, listed in the delete-user response."
+      },
+      "OwnerUpdateResponse": {
+        "properties": {
+          "entity_type": {
+            "type": "string",
+            "enum": [
+              "server",
+              "agent",
+              "skill",
+              "custom_entity",
+              "virtual_server"
+            ],
+            "title": "Entity Type"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "owner_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Name"
+          },
+          "owner_id": {
+            "type": "string",
+            "title": "Owner Id"
+          },
+          "owner_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Provider"
+          },
+          "previous_owner_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Owner Name"
+          },
+          "previous_owner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Owner Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entity_type",
+          "path",
+          "owner_id"
+        ],
+        "title": "OwnerUpdateResponse",
+        "description": "The owner fields of one record after an admin set them."
+      },
+      "OwnershipReport": {
+        "properties": {
+          "id_match_mode": {
+            "type": "string",
+            "title": "Id Match Mode"
+          },
+          "records_without_owner_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Records Without Owner Id",
+            "description": "Records without an owner id across all types; None when counting failed."
+          },
+          "mode_note": {
+            "type": "string",
+            "title": "Mode Note"
+          },
+          "auth_provider": {
+            "type": "string",
+            "title": "Auth Provider"
+          },
+          "user_check_provider_supported": {
+            "type": "boolean",
+            "title": "User Check Provider Supported"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OwnershipReportRow"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id_match_mode",
+          "mode_note",
+          "auth_provider",
+          "user_check_provider_supported",
+          "total",
+          "limit",
+          "offset",
+          "items"
+        ],
+        "title": "OwnershipReport",
+        "description": "The ownership report: the mode, the counts and one page of records."
+      },
+      "OwnershipReportRow": {
+        "properties": {
+          "entity_type": {
+            "type": "string",
+            "enum": [
+              "server",
+              "agent",
+              "skill",
+              "custom_entity",
+              "virtual_server",
+              "agent_batch_job"
+            ],
+            "title": "Entity Type"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "owner_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Name"
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
+          },
+          "owner_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Provider"
+          },
+          "registered_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registered At"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "legacy",
+              "federated",
+              "unowned"
+            ],
+            "title": "State"
+          },
+          "risk_rank": {
+            "type": "integer",
+            "title": "Risk Rank",
+            "description": "Order to confirm legacy owners in; lower first."
+          },
+          "risk_reason": {
+            "type": "string",
+            "title": "Risk Reason"
+          },
+          "user_check": {
+            "type": "string",
+            "enum": [
+              "not_checked",
+              "present",
+              "missing",
+              "unavailable"
+            ],
+            "title": "User Check",
+            "default": "not_checked"
+          },
+          "is_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Enabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entity_type",
+          "path",
+          "state",
+          "risk_rank",
+          "risk_reason"
+        ],
+        "title": "OwnershipReportRow",
+        "description": "One record in the ownership report."
+      },
       "Package": {
         "properties": {
           "registryType": {
@@ -24238,6 +25337,44 @@
         ],
         "title": "PingFederateUserCreateRequest",
         "description": "Request body for POST /api/iam/user-groups/{username}/pingfederate-user.\n\nCarries the password an admin chose for the new PingFederate user. The\npassword is sent straight through to the PingFederate Simple Password\nCredential Validator (PCV) and is NOT stored in the registry."
+      },
+      "PreviewRecord": {
+        "properties": {
+          "entity_type": {
+            "type": "string",
+            "enum": [
+              "server",
+              "agent",
+              "skill",
+              "custom_entity",
+              "virtual_server"
+            ],
+            "title": "Entity Type"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "registered_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registered At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entity_type",
+          "path"
+        ],
+        "title": "PreviewRecord",
+        "description": "One record a bulk request covers."
       },
       "PullCardFieldChange": {
         "properties": {
@@ -26086,6 +27223,49 @@
         ],
         "title": "SetDefaultVersion",
         "description": "Request model for setting default version."
+      },
+      "SetOwnerIdRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "description": "Why the owner is set or changed. Stored in the audit record."
+          },
+          "owner_id": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Owner Id",
+            "description": "The owner's identity-provider account id, as shown on their profile menu under 'Your account id'."
+          },
+          "owner_provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Provider",
+            "description": "Login provider that issued owner_id. Display only; never compared."
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason",
+          "owner_id"
+        ],
+        "title": "SetOwnerIdRequest",
+        "description": "Set the owner id of one record that has none, keeping its owner name.",
+        "example": {
+          "owner_id": "6f1c2b9e-0d7e-4f5a-9a51-2c1e3f7d8b10",
+          "owner_provider": "keycloak",
+          "reason": "Confirmed with the owner"
+        }
       },
       "SkillCard": {
         "properties": {
@@ -28807,6 +29987,20 @@
             "type": "boolean",
             "title": "Deleted",
             "default": true
+          },
+          "owned_assets": {
+            "items": {
+              "$ref": "#/components/schemas/OwnedAsset"
+            },
+            "type": "array",
+            "title": "Owned Assets",
+            "description": "Records the user owned: those with an owner id in every mode, and those with only the username outside strict mode. They are kept."
+          },
+          "group_store_row_removed": {
+            "type": "boolean",
+            "title": "Group Store Row Removed",
+            "description": "Whether the user's idp_user_groups row was removed.",
+            "default": false
           }
         },
         "type": "object",
@@ -28814,7 +30008,7 @@
           "username"
         ],
         "title": "UserDeleteResponse",
-        "description": "Standard response returned when a Keycloak user is deleted."
+        "description": "Response returned when a user is deleted.\n\nThe user's records stay in the registry; ``owned_assets`` lists them so an\nadmin can decide whether to give them to someone else."
       },
       "UserGroupListResponse": {
         "properties": {

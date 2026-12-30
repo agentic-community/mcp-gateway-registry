@@ -961,7 +961,7 @@ registry_api_token = "m3zT65wREARMVDToKosg_DgNkKqS_434hNxy3sslGPY"
 #   strict - only admins can change them, and only admins and read-only
 #            admins see the private ones, until an admin sets an owner id
 # A record with an owner id is always compared by account id. Any other
-# value fails terraform plan. Default: "warn"; strict from 1.43.0.
+# value fails terraform plan. Default: "warn"; strict no earlier than 1.43.0.
 # ownership_id_match_mode = "warn"
 
 # Fetch each healthy server once every this many health cycles. With the

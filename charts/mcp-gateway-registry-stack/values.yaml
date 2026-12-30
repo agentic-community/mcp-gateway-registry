@@ -669,7 +669,7 @@ registry:
     toolAccessOwnerView: "none" # none: only admins and read-only admins; owned: owners also see their own servers' tools
     # How records and ratings without an owner account id (created before account
     # ids were recorded) are matched to their owners. legacy, warn or strict; any
-    # other value fails the render. The default becomes strict in 1.43.0
+    # other value fails the render. The default becomes strict no earlier than 1.43.0
     ownershipIdMatchMode: "warn" # legacy: by owner name; warn: by owner name, each match logged and counted; strict: only admins change them, and only admins and read-only admins see private ones, until an owner id is set
     # Gateway generic-proxy feature (registry-consumed). Ships DISABLED. See the
     # auth-server section for the eleven auth-server-consumed knobs + the egress

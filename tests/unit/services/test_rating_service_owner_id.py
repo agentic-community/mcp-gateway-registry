@@ -159,8 +159,9 @@ class TestRatingEntries:
             _rate([_legacy_entry()], _dana(), 5)
         warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
         assert len(warnings) == 1
-        assert "action=rate" in warnings[0]
+        assert warnings[0].startswith("Rating matched by name on an entry with no owner_id")
         assert f"path={PATH}" in warnings[0]
+        assert "would add a new entry instead" in warnings[0]
 
     def test_legacy_mode_does_not_log(self, caplog):
         with patch(MODE_SETTING, "legacy"), caplog.at_level(logging.WARNING, OWNERSHIP_LOGGER):

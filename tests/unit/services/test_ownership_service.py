@@ -190,7 +190,7 @@ class TestStartupMessages:
         assert len(warnings) == 1
         assert warnings[0].startswith("4 records have no owner_id (server=3, skill=1); ")
         assert wording in warnings[0]
-        assert "The default becomes strict in 1.43.0." in warnings[0]
+        assert "The default becomes strict no earlier than 1.43.0." in warnings[0]
 
     @pytest.mark.asyncio
     async def test_warning_in_strict_says_admin_only(
