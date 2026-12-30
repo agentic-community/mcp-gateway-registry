@@ -1309,7 +1309,7 @@ variable "search_exact_term_first_enabled" {
 }
 
 variable "skill_search_max_tools" {
-  description = "Most tools a skill search result lists in allowed_tools (0 to 100). Opening the skill always gives the whole list. 0 leaves the list out of search results. Default: 10."
+  description = "Most tools a skill search result lists in allowed_tools (0 to 100). Opening the skill always gives the whole list. 0 returns an empty list in search results. Default: 10."
   type        = number
   default     = 10
 

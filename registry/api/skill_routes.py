@@ -47,7 +47,6 @@ from ..auth.ownership import (
     is_owner_or_admin,
     owner_fields_for_create,
 )
-from ..auth.tool_filter import visible_skill_tools
 from ..core.config import settings
 from ..core.metrics import ASSET_ID_SUPPLIED_TOTAL
 from ..exceptions import (
@@ -126,6 +125,7 @@ from ..utils.metadata import (
 from ..utils.path_utils import normalize_skill_path
 from ..utils.url_utils import translate_skill_url
 from ._rating_rater import rater_for_request
+from .search_routes import visible_skill_tools
 
 # Configure logging
 logging.basicConfig(
@@ -959,7 +959,9 @@ async def get_skill_content(
         )
 
     _refuse_held_content(skill, user_context)
-    tools = visible_skill_tools([t.model_dump() for t in skill.allowed_tools], user_context)
+    tools = await visible_skill_tools(
+        [t.model_dump() for t in skill.allowed_tools], user_context, {}
+    )
 
     # For federated skills with inline content, serve directly from DB. Serving
     # it is a successful SKILL.md read, so record that as health too.

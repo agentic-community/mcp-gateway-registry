@@ -26,6 +26,7 @@ from pydantic import (
     ConfigDict,
     Field,
     HttpUrl,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -382,6 +383,23 @@ class SkillCard(ProxyableMixin):
         if not v.startswith("/skills/"):
             raise ValueError("Path must start with /skills/")
         return v
+
+    @field_validator("allowed_tools")
+    @classmethod
+    def _cap_allowed_tools(
+        cls,
+        v: list[ToolReference],
+        info: ValidationInfo,
+    ) -> list[ToolReference]:
+        """Keep the first MAX_SKILL_TOOLS. Refusing more would stop a stored skill loading."""
+        if len(v) > MAX_SKILL_TOOLS:
+            logger.warning(
+                "Skill %s has %d allowed_tools; keeping the first %d",
+                info.data.get("path"),
+                len(v),
+                MAX_SKILL_TOOLS,
+            )
+        return v[:MAX_SKILL_TOOLS]
 
     @model_validator(mode="after")
     def _validate_proxy_target(self) -> "SkillCard":

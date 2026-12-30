@@ -497,7 +497,7 @@ class Settings(BaseSettings):
         le=100,
         description=(
             "Most allowed_tools entries a skill search result carries. Opening the "
-            "skill always gives the whole list. 0 leaves the list out of search."
+            "skill always gives the whole list. 0 returns an empty list in search."
         ),
     )
 

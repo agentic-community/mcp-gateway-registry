@@ -1377,7 +1377,8 @@ def _listed_registry_tools(
     Only the first ``MAX_SKILL_TOOLS`` are kept.
     """
     listed = ((integrity and integrity.skill_md_frontmatter) or {}).get("allowed-tools")
-    text = " ".join(map(str, listed)) if isinstance(listed, list) else str(listed or "")
+    entries = listed if isinstance(listed, list) else [listed]
+    text = " ".join(entry for entry in entries if isinstance(entry, str))
     tools = {}
     for name in re.sub(r"\([^)]*\)", "", text).replace(",", " ").split():
         if name.startswith("mcp__"):
@@ -1566,6 +1567,8 @@ async def _refresh_skill_content(
         tags=_tags_without_drift(existing, updates),
     )
     # Tools set by hand stay. None, or those read from the old SKILL.md, follow the new one.
+    # Tools sent with this update are dicts here, so they never equal a ToolReference and
+    # always win. Keep it that way: they are the caller's choice.
     if merged.allowed_tools in ([], _listed_registry_tools(existing.content_integrity)):
         updates["allowed_tools"] = [t.model_dump() for t in _listed_registry_tools(integrity)]
     logger.info(

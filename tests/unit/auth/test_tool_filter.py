@@ -22,7 +22,6 @@ from registry.auth.tool_filter import (
     _tool_identity,
     filter_tools_for_user,
     tool_allowed_for_user,
-    visible_skill_tools,
 )
 
 # =============================================================================
@@ -506,15 +505,3 @@ def test_filter_matches_when_scope_key_has_slashes_but_caller_passes_bare_name(m
 
     # Assert
     assert [t["name"] for t in result] == ["intelligent_tool_finder"]
-
-
-@pytest.mark.parametrize(
-    ("scope_key", "visible"),
-    [("jira", True), ("/jira", True), ("Jira Cloud", False)],
-)
-def test_visible_skill_tools_matches_the_server_path_only(scope_key: str, visible: bool):
-    """A skill stores the server's path, so a scope keyed by display name hides the tool."""
-    tool = {"server_path": "/jira", "tool_name": "create_issue"}
-    context = {"accessible_tools": {scope_key: {"create_issue"}}}
-
-    assert visible_skill_tools([tool], context) == ([tool] if visible else [])

@@ -309,7 +309,19 @@ class TestListedRegistryTools:
 
     @pytest.mark.parametrize(
         "listed",
-        [None, "", 5, [], "Read Bash(git:*)", "mcp__github", "mcp__github__*", "github/*", "/x"],
+        [
+            None,
+            "",
+            5,
+            [],
+            {"github/x": "y"},
+            [{"github/x": "y"}],
+            "Read Bash(git:*)",
+            "mcp__github",
+            "mcp__github__*",
+            "github/*",
+            "/x",
+        ],
     )
     def test_ignores_everything_else(self, listed: object) -> None:
         assert _listed_registry_tools(_listing(listed)) == []
@@ -323,6 +335,17 @@ class TestListedRegistryTools:
     def test_request_over_the_limit_is_refused(self) -> None:
         with pytest.raises(ValidationError, match="allowed_tools"):
             _request(allowed_tools=[_CREATE_ISSUE] * (MAX_SKILL_TOOLS + 1))
+
+    def test_stored_card_over_the_limit_is_trimmed(self, caplog: pytest.LogCaptureFixture) -> None:
+        card = SkillCard(
+            path="/skills/triage",
+            name="triage",
+            description="Triage issues",
+            skill_md_url="https://example.com/SKILL.md",
+            allowed_tools=[_CREATE_ISSUE] * (MAX_SKILL_TOOLS + 1),
+        )
+        assert len(card.allowed_tools) == MAX_SKILL_TOOLS
+        assert "/skills/triage has 101 allowed_tools" in caplog.text
 
     def test_no_baseline_or_no_frontmatter(self) -> None:
         assert _listed_registry_tools(None) == []

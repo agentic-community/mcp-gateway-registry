@@ -20,12 +20,13 @@ from ..auth.dependencies import nginx_proxied_auth
 from ..auth.tool_filter import (
     filter_tools_for_user,
     tool_allowed_for_user,
-    visible_skill_tools,
+    tool_visible_without_audit,
 )
 from ..constants import DeploymentType
 from ..core.config import DeploymentMode, RegistryMode, settings
 from ..repositories.factory import get_search_repository, get_skill_repository
 from ..repositories.interfaces import SearchRepositoryBase
+from ..schemas.skill_models import MAX_SKILL_TOOLS
 from ..services.agent_service import agent_service
 from ..services.custom_entity_scopes import entity_scope as _entity_scope
 from ..services.custom_entity_scopes import resolve_list_grant as _resolve_list_grant
@@ -751,10 +752,49 @@ def _skill_health_from_record(
     return status_value, checked
 
 
+async def visible_skill_tools(
+    tools: list[dict[str, Any]],
+    user_context: dict,
+    blocked_cache: dict[str, set[str]],
+) -> list[dict[str, str]]:
+    """Return the MCP server tools a skill lists that tool search would show this caller.
+
+    Runs tool search's three checks: the caller's scopes, access to the server,
+    and tools blocked by the security scan.
+
+    Args:
+        tools: The skill's ``allowed_tools`` as dicts.
+        user_context: The caller.
+        blocked_cache: Per-request memo for ``blocked_names_for``.
+
+    Returns:
+        ``server_path`` and ``tool_name`` of each visible tool. Tools that name
+        no server are left out, because no allowlist covers them.
+    """
+    linked = [
+        {"server_path": tool["server_path"], "tool_name": tool["tool_name"]}
+        for tool in tools
+        if isinstance(tool, dict)
+        and tool.get("server_path")
+        and tool_visible_without_audit(tool["server_path"], tool["tool_name"], user_context)
+    ]
+    shown: set[tuple[str, str]] = set()
+    for path in {tool["server_path"] for tool in linked}:
+        if not await _user_can_access_server(path, "", user_context, honor_view_all=True):
+            continue
+        on_server = [tool for tool in linked if tool["server_path"] == path]
+        if path.startswith("/virtual/"):
+            on_server = await _hide_blocked_virtual_tools(path, on_server, blocked_cache)
+        blocked = await blocked_names_for(path, blocked_cache)
+        shown.update((path, t["tool_name"]) for t in on_server if t["tool_name"] not in blocked)
+    return [tool for tool in linked if (tool["server_path"], tool["tool_name"]) in shown]
+
+
 async def _apply_skill_records(
     skills: list[SkillSearchResult],
     metadata_paths: list[str] | None,
     user_context: dict,
+    blocked_cache: dict[str, set[str]],
 ) -> None:
     """Overlay health, tools and projected metadata from the skills collection.
 
@@ -767,6 +807,7 @@ async def _apply_skill_records(
         skills: Skill results that passed the access checks; updated in place.
         metadata_paths: Validated metadata projection paths, or None.
         user_context: The caller, used to leave out tools they may not see.
+        blocked_cache: Per-request memo shared with the other search sections.
     """
     if not skills:
         return
@@ -782,7 +823,9 @@ async def _apply_skill_records(
     for skill in skills:
         record = records.get(skill.path, {})
         skill.health_status, skill.last_checked_time = _skill_health_from_record(record)
-        tools = visible_skill_tools(record.get("allowed_tools") or [], user_context)
+        tools = await visible_skill_tools(
+            (record.get("allowed_tools") or [])[:MAX_SKILL_TOOLS], user_context, blocked_cache
+        )
         skill.allowed_tools = tools[: settings.skill_search_max_tools]
         if metadata_paths is not None:
             raw_meta = record.get("metadata")
@@ -1178,7 +1221,7 @@ async def semantic_search(
             )
         )
 
-    await _apply_skill_records(filtered_skills, _metadata_paths, user_context)
+    await _apply_skill_records(filtered_skills, _metadata_paths, user_context, blocked_cache)
 
     # Process virtual servers
     filtered_virtual_servers: list[VirtualServerSearchResult] = []

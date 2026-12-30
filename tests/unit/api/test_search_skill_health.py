@@ -13,7 +13,9 @@ from fastapi import Request
 from registry.api.search_routes import (
     SemanticSearchRequest,
     semantic_search,
+    visible_skill_tools,
 )
+from registry.schemas.virtual_server_models import ToolMapping
 
 SKILL_PATH: str = "/skills/pdf"
 CHECKED_AT: str = "2026-10-01T00:00:00+00:00"
@@ -103,6 +105,7 @@ async def test_search_returns_only_the_linked_tools_the_caller_may_see():
         {"tool_name": "delete_repo", "server_path": "/github"},
         {"tool_name": "search", "server_path": "/jira"},
         {"tool_name": "Read", "server_path": None},
+        "Bash",
     ]
     caller = {
         "username": "dev",
@@ -116,6 +119,48 @@ async def test_search_returns_only_the_linked_tools_the_caller_may_see():
     assert response.skills[0].allowed_tools == [
         {"server_path": "/github", "tool_name": "create_issue"}
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scope_key", "visible"),
+    [("jira", True), ("/jira", True), ("Jira Cloud", False)],
+)
+async def test_linked_tools_match_scopes_on_the_server_path_only(scope_key: str, visible: bool):
+    """A skill stores the server's path, so a scope keyed by display name hides the tool."""
+    tool = {"server_path": "/jira", "tool_name": "create_issue"}
+    caller = {"accessible_servers": ["jira"], "accessible_tools": {scope_key: {"create_issue"}}}
+
+    assert await visible_skill_tools([tool], caller, {}) == ([tool] if visible else [])
+
+
+@pytest.mark.asyncio
+async def test_linked_tools_leave_out_a_server_the_caller_cannot_access():
+    tool = {"server_path": "/jira", "tool_name": "create_issue"}
+    caller = {"accessible_servers": ["github"], "accessible_tools": {"jira": {"create_issue"}}}
+
+    assert await visible_skill_tools([tool], caller, {}) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("server_path", ["/github", "/virtual/dev"])
+async def test_linked_tools_leave_out_blocked_tools(server_path: str):
+    """A virtual server's tool is blocked on the server behind it, even for an admin."""
+    tools = [{"server_path": server_path, "tool_name": name} for name in ("safe", "blocked")]
+    mappings = [
+        ToolMapping(tool_name=name, backend_server_path="/github") for name in ("safe", "blocked")
+    ]
+    virtual_servers = Mock(
+        get_virtual_server=AsyncMock(return_value=Mock(tool_mappings=mappings)),
+    )
+    with patch(
+        "registry.api.search_routes.get_virtual_server_service", return_value=virtual_servers
+    ):
+        shown = await visible_skill_tools(
+            tools, _admin_context(), {"/github": {"blocked"}, "/virtual/dev": set()}
+        )
+
+    assert shown == tools[:1]
 
 
 @pytest.mark.asyncio
