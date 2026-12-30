@@ -28,7 +28,12 @@ OWNER_CTX: dict[str, Any] = {
     "is_admin": False,
     "ui_permissions": {"modify_skill": ["all"]},
 }
-STRANGER_CTX: dict[str, Any] = {"username": "eve", "is_admin": False, "ui_permissions": {}}
+# Can read the public skill but does not own it, so the rotation is refused with 403.
+STRANGER_CTX: dict[str, Any] = {
+    "username": "eve",
+    "is_admin": False,
+    "ui_permissions": {"list_skills": ["all"]},
+}
 
 
 def _skill():

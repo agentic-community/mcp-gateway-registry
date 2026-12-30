@@ -123,7 +123,7 @@ async def test_transient_fetch_failure_leaves_health_alone(upstream_status):
 
 @pytest.mark.asyncio
 async def test_denied_caller_cannot_change_health():
-    recorder = await _fetch(_skill("healthy"), _failing_fetch(), expected_status=403, allowed=False)
+    recorder = await _fetch(_skill("healthy"), _failing_fetch(), expected_status=404, allowed=False)
 
     recorder.assert_not_awaited()
 

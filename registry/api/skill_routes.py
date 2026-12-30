@@ -663,8 +663,7 @@ async def get_integrity_status(
             detail=f"Skill not found: {normalized_path}",
         )
 
-    if not _user_can_read_skill(skill, user_context):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    _require_readable_skill(skill, user_context, normalized_path)
 
     integrity = skill.content_integrity
     if not integrity:
@@ -717,6 +716,7 @@ async def check_skill_health(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Skill not found: {normalized_path}"
         )
+    _require_readable_skill(skill, user_context, normalized_path)
     if not _user_can_access_skill(skill, user_context):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="You do not have access to this skill"
@@ -934,6 +934,7 @@ async def get_skill_content(
     # Not a view_all read (issue #2099): fetching content uses the skill's stored
     # credential and records health and drift state (which can toggle the skill),
     # so holders of view_all alone keep today's rule here.
+    _require_readable_skill(skill, user_context, normalized_path)
     if not _user_can_access_skill(skill, user_context):
         detail = VIEW_ALL_SKILL_CONTENT_DENIED if can_view_all(user_context) else "Access denied"
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
@@ -1123,10 +1124,7 @@ async def get_skill_tools(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Skill not found: {normalized_path}"
         )
 
-    if not _user_can_read_skill(skill, user_context):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="You do not have access to this skill"
-        )
+    _require_readable_skill(skill, user_context, normalized_path)
 
     tool_service = get_tool_validation_service()
     return await tool_service.validate_tools_available(skill, user_context=user_context)
@@ -1151,10 +1149,7 @@ async def get_skill_rating(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Skill not found: {normalized_path}"
         )
 
-    if not _user_can_read_skill(skill, user_context):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="You do not have access to this skill"
-        )
+    _require_readable_skill(skill, user_context, normalized_path)
 
     return {
         "num_stars": skill.num_stars,
@@ -1187,11 +1182,7 @@ async def get_skill_security_scan(
             detail=f"Skill not found: {normalized_path}",
         )
 
-    if not _user_can_read_skill(skill, user_context):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied",
-        )
+    _require_readable_skill(skill, user_context, normalized_path)
 
     from ..services.skill_scanner import skill_scanner_service
 
@@ -1441,6 +1432,8 @@ async def refresh_skill_resources(
         )
 
     if not _user_can_modify_skill(skill, user_context):
+        # A caller who cannot read the skill gets the same 404 as for a missing one.
+        _require_readable_skill(skill, user_context, normalized_path)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     set_audit_action(
@@ -1523,8 +1516,7 @@ async def get_skill(
         )
 
     # Check visibility
-    if not _user_can_read_skill(skill, user_context):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    _require_readable_skill(skill, user_context, normalized_path)
 
     # Apply metadata projection if requested (Issue #1277)
     _metadata_paths = parse_and_validate_metadata_fields(metadata_fields)
@@ -1846,6 +1838,8 @@ async def update_skill(
         )
 
     if not _user_can_modify_skill(existing, user_context):
+        # A caller who cannot read the skill gets the same 404 as for a missing one.
+        _require_readable_skill(existing, user_context, normalized_path)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     # A skill's path and its search and access records derive from its name, so a
@@ -2034,6 +2028,8 @@ async def update_skill_upstream_headers(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Skill not found: {normalized_path}"
         )
     if not _user_can_modify_skill(existing, user_context):
+        # A caller who cannot read the skill gets the same 404 as for a missing one.
+        _require_readable_skill(existing, user_context, normalized_path)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     from ..utils.credential_encryption import build_custom_headers_storage_fields
@@ -2091,6 +2087,8 @@ async def delete_skill(
         )
 
     if not _user_can_modify_skill(existing, user_context, action="delete"):
+        # A caller who cannot read the skill gets the same 404 as for a missing one.
+        _require_readable_skill(existing, user_context, normalized_path)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     success = await service.delete_skill(normalized_path)
@@ -2140,6 +2138,8 @@ async def toggle_skill(
         )
 
     if not _user_can_modify_skill(existing, user_context, action="toggle"):
+        # A caller who cannot read the skill gets the same 404 as for a missing one.
+        _require_readable_skill(existing, user_context, normalized_path)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     success = await service.toggle_skill(normalized_path, request.enabled)
@@ -2185,6 +2185,7 @@ async def rate_skill(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Skill not found: {normalized_path}"
         )
 
+    _require_readable_skill(skill, user_context, normalized_path)
     if not _user_can_access_skill(skill, user_context):
         logger.warning(
             f"User {user_context.get('username')} attempted to rate skill "
@@ -2255,6 +2256,31 @@ async def _record_skill_md_gone(
         await service.record_skill_health(skill_path, healthy=False)
     except SkillServiceError:
         logger.exception("Failed to record unhealthy status for skill %s", skill_path)
+
+
+def _require_readable_skill(
+    skill: SkillCard,
+    user_context: dict,
+    normalized_path: str,
+) -> None:
+    """Raise the same 404 as a missing skill when the caller may not read this one.
+
+    A skill the caller cannot read and a skill that does not exist get the same
+    answer. A route that needs more than read access checks that separately and
+    may answer 403, since the caller can already see the skill.
+
+    Args:
+        skill: The stored skill.
+        user_context: The authenticated caller.
+        normalized_path: The skill path, for the error detail.
+
+    Raises:
+        HTTPException: 404 when the caller may not read the skill.
+    """
+    if not _user_can_read_skill(skill, user_context):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"Skill not found: {normalized_path}"
+        )
 
 
 def _user_can_read_skill(
