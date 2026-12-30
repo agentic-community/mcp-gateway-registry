@@ -178,3 +178,49 @@ class TestNoTokenLeavesForAnotherHost:
         base = agent._configured_registry_base_url()
         server_url = urljoin(base + "/", agent._safe_server_path("/currenttime"))
         assert server_url == "https://registry.example.com/currenttime"
+
+
+class TestEgressAuthProviderPath:
+    """The auth provider becomes part of a token filename and must not traverse."""
+
+    @pytest.mark.parametrize(
+        "provider",
+        [
+            "../../../../../../etc/passwd",
+            "../other",
+            "a/b",
+            "a\\b",
+            "..",
+            "",
+            "atlassian\x00",
+            "x" * 65,
+        ],
+    )
+    def test_rejects_provider_that_is_not_a_plain_name(self, provider):
+        with pytest.raises(agent.AgentConfigError):
+            agent._add_egress_auth({}, provider, "currenttime")
+
+    def test_plain_provider_reads_token_from_token_directory(self, tmp_path, monkeypatch):
+        tokens = tmp_path / ".oauth-tokens"
+        tokens.mkdir()
+        (tokens / "atlassian-egress.json").write_text('{"access_token": "synthetic-token"}')
+        monkeypatch.setattr(
+            agent.os.path, "abspath", lambda _p: str(tmp_path / "agents" / "agent.py")
+        )
+
+        headers = agent._add_egress_auth({}, "Atlassian", "currenttime")
+
+        assert headers["Authorization"] == "Bearer synthetic-token"
+
+    def test_symlink_out_of_token_directory_is_refused(self, tmp_path, monkeypatch):
+        tokens = tmp_path / ".oauth-tokens"
+        tokens.mkdir()
+        outside = tmp_path / "outside.json"
+        outside.write_text('{"access_token": "synthetic-token"}')
+        (tokens / "evil-egress.json").symlink_to(outside)
+        monkeypatch.setattr(
+            agent.os.path, "abspath", lambda _p: str(tmp_path / "agents" / "agent.py")
+        )
+
+        with pytest.raises(agent.AgentConfigError):
+            agent._add_egress_auth({}, "evil", "currenttime")

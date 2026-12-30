@@ -114,6 +114,8 @@ ALLOWED_REGISTRY_SCHEMES: tuple[str, ...] = ("http", "https")
 # picks it per call, so it is restricted to characters that cannot change the host:
 # no scheme separator, no "@", no leading "//", no backslash, no percent escape.
 _SAFE_SERVER_PATH = re.compile(r"^[A-Za-z0-9._~/-]+$")
+# An auth provider names a token file, so it may not carry a path separator or dot.
+_SAFE_AUTH_PROVIDER = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class AgentConfigError(RuntimeError):
@@ -154,6 +156,28 @@ def _configured_registry_base_url() -> str:
         )
 
     return f"{parsed.scheme}://{parsed.netloc}"
+
+
+def _safe_auth_provider(auth_provider: str) -> str:
+    """Validate a model-supplied auth provider before it becomes part of a filename.
+
+    Args:
+        auth_provider: The provider name the model asked for, such as ``atlassian``.
+
+    Returns:
+        The provider name, lowercased.
+
+    Raises:
+        AgentConfigError: If the value holds anything but letters, digits, ``_``
+            and ``-``, which would let it walk out of the token directory.
+    """
+    candidate = auth_provider.strip()
+    if not _SAFE_AUTH_PROVIDER.match(candidate):
+        raise AgentConfigError(
+            f"auth_provider '{auth_provider}' is not a plain provider name. Use a "
+            "name such as 'atlassian' (letters, digits, '_' and '-' only)."
+        )
+    return candidate.lower()
 
 
 def _safe_server_path(server_name: str) -> str:
@@ -705,7 +729,8 @@ def _add_egress_auth(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".oauth-tokens"
     )
     server_lower = server_name.lower()
-    provider_lower = auth_provider.lower()
+    provider_lower = _safe_auth_provider(auth_provider)
+    tokens_root = os.path.realpath(oauth_tokens_dir)
 
     # Try provider-server specific file, then provider-only file
     egress_files = [
@@ -714,6 +739,9 @@ def _add_egress_auth(
     ]
 
     for egress_file in egress_files:
+        # Defense in depth: the resolved file must stay inside the token directory.
+        if os.path.commonpath([tokens_root, os.path.realpath(egress_file)]) != tokens_root:
+            raise AgentConfigError("Egress token path resolves outside the token directory.")
         if os.path.exists(egress_file):
             with open(egress_file) as f:
                 egress_data = json.load(f)
