@@ -7465,11 +7465,11 @@ class TestGetA2AAgentPath:
         url = "https://mcp.example.com/agent/.well-known/agent-card.json"
         assert _get_a2a_agent_path(url) is None
 
-    def test_empty_agent_segment_returns_none(self):
-        """An empty path segment (…/agent/lob1//travel/) is rejected."""
+    def test_repeated_slashes_resolve_like_nginx(self):
+        """nginx merges ``//``, so …/agent/lob1//travel/ is the /lob1/travel agent."""
         from auth_server.server import _get_a2a_agent_path
 
-        assert _get_a2a_agent_path("https://mcp.example.com/agent/lob1//travel/") is None
+        assert _get_a2a_agent_path("https://mcp.example.com/agent/lob1//travel/") == "/lob1/travel"
 
 
 class TestValidateA2AAgentAccess:

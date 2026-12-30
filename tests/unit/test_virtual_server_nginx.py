@@ -1177,6 +1177,22 @@ class TestGenerateVirtualBackendLocations:
         assert "proxy_set_header X-Authorization $http_x_authorization;" in block
 
     @pytest.mark.asyncio
+    async def test_backend_auth_clears_the_agent_route_header(self, mock_server_repository):
+        """The /_vs_auth capture sends the binding marker, so it clears
+        X-Registered-Agent-Path rather than passing the client's value through."""
+        mock_server_repository.get.return_value = {
+            "is_enabled": True,
+            "proxy_pass_url": "https://backend.example.com/mcp",
+        }
+        from registry.core.nginx_service import NginxConfigService
+
+        result = await NginxConfigService()._generate_virtual_backend_locations([_make_vs_config()])
+        block = _location_block(result, "/_vs_auth_github")
+
+        assert "proxy_set_header X-Validate-Binding-Secret" in block
+        assert 'proxy_set_header X-Registered-Agent-Path "";' in block
+
+    @pytest.mark.asyncio
     async def test_backend_auth_capture_fits_large_validate_response(self, mock_server_repository):
         """Issue #1939: the Lua router calls /_vs_auth_* with ngx.location.capture,
         and that location proxies straight to the auth server's /validate. It never
