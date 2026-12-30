@@ -251,7 +251,16 @@ make push-agents
 
 ### Updating Running Services
 
-After pushing a new container image to ECR, trigger a deployment to update running ECS tasks.
+After pushing a new container image to ECR, point the stack at it and apply. From the repo root:
+
+```bash
+./scripts/resolve-ecr-image-tags.sh
+cd terraform/aws-ecs && terraform apply
+```
+
+The script writes the newest version tag from each ECR repository to `terraform/aws-ecs/ecr-images.auto.tfvars`, which Terraform loads after `terraform.tfvars`. Each task definition names that exact tag, so `terraform apply` registers new task definitions and rolls out every service whose image changed. Add `--dry-run` to see the tags first.
+
+`aws ecs update-service --force-new-deployment` restarts tasks on the image their current task definition names. It picks up a new build only when that definition names a tag you pushed again, such as `latest`. When the stack pins a version tag, which the script does, a forced deployment restarts the old image. Use the commands below to restart services without changing images, or for a stack whose task definitions use `latest`.
 
 **Service Deployment Mapping:**
 
@@ -300,7 +309,7 @@ aws ecs update-service \
 
 **What `--force-new-deployment` does:**
 1. Stops existing tasks gracefully (30 second drain period)
-2. Pulls latest image from ECR (even if tag is same)
+2. Pulls the image the task definition names, again (a re-pushed tag resolves to the new build)
 3. Starts new tasks with new container
 4. Waits for health checks to pass
 5. Continues rolling deployment until all tasks updated
@@ -389,11 +398,8 @@ aws ecr describe-images \
 # ============================================================================
 # STEP 4: Deploy to ECS
 # ============================================================================
-aws ecs update-service \
-  --cluster mcp-gateway-ecs-cluster \
-  --service mcp-gateway-v2-registry \
-  --force-new-deployment \
-  --region $AWS_REGION
+./scripts/resolve-ecr-image-tags.sh
+(cd terraform/aws-ecs && terraform apply)
 
 # ============================================================================
 # STEP 5: Monitor Deployment

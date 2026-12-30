@@ -12,6 +12,12 @@
 #   ./scripts/deploy.sh --no-cache               # Deploy both without Docker cache
 #   ./scripts/deploy.sh --service auth --no-cache  # Deploy auth without cache
 #   ./scripts/deploy.sh --skip-monitor           # Deploy without monitoring step
+#
+# A forced deployment restarts the image the service's task definition names.
+# It picks up the new build only when that definition uses the re-pushed
+# `latest` tag. When the stack pins version tags, run
+# ./scripts/resolve-ecr-image-tags.sh and `terraform apply` instead; this
+# script warns when it finds a pinned tag.
 
 # Exit on error
 set -e
@@ -112,10 +118,38 @@ _build_and_push() {
 }
 
 
+_warn_if_pinned() {
+    # Warn when the service's task definition names a tag other than `latest`:
+    # a forced deployment would restart that old image, not the one just pushed.
+    local ecs_service="$1"
+    local task_definition image
+
+    task_definition=$(aws ecs describe-services \
+        --cluster "$ECS_CLUSTER" \
+        --services "$ecs_service" \
+        --region "$AWS_REGION" \
+        --query 'services[0].taskDefinition' \
+        --output text 2>/dev/null) || return 0
+    image=$(aws ecs describe-task-definition \
+        --task-definition "$task_definition" \
+        --region "$AWS_REGION" \
+        --query "taskDefinition.containerDefinitions[?contains(image, 'mcp-gateway-')]|[0].image" \
+        --output text 2>/dev/null) || return 0
+
+    if [[ -n "$image" && "$image" != "None" && "$image" != *":latest" ]]; then
+        echo "WARNING: ${ecs_service} runs a pinned image: ${image}"
+        echo "WARNING: a forced deployment restarts that image, not the one just pushed."
+        echo "WARNING: run ./scripts/resolve-ecr-image-tags.sh and terraform apply instead."
+        echo ""
+    fi
+}
+
+
 _force_new_deployment() {
     local ecs_service="$1"
     local display_name="$2"
 
+    _warn_if_pinned "$ecs_service"
     echo "Forcing new deployment for ${display_name} (${ecs_service})..."
     echo "----------------------------------------"
 
