@@ -541,14 +541,15 @@ The build path below is **only** for when you want to run your **own** modified 
    make build-push
    ```
 
-2. Override image URIs in `terraform.tfvars`:
-   ```hcl
-   registry_image_uri    = "YOUR_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/mcp-gateway-registry:latest"
-   auth_server_image_uri = "YOUR_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/mcp-gateway-auth-server:latest"
-   mcpgw_image_uri       = "YOUR_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/mcp-gateway-mcpgw:latest"
+2. Point the stack at the images you just pushed:
+   ```bash
+   ./scripts/resolve-ecr-image-tags.sh
    ```
+   The script finds the newest version tag that `make build-push` wrote in each of your ECR repositories and writes the image URIs to `terraform/aws-ecs/ecr-images.auto.tfvars`. Terraform loads that file after `terraform.tfvars`, so you do not edit any image URI by hand, and `.gitignore` already keeps it out of git. Add `--dry-run` to print the file without writing it. A repository that does not exist, or whose newest image has no version tag, is skipped, and that variable keeps its `terraform.tfvars` value.
 
 3. Run `terraform apply`.
+
+Each task definition names an exact version tag, so a new push changes the plan and `terraform apply` rolls it out to every service at once. Do not point the image variables at `:latest`: Terraform sees no change when `latest` moves, so nothing redeploys, and `openapi_mcp_image_uri` refuses `:latest` outright. After every later `make build-push`, run the script and `terraform apply` again.
 
 ### Deploying Demo Servers
 
@@ -1296,7 +1297,8 @@ aws iam enable-mfa-device --user-name admin
 
 # Regularly update container images
 make build-push
-aws ecs update-service --cluster mcp-gateway-ecs-cluster --service mcp-gateway-v2-registry --force-new-deployment --region us-east-1
+./scripts/resolve-ecr-image-tags.sh
+cd terraform/aws-ecs && terraform apply
 
 # Enable AWS CloudTrail for audit logs
 # Enable AWS Config for compliance monitoring
@@ -1382,8 +1384,10 @@ terraform init && terraform apply  # Deploy infrastructure (~20 min)
 # UPDATES
 # ============================================================================
 # Update specific service
+# (from the repo root)
 make build-push IMAGE=registry
-aws ecs update-service --cluster mcp-gateway-ecs-cluster --service mcp-gateway-v2-registry --force-new-deployment --region us-east-1
+./scripts/resolve-ecr-image-tags.sh          # newest version tag per ECR repository
+cd terraform/aws-ecs && terraform apply      # new task definition, rolled out
 
 # ============================================================================
 # MONITORING
