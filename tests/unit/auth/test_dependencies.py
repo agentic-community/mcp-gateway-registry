@@ -108,6 +108,7 @@ def _mint_registry_token(
     groups: list[str] | None = None,
     auth_method: str = "keycloak",
     client_id: str = "",
+    extra_claims: dict[str, Any] | None = None,
 ) -> str:
     """Mint a registry-UI token the way auth_server's /validate would.
 
@@ -132,6 +133,7 @@ def _mint_registry_token(
         "iat": now,
         "exp": now + 30,
     }
+    claims.update(extra_claims or {})
     return pyjwt.encode(claims, secret, algorithm="HS256")
 
 
@@ -1262,6 +1264,77 @@ class TestNginxProxiedAuth:
     """Tests for nginx_proxied_auth dependency."""
 
     @pytest.mark.asyncio
+    async def test_bearer_token_provider_claim_sets_login_provider(
+        self, registry_token_secret: str, mock_scopes_config: dict[str, Any]
+    ):
+        """The display-only provider claim lands in login_provider; provider is unchanged."""
+        token = _mint_registry_token(
+            registry_token_secret,
+            subject="bearer_user",
+            groups=["registry-admins"],
+            auth_method="oauth2",
+            extra_claims={"provider": "entra", "egress_user": "entra-sub-1"},
+        )
+        context = await nginx_proxied_auth(
+            request=_proxied_request(),
+            session=None,
+            x_user=None,
+            x_username=None,
+            x_scopes=None,
+            x_auth_method=None,
+            x_internal_token=token,
+        )
+        assert context["login_provider"] == "entra"
+        assert context["provider"] == "oauth2"
+        assert context["egress_user"] == "entra-sub-1"
+
+    @pytest.mark.asyncio
+    async def test_bearer_token_without_provider_claim(
+        self, registry_token_secret: str, mock_scopes_config: dict[str, Any]
+    ):
+        """A token minted before the claim existed gives an empty login_provider."""
+        token = _mint_registry_token(
+            registry_token_secret,
+            subject="bearer_user",
+            groups=["registry-admins"],
+            auth_method="oauth2",
+        )
+        context = await nginx_proxied_auth(
+            request=_proxied_request(),
+            session=None,
+            x_user=None,
+            x_username=None,
+            x_scopes=None,
+            x_auth_method=None,
+            x_internal_token=token,
+        )
+        assert context["login_provider"] == ""
+        assert context["provider"] == "oauth2"
+
+    @pytest.mark.asyncio
+    async def test_non_string_provider_claim_ignored(
+        self, registry_token_secret: str, mock_scopes_config: dict[str, Any]
+    ):
+        """A provider claim that is not a string is not carried."""
+        token = _mint_registry_token(
+            registry_token_secret,
+            subject="bearer_user",
+            groups=["registry-admins"],
+            auth_method="oauth2",
+            extra_claims={"provider": ["entra"]},
+        )
+        context = await nginx_proxied_auth(
+            request=_proxied_request(),
+            session=None,
+            x_user=None,
+            x_username=None,
+            x_scopes=None,
+            x_auth_method=None,
+            x_internal_token=token,
+        )
+        assert context["login_provider"] == ""
+
+    @pytest.mark.asyncio
     async def test_signed_token_resolves_groups_server_side(
         self, registry_token_secret: str, mock_scopes_config: dict[str, Any]
     ):
@@ -1395,6 +1468,7 @@ class TestNginxProxiedAuth:
 
         assert context["username"] == "session_user"
         assert context["auth_method"] == "oauth2"
+        assert context["login_provider"] == "cognito"
 
     @pytest.mark.asyncio
     async def test_nginx_auth_fallback_rejects_traditional_session(
@@ -1646,6 +1720,9 @@ class TestAuthPathsAgreeOnIsAdmin:
         assert cookie_context["is_admin"] == proxied_context["is_admin"]
         assert cookie_context["is_admin"] is True
         assert cookie_context["ui_permissions"] == proxied_context["ui_permissions"]
+        # Both paths take the display-only login provider from the session.
+        assert cookie_context["login_provider"] == "cognito"
+        assert proxied_context["login_provider"] == "cognito"
 
     @pytest.mark.asyncio
     async def test_non_admin_is_not_admin_on_either_path(

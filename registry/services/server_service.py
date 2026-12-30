@@ -3,6 +3,10 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from ..auth.ownership import (
+    OWNER_FIELD_KEYS,
+    strip_owner_fields,
+)
 from ..core.mcp_apps import count_mcp_app_tools
 from ..core.metrics import ASSET_ID_CONFLICT_TOTAL
 from ..exceptions import AssetIdConflictError
@@ -453,12 +457,17 @@ class ServerService:
             a repointed server once kept the previous host's credential. Prefer a
             helper that returns the names it wrote (see
             ``clear_upstream_headers_on_repoint``) over restating them here.
+
+            Owner fields (``owner_id``, ``owner_provider``) are removed from
+            ``server_info`` in place, so no update can change who owns the record.
         """
+        strip_owner_fields(server_info)
         # A full-card edit must never restore an old hold or release a new one.
         server_info.pop("security_scan_pending", None)
         server_info.pop("pending_route_scan_id", None)
         caller_card = server_info
         if updated_fields is not None:
+            updated_fields = [name for name in updated_fields if name not in OWNER_FIELD_KEYS]
             # A caller snapshot may contain stale context. Only selected fields
             # can trigger derived writes; read target context from storage below.
             selected_fields = set(updated_fields)

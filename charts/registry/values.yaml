@@ -372,6 +372,10 @@ app:
   toolFetchMaxConcurrency: 5 # Most background tool fetches one replica runs at once (1-100)
   # Tool access listing (issue #2102): what an owner who is not an admin sees. none or owned
   toolAccessOwnerView: "none" # none: only admins and read-only admins; owned: owners also see their own servers' tools
+  # How records and ratings without an owner account id (created before account
+  # ids were recorded) are matched to their owners. legacy, warn or strict; any
+  # other value fails the render. The default becomes strict in 1.43.0
+  ownershipIdMatchMode: "warn" # legacy: by owner name; warn: by owner name, each match logged and counted; strict: admin-only until an owner id is set
   # Custom entity types (admin-defined, schema-driven catalog types)
   customEntityTypesEnabled: false # Main switch for dynamic tabs + endpoints; off = no behavior change
   customTypeCacheTtlSeconds: 60 # TTL (s) for the in-process custom-type descriptor cache

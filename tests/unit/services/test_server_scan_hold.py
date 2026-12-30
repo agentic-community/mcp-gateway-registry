@@ -118,12 +118,20 @@ async def test_repoint_replaces_hold_in_same_write(service, fields):
 async def test_full_edit_does_not_restore_a_stale_hold_or_write_public_flag(service):
     await service.update_server(
         PATH,
-        {**_pending(), "pending_route_scan_id": "old", "security_scan_pending": False},
+        {
+            **_pending(),
+            "pending_route_scan_id": "old",
+            "security_scan_pending": False,
+            "owner_id": "stale-owner",
+            "owner_provider": "github",
+        },
         scan_on_registration=True,
     )
     change = service._repo.update.await_args.args[1]
     assert "pending_route_scan_id" not in change
     assert "security_scan_pending" not in change
+    assert "owner_id" not in change
+    assert "owner_provider" not in change
 
 
 @pytest.mark.parametrize(

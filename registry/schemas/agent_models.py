@@ -886,6 +886,20 @@ class AgentCard(ProxyableMixin):
         alias="registeredBy",
         description="Username who registered agent",
     )
+    owner_id: str | None = Field(
+        None,
+        alias="ownerId",
+        description=(
+            "Identity-provider account id of the user who registered the agent. "
+            "None for agents registered before the field existed, for peer and "
+            "catalog copies, and for callers with no account id."
+        ),
+    )
+    owner_provider: str | None = Field(
+        None,
+        alias="ownerProvider",
+        description="Login provider that issued owner_id. Display only; never compared.",
+    )
 
     # Access control
     visibility: str = Field(
@@ -1247,6 +1261,20 @@ class AgentInfo(BaseModel):
         None,
         alias="registeredBy",
         description="Username who registered the agent",
+    )
+    owner_id: str | None = Field(
+        None,
+        alias="ownerId",
+        description=(
+            "Identity-provider account id of the user who registered the agent. "
+            "None for agents registered before the field existed, for peer and "
+            "catalog copies, and for callers with no account id."
+        ),
+    )
+    owner_provider: str | None = Field(
+        None,
+        alias="ownerProvider",
+        description="Login provider that issued owner_id. Display only; never compared.",
     )
     status: str = Field(
         "active",
@@ -1632,12 +1660,15 @@ class AgentRegistrationRequest(ProxyableMixin):
 
 # Fields a registrant must not be able to change via PATCH or batch patch.
 # These are either server-managed (timestamps, health, ratings) or identity
-# anchors (id, path, registered_by). Supplying any of them is rejected.
+# anchors (id, path, registered_by, owner_id, owner_provider). Supplying any of
+# them is rejected.
 REGISTRANT_ONLY_FIELDS: frozenset[str] = frozenset(
     {
         "id",
         "path",
         "registered_by",
+        "owner_id",
+        "owner_provider",
         "registered_at",
         "updated_at",
         "num_stars",
@@ -1844,6 +1875,11 @@ class AgentBatchJob(BaseModel):
     # username, so we persist exactly what per-item authz needs.
     submitter_is_admin: bool = False
     submitter_ui_permissions: dict[str, list[str]] = Field(default_factory=dict)
+    # The submitter's identity-provider account id and its login provider,
+    # recorded beside submitted_by. None for a submitter with no account id and
+    # for jobs submitted before the fields existed.
+    submitter_owner_id: str | None = None
+    submitter_owner_provider: str | None = None
     total: int
     succeeded: int = 0
     failed: int = 0

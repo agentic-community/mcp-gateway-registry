@@ -1645,6 +1645,17 @@ variable "tool_access_owner_view" {
   }
 }
 
+variable "ownership_id_match_mode" {
+  description = "How the registry matches records and ratings that have no owner account id (created before account ids were recorded) to their owners: legacy (by owner name, no log), warn (by owner name, and every match is logged and counted) or strict (admin-only until an admin sets an owner id). A record with an owner id is always compared by account id. Default warn; the default becomes strict in 1.43.0."
+  type        = string
+  default     = "warn"
+
+  validation {
+    condition     = contains(["legacy", "warn", "strict"], var.ownership_id_match_mode)
+    error_message = "ownership_id_match_mode must be legacy, warn or strict."
+  }
+}
+
 variable "tool_refresh_enabled" {
   description = "Fetch tools again from servers that stay healthy, on a schedule, so the stored tool list picks up description and input schema changes. Each registry task refreshes on its own, so upstream servers see one refresh per task per period. Default false."
   type        = bool

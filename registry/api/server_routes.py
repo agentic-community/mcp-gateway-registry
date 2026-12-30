@@ -35,6 +35,12 @@ from ..auth.csrf import (
 )
 from ..auth.dependencies import enhanced_auth, nginx_proxied_auth
 from ..auth.internal import validate_internal_auth
+from ..auth.ownership import (
+    OWNER_ID_FIELD,
+    OWNER_PROVIDER_FIELD,
+    owner_fields_for_create,
+    strip_owner_fields,
+)
 from ..auth.session_cookie import (
     SessionCookie,
     request_session_cookie,
@@ -87,6 +93,7 @@ from ..services.visibility import (
     redact_oauth_config_for_non_owner,
     redact_scan_result_for_non_admin,
     redact_server_backend_fields,
+    server_list_access,
     should_redact_backend_urls,
 )
 from ..services.webhook_service import send_registration_webhook
@@ -110,6 +117,15 @@ from ._etag_utils import parse_if_match, updated_ms, weak_etag_for_timestamp
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# The fields of a backend OAuth config that its stored client secret is bound to.
+# A blank client_secret on save keeps the stored one only while these are unchanged.
+BACKEND_OAUTH_SECRET_BINDING_FIELDS: tuple[str, ...] = (
+    "token_url",
+    "client_id",
+    "scopes",
+    "resource",
+)
 
 
 class RatingRequest(BaseModel):
@@ -1012,6 +1028,25 @@ def _refuse_openapi_managed(
     )
 
 
+def _keep_stored_owner(
+    server_entry: dict[str, Any],
+) -> dict[str, Any]:
+    """Drop the owner fields from an overwrite payload, in place.
+
+    ``update_server`` writes with ``$set``, so a field left out keeps its stored
+    value. An overwrite therefore keeps the original ``registered_by`` and never
+    writes an ``owner_id`` onto a record, whoever makes it.
+
+    Args:
+        server_entry: The registration payload about to overwrite a record.
+
+    Returns:
+        The same dict, without ``registered_by`` or the owner fields.
+    """
+    server_entry.pop("registered_by", None)
+    return strip_owner_fields(server_entry)
+
+
 def _is_server_owner_or_admin(
     server_info: dict[str, Any],
     user_context: dict[str, Any],
@@ -1237,10 +1272,9 @@ async def read_root(
 
     sorted_server_paths = sorted(all_servers.keys(), key=lambda p: all_servers[p]["server_name"])
 
-    # Filter services based on UI permissions
+    # One rule for every server list and health feed (see server_list_access).
+    list_access = server_list_access(user_context, honor_view_all=True)
     accessible_services = user_context.get("accessible_services", [])
-    # Normalize accessible_services by stripping slashes for comparison
-    normalized_accessible_services = [s.strip("/") for s in accessible_services]
     # Per-user authorization policy (accessible services, UI permissions, scopes)
     # is a verbose trace, kept at DEBUG: this runs on the list-servers path and
     # dumps the caller's full authz policy, which must not land in logs at INFO.
@@ -1253,15 +1287,8 @@ async def read_root(
     for path in sorted_server_paths:
         server_info = all_servers[path]
         server_name = server_info["server_name"]
-        # Extract technical name from path (remove leading and trailing slashes)
-        technical_name = path.strip("/")
-
-        # Check if user can list this service using technical name
-        if (
-            not sees_every_server
-            and "all" not in accessible_services
-            and technical_name not in normalized_accessible_services
-        ):
+        # Check if user can list this service
+        if not list_access.allows(path):
             logger.debug(
                 f"Filtering out service '{server_name}' (path={path}) - user doesn't have list_service permission"
             )
@@ -1370,6 +1397,10 @@ async def get_servers_json(
     Uses lexical (substring) search, not hybrid/semantic. For vector-based
     search, use POST /api/search/semantic instead.
 
+    Each server includes a boolean `security_scan_pending`. While it is true,
+    the gateway holds the route until the registration scan finishes and
+    `security_scan` is null to avoid showing a previous backend's result.
+
     When ``include_tools`` is False, the heavy per-server ``tool_list`` is
     omitted (empty list) and the per-user ``filter_tools_for_user()`` pass is
     skipped. ``num_tools`` falls back to the stored count on the server doc,
@@ -1414,15 +1445,14 @@ async def get_servers_json(
     # Parse and validate metadata_fields projection (Issue #1277)
     _metadata_paths = parse_and_validate_metadata_fields(metadata_fields)
 
-    # Determine if user has unrestricted access (no servers will be filtered out)
-    is_admin = user_context.get("is_admin", False) if user_context else False
+    # One rule for every server list and health feed (see server_list_access).
+    list_access = server_list_access(user_context, honor_view_all=True)
     accessible_servers_list = user_context.get("accessible_servers", []) if user_context else []
-    accessible_services = user_context.get("accessible_services", []) if user_context else []
-    # Admins and view_all holders (issue #2099) read every server.
-    sees_every_server = is_admin or can_skip_read_visibility(user_context)
-    is_unrestricted = (
-        sees_every_server or "all" in accessible_servers_list or "all" in accessible_services
-    )
+    # The fallback pre-fetch keeps its own input: admins and view_all holders
+    # (issue #2099) load every server, everyone else loads their scoped servers.
+    sees_every_server = can_skip_read_visibility(user_context)
+    # Unrestricted means no server is filtered out of this caller's list.
+    is_unrestricted = list_access.sees_every_server
     # Redaction decision is per-request (admin + deployment mode), so compute
     # it once rather than per server row.
     redact_backend = should_redact_backend_urls(user_context)
@@ -1459,21 +1489,11 @@ async def get_servers_json(
     # ServerCard fetched /servers/{path}/security-scan on mount, an N+1 over the page.
     scan_summaries = await security_scanner_service.get_scan_summaries()
 
-    # Normalize accessible_services by stripping slashes for comparison
-    normalized_accessible_services = [s.strip("/") for s in accessible_services]
-
     for path in sorted_server_paths:
         server_info = all_servers[path]
         server_name = server_info["server_name"]
-        # Extract technical name from path (remove leading and trailing slashes)
-        technical_name = path.strip("/")
-
-        # Check if user can list this service using technical name
-        if (
-            not is_unrestricted
-            and "all" not in accessible_services
-            and technical_name not in normalized_accessible_services
-        ):
+        # Check if user can list this service
+        if not list_access.allows(path):
             continue
 
         # Exact lifecycle status filter (Issue #1330). Missing status is treated
@@ -1620,6 +1640,8 @@ async def get_servers_json(
                     "deployment": server_info.get("deployment", "remote"),
                     "local_runtime": server_info.get("local_runtime"),
                     "registered_by": server_info.get("registered_by"),
+                    "owner_id": server_info.get("owner_id"),
+                    "owner_provider": server_info.get("owner_provider"),
                 }
             )
             # Strip internal backend URLs (top-level and per-version) for
@@ -2373,6 +2395,10 @@ async def register_service(
             detail=f"Registration denied by policy gate: {gate_result.error_message}",
         )
 
+    # Record the registrant's account id beside registered_by. Added after the
+    # gate so the payload the gate sees is unchanged.
+    server_entry.update(owner_fields_for_create(user_context, entity_type="server", path=path))
+
     # Auth fields — local servers must use auth_scheme='none' (validated by ServerInfo).
     if is_local:
         server_entry["auth_scheme"] = "none"
@@ -2525,7 +2551,10 @@ async def register_service(
     )
 
 
-@router.post("/internal/register")
+@router.post(
+    "/internal/register",
+    responses={409: {"description": "Registration conflicts with the current server record."}},
+)
 async def internal_register_service(
     request: Request,
     caller: Annotated[str, Depends(validate_internal_auth)],
@@ -2747,16 +2776,23 @@ async def internal_register_service(
     if existing_server and overwrite:
         logger.debug(f"INTERNAL REGISTER: Overwriting existing server at path {path}")
         success = await server_service.update_server(path, server_entry, scan_on_registration=True)
+        failure_reason = "Server overwrite failed"
         is_new_version = False
     else:
+        # A record an internal service creates has no registrant name and no
+        # account id, as before owner ids existed: no user's name or account
+        # matches it, so only an admin can change it. The service's identity is
+        # in the audit record, never in registered_by, where a user whose login
+        # equals the service subject would match it.
+        server_entry.update({OWNER_ID_FIELD: None, OWNER_PROVIDER_FIELD: None})
         result = await server_service.register_server(server_entry, scan_on_registration=True)
         success = result["success"]
+        failure_reason = result.get("message", "unknown error")
         is_new_version = result.get("is_new_version", False)
 
     if not success:
         logger.warning(
-            f"INTERNAL REGISTER: Registration failed for path {path}: "
-            f"{result.get('message', 'unknown error')}"
+            "INTERNAL REGISTER: Registration failed for path %s: %s", path, failure_reason
         )
         return JSONResponse(
             status_code=409,  # Conflict status code for existing resource
@@ -3109,7 +3145,11 @@ async def internal_healthcheck(
     request: Request,
     caller: Annotated[str, Depends(validate_internal_auth)],
 ):
-    """Internal health check endpoint for mcpgw-server (requires admin authentication)."""
+    """Internal health check endpoint for mcpgw-server (requires admin authentication).
+
+    Unfiltered: it authenticates a service with validate_internal_auth, not a
+    user, so there is no user grant to filter by.
+    """
     from ..health.service import health_service
 
     logger.debug("INTERNAL HEALTHCHECK: Function called - starting execution")
@@ -3642,7 +3682,11 @@ async def get_server_details(
         ),
     ),
 ):
-    """Get server details by path, or all servers if path is 'all' (filtered by permissions)."""
+    """Get server details by path, or all servers if path is 'all' (filtered by permissions).
+
+    A server with `security_scan_pending` set to true is waiting for its
+    registration scan before the gateway can route traffic to it.
+    """
     # Normalize the path to ensure it starts with '/'
     if not service_path.startswith("/"):
         service_path = "/" + service_path
@@ -4832,7 +4876,10 @@ async def generate_user_token(
 # Phase 4 (Future): /api/internal/* removed in major version
 
 
-@router.post("/servers/register")
+@router.post(
+    "/servers/register",
+    responses={409: {"description": "Registration conflicts with the current server record."}},
+)
 async def register_service_api(
     request: Request,
     name: Annotated[str, Form()],
@@ -5299,19 +5346,25 @@ async def register_service_api(
             logger.info(
                 f"Overwriting existing server at path {path} by user {user_context.get('username')}"
             )
+            # An overwrite never changes who owns the record: the stored
+            # registered_by and owner fields stay as they are.
+            _keep_stored_owner(server_entry)
             success = await server_service.update_server(
                 path, server_entry, scan_on_registration=True
             )
+            failure_reason = "Server overwrite failed"
             is_new_version = False
         else:
+            server_entry.update(
+                owner_fields_for_create(user_context, entity_type="server", path=path)
+            )
             result = await server_service.register_server(server_entry, scan_on_registration=True)
             success = result["success"]
+            failure_reason = result.get("message", "unknown error")
             is_new_version = result.get("is_new_version", False)
 
         if not success:
-            logger.error(
-                f"Service registration failed for {path}: {result.get('message', 'unknown error')}"
-            )
+            logger.error("Service registration failed for %s: %s", path, failure_reason)
             return JSONResponse(
                 status_code=409,
                 content={
@@ -5550,6 +5603,98 @@ async def update_server_auth_credential(
     )
 
 
+def _backend_oauth_binding(
+    config: dict[str, Any],
+) -> dict[str, Any]:
+    """Return the fields of a backend OAuth config that its client secret is bound to.
+
+    Args:
+        config: A stored or newly built ``backend_oauth`` dict.
+
+    Returns:
+        A dict keyed by BACKEND_OAUTH_SECRET_BINDING_FIELDS, with the token URL
+        normalized and the scopes sorted, so equal configs compare equal.
+    """
+    from ..schemas.proxy_mixin import credential_url_identity
+
+    scopes = [s.strip() for s in (config.get("scopes") or []) if s and s.strip()]
+    return {
+        "token_url": credential_url_identity(config.get("token_url")),
+        "client_id": (config.get("client_id") or "").strip(),
+        "scopes": sorted(scopes),
+        "resource": (config.get("resource") or "").strip(),
+    }
+
+
+def _apply_backend_oauth_secret(
+    bo: dict[str, Any],
+    prior: dict[str, Any],
+    client_secret: str | None,
+    style: str,
+    server_path: str,
+) -> JSONResponse | None:
+    """Set ``client_secret_encrypted`` on ``bo``, or return the 400 to send.
+
+    A submitted secret is encrypted. A blank one keeps the stored ciphertext
+    only while the client it was entered for is unchanged (same token URL by
+    normalized identity, client_id, scopes and resource). A public client
+    (style 'none') carries no secret.
+
+    Args:
+        bo: The new backend_oauth dict, filled in place.
+        prior: The stored backend_oauth dict, or {}.
+        client_secret: The secret from the request, or None/"".
+        style: The validated token_auth_style.
+        server_path: The server path, for the log line.
+
+    Returns:
+        None when ``bo`` is complete, or the JSONResponse to return.
+    """
+    from ..utils.credential_encryption import encrypt_credential
+
+    if client_secret:
+        bo["client_secret_encrypted"] = encrypt_credential(client_secret)
+        return None
+    if style == "none":
+        return None
+    prior_secret = prior.get("client_secret_encrypted")
+    if not prior_secret:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": "Missing client_secret",
+                "reason": "client_secret is required unless token_auth_style is 'none'",
+            },
+        )
+    before = _backend_oauth_binding(prior)
+    after = _backend_oauth_binding(bo)
+    changed: list[str] = []
+    for field in BACKEND_OAUTH_SECRET_BINDING_FIELDS:
+        if before[field] != after[field]:
+            changed.append(field)
+    if changed:
+        # Name the server only: the configs compared here also hold the client
+        # secret, so nothing derived from them is logged. The response names
+        # the changed fields for the caller.
+        logger.info(
+            f"Refused to keep the stored backend OAuth secret for '{server_path}': "
+            "the client changed"
+        )
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": "client_secret required",
+                "reason": (
+                    f"{', '.join(changed)} changed. Send client_secret again: a stored "
+                    "secret is kept only while token_url, client_id, scopes and "
+                    "resource are unchanged."
+                ),
+            },
+        )
+    bo["client_secret_encrypted"] = prior_secret
+    return None
+
+
 def _backend_oauth_view(server: dict) -> dict:
     """Non-secret projection of a server's backend OAuth config for GET."""
     bo = server.get("backend_oauth") or {}
@@ -5615,10 +5760,11 @@ async def put_server_oauth_config(
     client_id, encrypted client_secret, scopes, token_auth_style, resource). The
     registry uses this token to authenticate its OWN health checks and tool
     discovery against an OAuth-backed MCP server. Owner-or-admin only; CSRF
-    protected. ``client_secret`` blank on edit keeps the stored one.
+    protected. ``client_secret`` blank on edit keeps the stored one only while
+    token_url, client_id, scopes and resource are unchanged; otherwise the
+    request gets 400.
     """
     from ..core.backend_oauth import invalidate as invalidate_backend_oauth
-    from ..utils.credential_encryption import encrypt_credential
 
     set_audit_action(
         request,
@@ -5705,19 +5851,17 @@ async def put_server_oauth_config(
         "updated_at": datetime.now(UTC).isoformat(),
     }
     # client_secret is write-only: a submitted value is encrypted; blank keeps
-    # the stored ciphertext; a public client (style 'none') carries no secret.
-    if body.client_secret:
-        bo["client_secret_encrypted"] = encrypt_credential(body.client_secret)
-    elif style != "none" and prior.get("client_secret_encrypted"):
-        bo["client_secret_encrypted"] = prior["client_secret_encrypted"]
-    elif style != "none":
-        return JSONResponse(
-            status_code=400,
-            content={
-                "error": "Missing client_secret",
-                "reason": "client_secret is required unless token_auth_style is 'none'",
-            },
-        )
+    # the stored ciphertext only while the client it belongs to is unchanged;
+    # a public client (style 'none') carries no secret.
+    error = _apply_backend_oauth_secret(
+        bo=bo,
+        prior=prior,
+        client_secret=body.client_secret,
+        style=style,
+        server_path=server_path,
+    )
+    if error is not None:
+        return error
 
     existing_server["auth_scheme"] = "oauth"
     existing_server["backend_oauth"] = bo
@@ -5835,7 +5979,9 @@ async def put_server_oauth_discovery(
     records the caller's canonical vault principal. The admin then connects once
     via ``/oauth2/egress/connect?server=<path>&purpose=discovery``; the registry
     borrows that vaulted token for its OWN headless health/discovery calls.
-    Owner-or-admin only; CSRF protected. ``client_secret`` blank keeps stored.
+    Owner-or-admin only; CSRF protected. ``client_secret`` blank keeps the stored
+    one only while provider, client_id and the authorize and token URLs are
+    unchanged; otherwise the request gets 400.
     An existing designation is preserved -- see below.
     """
     from ..egress_auth.service import vault_principal
@@ -5920,9 +6066,10 @@ async def put_server_oauth_discovery(
         )
     auth_method, user_id = principal
 
-    # Build (validate + encrypt) this server's OWN discovery OAuth provider config
-    # -- self-contained under Backend Auth, no egress_oauth dependency. Blank
-    # client_secret keeps the stored ciphertext (edit).
+    # Build (validate + encrypt) this server's OWN discovery OAuth provider config,
+    # self-contained under Backend Auth with no egress_oauth dependency. A blank
+    # client_secret keeps the stored ciphertext only while the client it belongs
+    # to is unchanged (edit); otherwise the builder refuses with 400.
     prior = (existing_server.get("oauth_discovery") or {}).get("oauth") or {}
     if provider_requires_dcr(body.provider):
         # No client can be typed in for a DCR provider: reuse the one the server's
@@ -5945,7 +6092,7 @@ async def put_server_oauth_discovery(
             custom_token_auth_style=body.custom_token_auth_style,
             custom_resource=body.custom_resource,
             expected_issuer=body.expected_issuer,
-            prior_secret_encrypted=prior.get("client_secret_encrypted"),
+            prior_config=prior,
         )
     oauth_cfg["updated_at"] = datetime.now(UTC).isoformat()
 
@@ -6386,16 +6533,16 @@ async def healthcheck_api(
     user_context: Annotated[dict, Depends(nginx_proxied_auth)] = None,
 ):
     """
-    Get health status for all registered services via JWT authentication (External API).
+    Get health status for the servers the caller can list (External API).
 
-    This endpoint provides the same functionality as GET /api/internal/healthcheck
-    but uses modern JWT Bearer token authentication.
+    Lists the same servers as GET /api/servers. Admins and view_all holders get
+    every server.
 
     **Authentication:** JWT Bearer token (via nginx X-User header)
     **Authorization:** Requires valid JWT token from auth system
 
     **Response:**
-    Returns health status for all services.
+    Returns health status for the servers the caller can list.
 
     **Example:**
     ```bash
@@ -6409,10 +6556,11 @@ async def healthcheck_api(
         f"API healthcheck request from user '{user_context.get('username') if user_context else 'unknown'}'"
     )
 
-    # Get health status for all servers using JWT authentication
+    list_access = server_list_access(user_context, honor_view_all=True)
     try:
-        health_data = await health_service.get_all_health_status()
-        logger.info(f"Retrieved health status for {len(health_data)} servers")
+        all_health = await health_service.get_all_health_status()
+        health_data = list_access.filter_paths(all_health)
+        logger.info(f"Returning health status for {len(health_data)} of {len(all_health)} servers")
 
         return JSONResponse(status_code=200, content=health_data)
 
@@ -7228,7 +7376,10 @@ async def get_server_security_scan(
     return redact_scan_result_for_non_admin(scan_result, user_context)
 
 
-@router.post("/servers/{path:path}/rescan")
+@router.post(
+    "/servers/{path:path}/rescan",
+    responses={409: {"description": "The server changed or a newer scan superseded this result."}},
+)
 async def rescan_server(
     path: str,
     user_context: Annotated[dict, Depends(nginx_proxied_auth)],
@@ -8139,6 +8290,9 @@ async def get_server(
 
     Returns the server card including tools, versions, and health status.
     Mirrors the GET /api/agents/{path} endpoint pattern.
+
+    When `security_scan_pending` is true, the gateway holds the route until
+    the registration scan finishes, even if the server is healthy.
 
     **Authentication:** JWT Bearer token (via nginx X-User header)
 

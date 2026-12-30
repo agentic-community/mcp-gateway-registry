@@ -698,6 +698,37 @@ class Settings(BaseSettings):
             return cleaned or "none"
         return v
 
+    # How records created before owner account ids were recorded are matched
+    # to their owners.
+    ownership_id_match_mode: Literal["legacy", "warn", "strict"] = Field(
+        default="warn",
+        description=(
+            "How records and ratings without an owner id are matched to their "
+            "owners. 'legacy': by owner name, with no log. 'warn' (the default): "
+            "by owner name, and each match is logged and counted. 'strict': "
+            "admin-only until an admin sets an owner id. Records with an owner "
+            "id are compared by id in every mode. Any other value, an empty one "
+            "included, stops the registry at startup. The default becomes "
+            "'strict' in 1.43.0."
+        ),
+    )
+
+    @field_validator("ownership_id_match_mode", mode="before")
+    @classmethod
+    def _normalize_ownership_id_match_mode(
+        cls,
+        value: object,
+    ) -> object:
+        """Trim and lowercase, so ' Strict ' is accepted and 'stric' is not.
+
+        An empty value is not replaced with the default: it fails validation,
+        so a deployment that meant to set the mode and left it blank does not
+        start with a mode it did not choose.
+        """
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
     tool_fetch_max_concurrency: int = Field(
         default=5,
         ge=1,

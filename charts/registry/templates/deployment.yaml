@@ -33,6 +33,12 @@
     {{- end }}
   {{- end }}
 {{- end }}
+{{- /* OWNERSHIP_ID_MATCH_MODE: only the three modes the registry accepts. An
+       empty or misspelled value fails the render here instead of as a
+       registry that refuses to start. A string value, so no `default`. */ -}}
+{{- if not (has .Values.app.ownershipIdMatchMode (list "legacy" "warn" "strict")) }}
+  {{- fail "registry.app.ownershipIdMatchMode must be legacy, warn or strict" }}
+{{- end }}
 {{- /* caBundle requires exactly one source, and a key and mountPath (issue #1832). */ -}}
 {{- if .Values.caBundle.enabled }}
   {{- if and .Values.caBundle.existingConfigMap .Values.caBundle.existingSecret }}
@@ -592,6 +598,10 @@ spec:
                   name: {{ include "registry.openapiMcpSyncSecretName" . }}
                   key: OPENAPI_MCP_SYNC_SECRET
             {{- end }}
+            # How records without an owner account id are matched to their
+            # owners. Validated at the top of this template.
+            - name: OWNERSHIP_ID_MATCH_MODE
+              value: {{ .Values.app.ownershipIdMatchMode | quote }}
             # UI branding folder (manifest.json, theme.css, logos, fonts). Points
             # the registry at the mounted ConfigMap; rendered only when enabled,
             # so the image default (/app/branding) applies otherwise.

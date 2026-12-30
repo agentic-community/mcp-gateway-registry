@@ -1641,6 +1641,10 @@ module "ecs_service_registry" {
           value = var.tool_access_owner_view
         },
         {
+          name  = "OWNERSHIP_ID_MATCH_MODE"
+          value = var.ownership_id_match_mode
+        },
+        {
           name  = "TOOL_REFRESH_EVERY_CYCLES"
           value = tostring(var.tool_refresh_every_cycles)
         },

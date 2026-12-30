@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from threading import Lock as ThreadingLock
 from typing import Any, Literal, Optional
 
+from ..auth.ownership import clear_owner_fields
 from ..constants import DeploymentType
 from ..core.metrics import (
     ASSET_ID_FEDERATION_CONFLICT_TOTAL,
@@ -1472,6 +1473,8 @@ class PeerFederationService:
                 # leaves a local admin's opt-in on the existing record untouched
                 # on re-sync. See strip_proxy_fields.
                 server_data = strip_proxy_fields(server.copy())
+                # A peer's owner ids name the peer's users, not accounts here.
+                clear_owner_fields(server_data)
                 server_data["path"] = prefixed_path
                 server_data["sync_metadata"] = sync_metadata
 
@@ -1580,6 +1583,8 @@ class PeerFederationService:
                 # federated entities are never local gateway routes; strip, not
                 # force-false, to preserve a local admin's opt-in on re-sync).
                 agent_data = strip_proxy_fields(agent.copy())
+                # A peer's owner ids name the peer's users, not accounts here.
+                clear_owner_fields(agent_data)
                 agent_data["path"] = prefixed_path
                 agent_data["sync_metadata"] = sync_metadata
 

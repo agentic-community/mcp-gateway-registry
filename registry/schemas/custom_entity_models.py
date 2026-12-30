@@ -64,6 +64,8 @@ RESERVED_FIELD_NAMES: frozenset[str] = frozenset(
         "visibility",
         "allowed_groups",
         "owner",
+        "owner_id",
+        "owner_provider",
         "tags",
         "is_enabled",
         "created_at",
@@ -260,6 +262,18 @@ class CustomEntityRecord(ProxyableMixin):
     visibility: str = Field(default="private")
     allowed_groups: list[str] = Field(default_factory=list)
     owner: str | None = None
+    owner_id: str | None = Field(
+        default=None,
+        description=(
+            "Identity-provider account id of the user who created the record. "
+            "None for records created before the field existed, for peer and "
+            "catalog copies, and for callers with no account id."
+        ),
+    )
+    owner_provider: str | None = Field(
+        default=None,
+        description="Login provider that issued owner_id. Display only; never compared.",
+    )
     tags: list[str] = Field(default_factory=list)
     is_enabled: bool = True
     num_stars: float = Field(default=0.0, ge=0.0, le=5.0, description="Average user rating")

@@ -398,6 +398,7 @@ def mint_registry_ui_token(
     auth_method: str,
     client_id: str,
     egress_user: str = "",
+    provider: str = "",
 ) -> str:
     """Mint the per-request registry /api/ token in /validate's 200 path.
 
@@ -415,6 +416,11 @@ def mint_registry_ui_token(
     ``egress_user`` is the CANONICAL per-user egress vault id (OIDC ``sub``). The
     registry's consent-write path keys the vault on this; it must match the value
     the vend path reads from the mcp-proxy token so one human maps to one bucket.
+
+    ``provider`` is the login provider that issued the caller's account id
+    (``keycloak``, ``entra``, ...), before ``auth_method`` canonicalizes it to
+    ``oauth2``. The registry records it beside a new asset's owner id for
+    display. Nothing authorizes on it.
 
     ``_mint_internal_token`` refuses an empty subject (fail-closed): if minting
     raises, /validate attaches no token and the registry rejects the request
@@ -435,6 +441,7 @@ def mint_registry_ui_token(
             "auth_method": auth_method or "",
             "client_id": client_id or "",
             "egress_user": egress_user or "",
+            "provider": provider or "",
             "token_use": MCP_REGISTRY_UI_TOKEN_USE,
         },
     )

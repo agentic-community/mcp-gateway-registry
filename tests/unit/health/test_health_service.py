@@ -18,7 +18,12 @@ from registry.health.service import (
     HealthMonitoringService,
     HighPerformanceWebSocketManager,
 )
+from registry.services.visibility import ServerListAccess
 from registry.utils.credential_encryption import strip_credentials_from_dict
+
+# Existing manager tests do not exercise filtering: their connections see every
+# server. The per-user filter has its own tests.
+SEES_ALL = ServerListAccess(sees_every_server=True)
 
 # =============================================================================
 # TEST FIXTURES
@@ -97,7 +102,7 @@ class TestHealthHeaderLogging:
 async def test_ws_manager_add_connection_success(ws_manager, mock_websocket):
     """Test adding a WebSocket connection successfully."""
     with patch.object(ws_manager, "_send_initial_status_optimized", new=AsyncMock()):
-        success = await ws_manager.add_connection(mock_websocket)
+        success = await ws_manager.add_connection(mock_websocket, SEES_ALL)
 
         assert success is True
         assert mock_websocket in ws_manager.connections
@@ -120,11 +125,11 @@ async def test_ws_manager_add_connection_at_capacity(ws_manager, mock_settings):
 
         with patch.object(ws_manager, "_send_initial_status_optimized", new=AsyncMock()):
             # Add first connection - should succeed
-            success1 = await ws_manager.add_connection(ws1)
+            success1 = await ws_manager.add_connection(ws1, SEES_ALL)
             assert success1 is True
 
             # Add second connection - should fail
-            success2 = await ws_manager.add_connection(ws2)
+            success2 = await ws_manager.add_connection(ws2, SEES_ALL)
             assert success2 is False
             ws2.close.assert_awaited_once()
 
@@ -219,6 +224,7 @@ async def test_ws_manager_send_to_connections_optimized(ws_manager):
         ws.client = MagicMock(host=f"127.0.0.{i}")
         connections.append(ws)
         ws_manager.connections.add(ws)
+        ws_manager.connection_metadata[ws] = {"list_access": SEES_ALL}
 
     data = {"test": "data"}
 
@@ -290,10 +296,10 @@ async def test_health_service_add_websocket_connection(health_service, mock_webs
     with patch.object(
         health_service.websocket_manager, "add_connection", return_value=True
     ) as mock_add:
-        success = await health_service.add_websocket_connection(mock_websocket)
+        success = await health_service.add_websocket_connection(mock_websocket, SEES_ALL)
 
         assert success is True
-        mock_add.assert_awaited_once_with(mock_websocket)
+        mock_add.assert_awaited_once_with(mock_websocket, SEES_ALL)
 
 
 @pytest.mark.unit
@@ -1149,7 +1155,7 @@ async def test_ws_manager_add_connection_exception(ws_manager, mock_websocket):
     """Test adding connection when exception occurs."""
     mock_websocket.accept.side_effect = Exception("Connection error")
 
-    success = await ws_manager.add_connection(mock_websocket)
+    success = await ws_manager.add_connection(mock_websocket, SEES_ALL)
 
     assert success is False
 
@@ -1160,6 +1166,7 @@ async def test_ws_manager_send_initial_status_optimized_with_cached_data(
     ws_manager, mock_websocket
 ):
     """Test sending initial status with cached data."""
+    ws_manager.connection_metadata[mock_websocket] = {"list_access": SEES_ALL}
     with patch("registry.health.service.health_service") as mock_health_service:
         mock_health_service._get_cached_health_data = AsyncMock(return_value={"test": "data"})
 
@@ -1174,6 +1181,7 @@ async def test_ws_manager_send_initial_status_optimized_exception(ws_manager, mo
     """Test sending initial status when exception occurs."""
     mock_websocket.send_text.side_effect = Exception("Send failed")
 
+    ws_manager.connection_metadata[mock_websocket] = {"list_access": SEES_ALL}
     with patch("registry.health.service.health_service") as mock_health_service:
         mock_health_service._get_cached_health_data = AsyncMock(return_value={"test": "data"})
         with patch.object(ws_manager, "remove_connection", new=AsyncMock()) as mock_remove:
@@ -1265,6 +1273,8 @@ async def test_ws_manager_send_to_connections_with_failures(ws_manager):
 
     ws_manager.connections.add(good_ws)
     ws_manager.connections.add(bad_ws)
+    ws_manager.connection_metadata[good_ws] = {"list_access": SEES_ALL}
+    ws_manager.connection_metadata[bad_ws] = {"list_access": SEES_ALL}
 
     data = {"test": "data"}
 
@@ -1341,7 +1351,7 @@ async def test_health_service_shutdown_with_connection_errors(health_service):
 async def test_health_service_add_websocket_connection_failure(health_service, mock_websocket):
     """Test adding WebSocket connection when it fails."""
     with patch.object(health_service.websocket_manager, "add_connection", return_value=False):
-        success = await health_service.add_websocket_connection(mock_websocket)
+        success = await health_service.add_websocket_connection(mock_websocket, SEES_ALL)
 
         assert success is False
 
@@ -2706,3 +2716,123 @@ class TestUnresolvedHostLabel:
             validate_url("https://no-such-host.invalid/mcp", profile=PROXY_PROFILE)
 
         assert info.value.reason.startswith(DNS_FAILURE_REASON_PREFIX)
+
+
+# ---------------------------------------------------------------------------
+# Per-connection filtering of the health WebSocket feed
+# ---------------------------------------------------------------------------
+
+ALLOWED_PATH = "/allowed-server"
+HIDDEN_PATH = "/hidden-server"
+LIMITED = ServerListAccess(
+    server_grants=frozenset({"allowed-server"}),
+    list_grants=frozenset({"allowed-server"}),
+)
+NOTHING = ServerListAccess()
+
+
+def _socket(
+    ws_manager,
+    host: str,
+    access: ServerListAccess | None,
+):
+    """Register a mock socket with the manager, with the given recorded access."""
+    ws = AsyncMock(spec=WebSocket)
+    ws.client = MagicMock(host=host)
+    ws_manager.connections.add(ws)
+    if access is not None:
+        ws_manager.connection_metadata[ws] = {"list_access": access}
+    return ws
+
+
+def _sent(
+    mock_send,
+) -> dict:
+    """Map each socket to the decoded message _safe_send_message was called with."""
+    import json
+
+    return {call.args[0]: json.loads(call.args[1]) for call in mock_send.call_args_list}
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_broadcast_filters_per_connection(ws_manager):
+    admin_ws = _socket(ws_manager, "10.0.0.1", SEES_ALL)
+    limited_ws = _socket(ws_manager, "10.0.0.2", LIMITED)
+    with patch.object(ws_manager, "_safe_send_message", return_value=True) as mock_send:
+        await ws_manager._send_to_connections_optimized({HIDDEN_PATH: {"status": "healthy"}})
+    sent = _sent(mock_send)
+    assert sent[admin_ws] == {HIDDEN_PATH: {"status": "healthy"}}
+    assert limited_ws not in sent
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_broadcast_sends_allowed_part_only(ws_manager):
+    limited_ws = _socket(ws_manager, "10.0.0.2", LIMITED)
+    data = {ALLOWED_PATH: {"status": "healthy"}, HIDDEN_PATH: {"status": "unhealthy: timeout"}}
+    with patch.object(ws_manager, "_safe_send_message", return_value=True) as mock_send:
+        await ws_manager._send_to_connections_optimized(data)
+    assert _sent(mock_send)[limited_ws] == {ALLOWED_PATH: {"status": "healthy"}}
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_broadcast_serializes_once_per_access_group(ws_manager):
+    import json
+
+    for i in range(50):
+        _socket(ws_manager, f"10.0.1.{i}", SEES_ALL)
+        _socket(ws_manager, f"10.0.2.{i}", LIMITED)
+    data = {ALLOWED_PATH: {"status": "healthy"}, HIDDEN_PATH: {"status": "healthy"}}
+    with (
+        patch.object(ws_manager, "_safe_send_message", return_value=True) as mock_send,
+        patch("registry.health.service.json.dumps", wraps=json.dumps) as mock_dumps,
+    ):
+        await ws_manager._send_to_connections_optimized(data)
+    assert mock_dumps.call_count == 2
+    assert mock_send.call_count == 100
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_connection_without_access_gets_nothing(ws_manager):
+    bare_ws = _socket(ws_manager, "10.0.0.3", None)
+    with patch.object(ws_manager, "_safe_send_message", return_value=True) as mock_send:
+        await ws_manager._send_to_connections_optimized({ALLOWED_PATH: {"status": "healthy"}})
+    assert bare_ws not in _sent(mock_send)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_initial_snapshot_filtered(ws_manager, mock_websocket):
+    import json
+
+    cache = {ALLOWED_PATH: {"status": "healthy"}, HIDDEN_PATH: {"status": "healthy"}}
+    with patch("registry.health.service.health_service") as mock_health_service:
+        mock_health_service._get_cached_health_data = AsyncMock(return_value=cache)
+        assert await ws_manager.add_connection(mock_websocket, LIMITED) is True
+    mock_websocket.send_text.assert_awaited_once()
+    assert json.loads(mock_websocket.send_text.await_args.args[0]) == {
+        ALLOWED_PATH: {"status": "healthy"}
+    }
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_initial_snapshot_empty_when_nothing_visible(ws_manager, mock_websocket):
+    cache = {HIDDEN_PATH: {"status": "healthy"}}
+    with patch("registry.health.service.health_service") as mock_health_service:
+        mock_health_service._get_cached_health_data = AsyncMock(return_value=cache)
+        await ws_manager.add_connection(mock_websocket, NOTHING)
+    mock_websocket.send_text.assert_awaited_once_with("{}")
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_update_access_changes_next_broadcast(ws_manager):
+    ws = _socket(ws_manager, "10.0.0.4", LIMITED)
+    ws_manager.update_access(ws, SEES_ALL)
+    with patch.object(ws_manager, "_safe_send_message", return_value=True) as mock_send:
+        await ws_manager._send_to_connections_optimized({HIDDEN_PATH: {"status": "healthy"}})
+    assert _sent(mock_send)[ws] == {HIDDEN_PATH: {"status": "healthy"}}

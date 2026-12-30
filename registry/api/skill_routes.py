@@ -42,6 +42,7 @@ from ..auth.asset_permissions import (
 )
 from ..auth.csrf import verify_csrf_token_flexible
 from ..auth.dependencies import nginx_proxied_auth
+from ..auth.ownership import owner_fields_for_create
 from ..core.config import settings
 from ..core.metrics import ASSET_ID_SUPPLIED_TOTAL
 from ..exceptions import (
@@ -346,6 +347,8 @@ async def list_skills(
                 allowed_groups=s.allowed_groups,
                 registry_name=s.registry_name,
                 owner=s.owner,
+                owner_id=s.owner_id,
+                owner_provider=s.owner_provider,
                 auth_scheme=s.auth_scheme,
                 auth_header_name=s.auth_header_name,
                 num_stars=s.num_stars,
@@ -1662,7 +1665,11 @@ async def register_skill(
     try:
         fetched_files: dict[str, bytes] = {}
         skill = await service.register_skill(
-            request=request, owner=owner, validate_url=True, fetched_files=fetched_files
+            request=request,
+            owner=owner,
+            validate_url=True,
+            fetched_files=fetched_files,
+            **owner_fields_for_create(user_context, entity_type="skill", path=request.name),
         )
         logger.info(f"Registered skill: {skill.name} by {owner}")
         if request.id is not None:

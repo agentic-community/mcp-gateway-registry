@@ -1,0 +1,42 @@
+suite: registry.app.ownershipIdMatchMode reaches the registry
+release:
+  name: test
+  namespace: default
+# The stack's Keycloak chart refuses to render without an explicit bootstrap mode.
+set:
+  keycloak.postgres.bootstrap.mode: fresh-install
+tests:
+  - it: the stack default renders OWNERSHIP_ID_MATCH_MODE=warn
+    templates:
+      - charts/registry/templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OWNERSHIP_ID_MATCH_MODE
+            value: "warn"
+
+  - it: registry.app.ownershipIdMatchMode passes strict through
+    templates:
+      - charts/registry/templates/deployment.yaml
+    set:
+      registry:
+        app:
+          ownershipIdMatchMode: strict
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OWNERSHIP_ID_MATCH_MODE
+            value: "strict"
+
+  - it: a misspelled registry.app.ownershipIdMatchMode fails the render
+    templates:
+      - charts/registry/templates/deployment.yaml
+    set:
+      registry:
+        app:
+          ownershipIdMatchMode: stric
+    asserts:
+      - failedTemplate:
+          errorMessage: "registry.app.ownershipIdMatchMode must be legacy, warn or strict"

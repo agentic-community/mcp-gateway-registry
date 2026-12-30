@@ -2408,10 +2408,12 @@ class RegistryClient:
 
     def healthcheck(self) -> dict[str, Any]:
         """
-        Perform health check on all services.
+        Get health status for the servers the caller can list.
 
         Returns:
-            Health check response with service statuses
+            Health check response with service statuses. Admins and view_all
+            holders get every server; other callers get the servers
+            GET /api/servers lists for them
 
         Raises:
             requests.HTTPError: If health check fails

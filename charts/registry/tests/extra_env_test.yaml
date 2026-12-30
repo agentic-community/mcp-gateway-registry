@@ -197,8 +197,8 @@ tests:
       # the forward-proxy egress pair (issue #1832, always rendered) is
       # env[61]/env[62]; the seven OpenAPI MCP settings (issue #2022, always
       # rendered) are env[63]-env[69] (OPENAPI_MCP_SYNC_SECRET is added only
-      # when app.openapiMcpEnabled is true); user extraEnv entries are
-      # appended at the end.
+      # when app.openapiMcpEnabled is true). OWNERSHIP_ID_MATCH_MODE and
+      # SECURITY_SCAN_HOLD_ROUTE_ENABLED precede the user extraEnv entries.
       #
       # The four health-check and tool-refresh vars (issue #2050, always
       # rendered) sit at env[13]-env[16], right after the tool-level access
@@ -388,14 +388,19 @@ tests:
       - equal:
           path: spec.template.spec.containers[0].env[70].name
           value: OPENAPI_MCP_RECONCILE_INTERVAL_SECONDS
+      # With branding disabled, UI_BRANDING_DIR is omitted between these two
+      # chart-managed settings. User entries follow the route hold setting.
       - equal:
           path: spec.template.spec.containers[0].env[71].name
-          value: SECURITY_SCAN_HOLD_ROUTE_ENABLED
+          value: OWNERSHIP_ID_MATCH_MODE
       - equal:
           path: spec.template.spec.containers[0].env[72].name
-          value: MY_FLAG
+          value: SECURITY_SCAN_HOLD_ROUTE_ENABLED
       - equal:
           path: spec.template.spec.containers[0].env[73].name
+          value: MY_FLAG
+      - equal:
+          path: spec.template.spec.containers[0].env[74].name
           value: MY_SECRET_VAR
 
   - it: appends extraEnvFrom entries after chart-managed envFrom sources
@@ -505,6 +510,15 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "\"SECURITY_BLOCK_ON_SCAN_FAILURE\" is a reserved variable"
+
+  - it: rejects a second route hold setting in extraEnv
+    set:
+      extraEnv:
+        - name: SECURITY_SCAN_HOLD_ROUTE_ENABLED
+          value: "false"
+    asserts:
+      - failedTemplate:
+          errorPattern: '"SECURITY_SCAN_HOLD_ROUTE_ENABLED" is a reserved variable'
 
   - it: fails when extraEnv contains an env-block reserved name (INTERNAL_TOKEN_TTL_SECONDS)
     set:

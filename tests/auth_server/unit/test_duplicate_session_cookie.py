@@ -526,7 +526,7 @@ def _health_websocket_accepts(
     """
     accepted: list[bool] = []
 
-    async def _accept_and_close(websocket: Any) -> bool:
+    async def _accept_and_close(websocket: Any, list_access: Any = None) -> bool:
         accepted.append(True)
         await websocket.accept()
         await websocket.close()

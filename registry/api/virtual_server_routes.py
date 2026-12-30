@@ -24,6 +24,7 @@ from ..audit.context import set_audit_action
 from ..auth.asset_permissions import can_view_all
 from ..auth.csrf import verify_csrf_token_flexible
 from ..auth.dependencies import nginx_proxied_auth
+from ..auth.ownership import owner_fields_for_create
 from ..exceptions import (
     VirtualServerAlreadyExistsError,
     VirtualServerNotFoundError,
@@ -403,6 +404,9 @@ async def create_virtual_server(
         config = await service.create_virtual_server(
             request=request,
             created_by=created_by,
+            **owner_fields_for_create(
+                user_context, entity_type="virtual_server", path=request.server_name
+            ),
         )
         logger.info(
             f"Created virtual server '{config.server_name}' at {config.path} by {created_by}"

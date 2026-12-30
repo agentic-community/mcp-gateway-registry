@@ -118,6 +118,8 @@ export interface SecurityConfig {
   scanEnabled: boolean;
   /** Automatically scan servers when they are registered */
   scanOnRegistration: boolean;
+  /** Wait for the registration scan before routing to a new or changed MCP backend. */
+  scanHoldRouteEnabled: boolean;
   /** Block servers that fail security scans */
   blockUnsafeServers: boolean;
   /** Analyzers to use for security scanning (comma-separated) */
@@ -744,6 +746,7 @@ export const DEFAULT_REGISTRY_CONFIG: RegistryConfig = {
   security: {
     scanEnabled: false,
     scanOnRegistration: false,
+    scanHoldRouteEnabled: true,
     blockUnsafeServers: false,
     analyzers: 'yara',
     scanTimeout: 60,
