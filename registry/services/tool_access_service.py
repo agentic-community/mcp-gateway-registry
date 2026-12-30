@@ -378,6 +378,27 @@ def _caller_owns_row(
     )
 
 
+def _owned_rows(
+    rows: list[BuiltRow],
+    user_context: Mapping[str, Any],
+) -> list[BuiltRow]:
+    """Return the rows whose server the caller owns, deciding once per server.
+
+    A server has one row per tool, so checking every row would count and log
+    the same decision many times. The first row of each server decides for
+    all of its rows.
+    """
+    decisions: dict[tuple[str, str], bool] = {}
+    owned = []
+    for built in rows:
+        key = (_row_entity_type(built), built.row.server_path)
+        if key not in decisions:
+            decisions[key] = _caller_owns_row(built, user_context)
+        if decisions[key]:
+            owned.append(built)
+    return owned
+
+
 def _tool_names(
     server_info: dict[str, Any],
 ) -> list[str]:
@@ -623,8 +644,7 @@ async def build_listing(
         data = _cache[1]
     if user_context is None:
         return data
-    owned = [b for b in data.rows if _caller_owns_row(b, user_context)]
-    return ListingData(rows=owned, groups=data.groups)
+    return ListingData(rows=_owned_rows(data.rows, user_context), groups=data.groups)
 
 
 def clear_cache() -> None:
