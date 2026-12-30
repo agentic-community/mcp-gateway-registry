@@ -3611,3 +3611,13 @@ class DocumentDBSearchRepository(SearchRepositoryBase):
                 "virtual_servers": [],
                 "custom": [],
             }
+
+    async def set_owner_fields(
+        self,
+        path: str,
+        fields: dict[str, Any],
+    ) -> bool:
+        """Set owner fields on an existing search document, without re-embedding."""
+        collection = await self._get_collection()
+        result = await collection.update_one({"_id": path}, {"$set": fields})
+        return result.matched_count > 0

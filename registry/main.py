@@ -44,6 +44,7 @@ from registry.api.m2m_management_routes import router as m2m_management_router
 from registry.api.management_routes import router as management_router
 from registry.api.okta_m2m_routes import router as okta_m2m_router
 from registry.api.openapi_server_routes import router as openapi_server_router
+from registry.api.ownership_routes import router as ownership_admin_router
 from registry.api.peer_management_routes import router as peer_management_router
 from registry.api.public_record_routes import router as public_record_router
 from registry.api.rate_limit_routes import router as rate_limit_router
@@ -1333,6 +1334,7 @@ app.include_router(log_router, prefix="/api", tags=["Application Logs"])
 app.include_router(export_router, tags=["Data Export"])
 app.include_router(registry_management_router, prefix="/api")
 app.include_router(embeddings_admin_router, prefix="/api")
+app.include_router(ownership_admin_router, prefix="/api")
 
 # Register IdP M2M management routers (Okta and Auth0)
 app.include_router(okta_m2m_router, prefix="/api", tags=["Okta M2M"])

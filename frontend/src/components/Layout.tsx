@@ -7,6 +7,7 @@ import {
   Bars3Icon,
   ChevronDownIcon,
   ArrowRightOnRectangleIcon,
+  ClipboardDocumentIcon,
   Cog6ToothIcon,
 } from '@heroicons/react/24/outline';
 import CloudProviderBanner from './CloudProviderBanner';
@@ -85,6 +86,18 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   };
 
   const username = user?.username || 'Admin';
+  const [accountIdCopied, setAccountIdCopied] = useState(false);
+
+  const copyAccountId = async () => {
+    if (!user?.owner_id) return;
+    try {
+      await navigator.clipboard.writeText(user.owner_id);
+      setAccountIdCopied(true);
+      setTimeout(() => setAccountIdCopied(false), 2000);
+    } catch (error) {
+      console.error('Copying the account id failed:', error);
+    }
+  };
 
   return (
     <div className="min-h-screen overflow-hidden bg-canvas">
@@ -170,11 +183,34 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
                 leaveFrom="transform opacity-100 scale-100"
                 leaveTo="transform opacity-0 scale-95"
               >
-                <Menu.Items className="absolute right-0 z-10 mt-2 w-56 origin-top-right rounded-xl border border-line bg-surface-overlay p-1 shadow-lg focus:outline-none">
+                <Menu.Items className="absolute right-0 z-10 mt-2 w-72 origin-top-right rounded-xl border border-line bg-surface-overlay p-1 shadow-lg focus:outline-none">
                   <div className="border-b border-line px-3 pb-2.5 pt-2">
                     <p className="truncate text-sm font-medium text-fg">{username}</p>
                     <p className="text-xs text-fg-subtle">{user?.is_admin ? 'Administrator' : 'Member'}</p>
                   </div>
+                  {user?.owner_id && (
+                    <div className="border-b border-line px-3 py-2.5">
+                      <p className="text-xs font-medium text-fg-muted">Your account id</p>
+                      <div className="mt-1 flex items-center gap-1">
+                        <code className="truncate font-mono text-xs text-fg" title={user.owner_id}>{user.owner_id}</code>
+                        <button
+                          type="button"
+                          onClick={copyAccountId}
+                          className="btn-icon h-6 w-6 shrink-0"
+                          title={accountIdCopied ? 'Copied' : 'Copy account id'}
+                          aria-label="Copy account id"
+                        >
+                          <ClipboardDocumentIcon className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      {user.owner_provider && (
+                        <p className="mt-1 text-xs text-fg-subtle">Provider: {user.owner_provider}</p>
+                      )}
+                      <p className="mt-1 text-xs text-fg-subtle">
+                        Not a password. An admin may ask for it to confirm you own older assets.
+                      </p>
+                    </div>
+                  )}
                   <div className="pt-1">
                     <Menu.Item>
                       {({ active }) => (

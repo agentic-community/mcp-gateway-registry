@@ -36,6 +36,7 @@ import { useRegistryConfig } from '../hooks/useRegistryConfig';
 // The audit grid (AG Grid) is the heaviest settings panel; load it on demand
 // so the other settings panels do not download it.
 const AuditLogsPage = lazy(() => import('./AuditLogsPage'));
+const OwnershipAdmin = lazy(() => import('./OwnershipAdmin'));
 
 
 interface ToastState {
@@ -123,6 +124,7 @@ const SETTINGS_CATEGORIES: SettingsCategory[] = [
       { id: 'users', label: 'Users', path: '/settings/iam/users' },
       { id: 'm2m', label: 'M2M Accounts', path: '/settings/iam/m2m' },
       { id: 'user-groups', label: 'User Groups', path: '/settings/iam/user-groups' },
+      { id: 'ownership', label: 'Ownership', path: '/settings/iam/ownership' },
     ],
   },
   {
@@ -348,6 +350,11 @@ const SettingsPage: React.FC = () => {
     // IAM > Users
     if (path === '/settings/iam/users') {
       return <IAMUsers onShowToast={showToast} />;
+    }
+
+    // IAM > Ownership (owner account ids, report and backfill)
+    if (path === '/settings/iam/ownership') {
+      return <OwnershipAdmin onShowToast={showToast} />;
     }
 
     // IAM > M2M Accounts

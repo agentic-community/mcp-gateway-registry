@@ -424,6 +424,27 @@ class ServerRepositoryBase(ABC):
                 return doc
         return None
 
+    async def set_owner_fields(
+        self,
+        path: str,
+        expected: dict[str, Any],
+        fields: dict[str, Any],
+    ) -> bool:
+        """Set owner fields on one record only while it still matches ``expected``.
+
+        For the admin ownership API. Writes only ``fields``: no search re-index,
+        no embedding and no credential change follow from it.
+
+        Args:
+            path: The record's stored ``_id``.
+            expected: Filter clauses the stored record must still match.
+            fields: Owner fields to set.
+
+        Returns:
+            True when the record matched and was written.
+        """
+        raise NotImplementedError(f"{type(self).__name__} cannot set owner fields")
+
 
 class AgentRepositoryBase(ABC):
     """Abstract base class for A2A agent data access."""
@@ -624,6 +645,27 @@ class AgentRepositoryBase(ABC):
                 doc["path"] = getattr(agent, "path", doc.get("path"))
                 return doc
         return None
+
+    async def set_owner_fields(
+        self,
+        path: str,
+        expected: dict[str, Any],
+        fields: dict[str, Any],
+    ) -> bool:
+        """Set owner fields on one record only while it still matches ``expected``.
+
+        For the admin ownership API. Writes only ``fields``: no search re-index,
+        no embedding and no credential change follow from it.
+
+        Args:
+            path: The record's stored ``_id``.
+            expected: Filter clauses the stored record must still match.
+            fields: Owner fields to set.
+
+        Returns:
+            True when the record matched and was written.
+        """
+        raise NotImplementedError(f"{type(self).__name__} cannot set owner fields")
 
 
 class ScopeRepositoryBase(ABC):
@@ -1627,6 +1669,22 @@ class SearchRepositoryBase(ABC):
         """
         return []
 
+    async def set_owner_fields(
+        self,
+        path: str,
+        fields: dict[str, Any],
+    ) -> bool:
+        """Set owner fields on an existing search document, without re-embedding.
+
+        Args:
+            path: The search document's ``_id``.
+            fields: Field paths to set (``owner_id``, ``metadata.owner_id``).
+
+        Returns:
+            True when a document matched. A missing document is not an error.
+        """
+        raise NotImplementedError(f"{type(self).__name__} cannot set owner fields")
+
 
 class PeerFederationRepositoryBase(ABC):
     """Abstract base class for peer federation storage."""
@@ -1989,6 +2047,27 @@ class SkillRepositoryBase(ABC):
                 return doc
         return None
 
+    async def set_owner_fields(
+        self,
+        path: str,
+        expected: dict[str, Any],
+        fields: dict[str, Any],
+    ) -> bool:
+        """Set owner fields on one record only while it still matches ``expected``.
+
+        For the admin ownership API. Writes only ``fields``: no search re-index,
+        no embedding and no credential change follow from it.
+
+        Args:
+            path: The record's stored ``_id``.
+            expected: Filter clauses the stored record must still match.
+            fields: Owner fields to set.
+
+        Returns:
+            True when the record matched and was written.
+        """
+        raise NotImplementedError(f"{type(self).__name__} cannot set owner fields")
+
 
 class BackendSessionRepositoryBase(ABC):
     """Abstract base class for backend MCP session storage.
@@ -2269,6 +2348,27 @@ class VirtualServerRepositoryBase(ABC):
         """
         pass
 
+    async def set_owner_fields(
+        self,
+        path: str,
+        expected: dict[str, Any],
+        fields: dict[str, Any],
+    ) -> bool:
+        """Set owner fields on one record only while it still matches ``expected``.
+
+        For the admin ownership API. Writes only ``fields``: no search re-index,
+        no embedding and no credential change follow from it.
+
+        Args:
+            path: The record's stored ``_id``.
+            expected: Filter clauses the stored record must still match.
+            fields: Owner fields to set.
+
+        Returns:
+            True when the record matched and was written.
+        """
+        raise NotImplementedError(f"{type(self).__name__} cannot set owner fields")
+
 
 class RegistryCardRepositoryBase(ABC):
     """Interface for Registry Card persistence."""
@@ -2447,6 +2547,27 @@ class CustomEntityRepositoryBase(ABC):
             Total number of custom entity records, all types combined.
         """
         pass
+
+    async def set_owner_fields(
+        self,
+        path: str,
+        expected: dict[str, Any],
+        fields: dict[str, Any],
+    ) -> bool:
+        """Set owner fields on one record only while it still matches ``expected``.
+
+        For the admin ownership API. Writes only ``fields``: no search re-index,
+        no embedding and no credential change follow from it.
+
+        Args:
+            path: The record's stored ``_id``.
+            expected: Filter clauses the stored record must still match.
+            fields: Owner fields to set.
+
+        Returns:
+            True when the record matched and was written.
+        """
+        raise NotImplementedError(f"{type(self).__name__} cannot set owner fields")
 
 
 class OpenApiServerRepositoryBase(ABC):

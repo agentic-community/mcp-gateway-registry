@@ -298,11 +298,13 @@ Response example:
 {
   "num_stars": 4.5,
   "rating_details": [
-    {"user": "alice", "rating": 5},
+    {"user": "alice", "owner_id": "6f1c2b9e-0d7e-4f5a-9a51-2c1e3f7d8b10", "owner_provider": "keycloak", "rating": 5},
     {"user": "bob", "rating": 4}
   ]
 }
 ```
+
+Each user has one rating per skill, and rating again changes it. The registry finds a user's rating by their account id (`owner_id`). A rating saved before account ids were recorded, such as bob's above, has no `owner_id`, and `OWNERSHIP_ID_MATCH_MODE` decides whether bob can still change it. See [Asset ownership](asset-ownership.md#ratings).
 
 ## Serving Skills to MCP Apps
 
