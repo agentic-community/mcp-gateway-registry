@@ -126,6 +126,7 @@ class _UpdateResult:
     ) -> None:
         self.matched_count = matched
         self.modified_count = matched
+        self.deleted_count = matched
 
 
 class FakeCollection:
@@ -191,8 +192,12 @@ def _delete_matches(
     doc: dict[str, Any],
     query: dict[str, Any],
 ) -> bool:
-    """Delete filters may carry a compiled regex as the value."""
+    """Delete filters may carry a compiled regex as the value, inside ``$or``."""
     for key, condition in query.items():
+        if key == "$or":
+            if not any(_delete_matches(doc, clause) for clause in condition):
+                return False
+            continue
         value = doc.get(key)
         if isinstance(condition, re.Pattern):
             if not isinstance(value, str) or not condition.match(value):

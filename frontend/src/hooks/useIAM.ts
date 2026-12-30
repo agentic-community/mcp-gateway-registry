@@ -146,8 +146,28 @@ export async function createM2MAccount(payload: CreateM2MPayload): Promise<M2MCr
   return res.data;
 }
 
-export async function deleteUser(username: string): Promise<void> {
-  await axios.delete(`/api/management/iam/users/${encodeURIComponent(username)}`);
+/** A record the deleted user owned. The registry keeps it. */
+export interface OwnedAsset {
+  entity_type: string;
+  path: string;
+  display_name: string | null;
+  state: 'verified' | 'legacy' | 'federated' | 'unowned';
+  owner_id: string | null;
+  is_enabled: boolean | null;
+}
+
+export interface UserDeleteResult {
+  username: string;
+  deleted: boolean;
+  owned_assets: OwnedAsset[];
+  group_store_row_removed: boolean;
+}
+
+export async function deleteUser(username: string): Promise<UserDeleteResult> {
+  const response = await axios.delete<UserDeleteResult>(
+    `/api/management/iam/users/${encodeURIComponent(username)}`,
+  );
+  return response.data;
 }
 
 export interface UpdateUserGroupsResponse {

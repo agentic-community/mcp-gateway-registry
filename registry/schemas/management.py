@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, EmailStr, Field
 
+from .ownership_models import OwnedAsset
+
 
 class M2MAccountRequest(BaseModel):
     """Payload for creating a Keycloak service account client."""
@@ -27,10 +29,25 @@ class HumanUserRequest(BaseModel):
 
 
 class UserDeleteResponse(BaseModel):
-    """Standard response returned when a Keycloak user is deleted."""
+    """Response returned when a user is deleted.
+
+    The user's records stay in the registry; ``owned_assets`` lists them so an
+    admin can decide whether to give them to someone else.
+    """
 
     username: str
     deleted: bool = True
+    owned_assets: list[OwnedAsset] = Field(
+        default_factory=list,
+        description=(
+            "Records the user owned: those with an owner id in every mode, and "
+            "those with only the username outside strict mode. They are kept."
+        ),
+    )
+    group_store_row_removed: bool = Field(
+        default=False,
+        description="Whether the user's idp_user_groups row was removed.",
+    )
 
 
 class UserSummary(BaseModel):
