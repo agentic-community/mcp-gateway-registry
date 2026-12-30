@@ -76,6 +76,7 @@ from ..utils.url_utils import (
 )
 from ._asset_id import resolve_asset_id
 from .github_auth import github_auth_provider as _github_auth
+from .rating_service import Rater
 from .security_pending import (
     SECURITY_PENDING_TAG,
     tags_after_passing_scan,
@@ -2805,14 +2806,14 @@ class SkillService:
     async def update_rating(
         self,
         path: str,
-        username: str,
+        rater: Rater,
         rating: int,
     ) -> float:
         """Update rating for a skill.
 
         Args:
             path: Skill path
-            username: The user who submitted rating
+            rater: Who is rating (username, account id and provider)
             rating: integer between 1-5
 
         Returns:
@@ -2844,7 +2845,11 @@ class SkillService:
 
         # Update rating details using shared service
         updated_details, is_new_rating = rating_service.update_rating_details(
-            skill_dict["rating_details"], username, rating
+            skill_dict["rating_details"],
+            rater,
+            rating,
+            entity_type="skill",
+            path=normalized,
         )
         skill_dict["rating_details"] = updated_details
 
@@ -2857,7 +2862,7 @@ class SkillService:
         await repo.update(normalized, skill_dict)
 
         logger.info(
-            f"Updated rating for skill {normalized}: user {username} rated {rating}, "
+            f"Updated rating for skill {normalized}: user {rater.username} rated {rating}, "
             f"new average: {skill_dict['num_stars']:.2f}"
         )
 

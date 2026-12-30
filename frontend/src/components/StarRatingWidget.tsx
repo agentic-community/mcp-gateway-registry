@@ -3,9 +3,12 @@ import { StarIcon } from '@heroicons/react/24/solid';
 import { StarIcon as StarIconOutline } from '@heroicons/react/24/outline';
 import axios from 'axios';
 import { useAuth } from '../contexts/AuthContext';
+import { findOwnRating } from '../utils/ownership';
 
 interface RatingDetail {
   user: string;
+  // Account id of the rater; absent on ratings saved before ids were recorded.
+  owner_id?: string | null;
   rating: number;
 }
 
@@ -60,8 +63,9 @@ const StarRatingWidget: React.FC<StarRatingWidgetProps> = ({
     setAverageRating(initialRating);
     setRatingCount(ratingDetails ? ratingDetails.length : initialCount);
 
-    const username = user?.username;
-    const ownRating = ratingDetails?.find((detail) => detail.user === username);
+    // The caller's own entry, found the way the registry finds it: by account
+    // id, and by username only for older entries outside strict mode.
+    const ownRating = findOwnRating(ratingDetails, user);
     if (ownRating) {
       setCurrentUserRating(ownRating.rating);
       setSelectedRating(ownRating.rating);
@@ -69,7 +73,7 @@ const StarRatingWidget: React.FC<StarRatingWidgetProps> = ({
       setCurrentUserRating(null);
       setSelectedRating(null);
     }
-  }, [resourceType, path, initialRating, initialCount, ratingDetails, user?.username]);
+  }, [resourceType, path, initialRating, initialCount, ratingDetails, user]);
 
 
   // Close dropdown when clicking outside

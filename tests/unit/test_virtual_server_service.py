@@ -16,6 +16,7 @@ from registry.schemas.virtual_server_models import (
     UpdateVirtualServerRequest,
     VirtualServerConfig,
 )
+from registry.services.rating_service import Rater
 from registry.services.virtual_server_service import (
     VirtualServerService,
     _generate_path_from_name,
@@ -2486,7 +2487,7 @@ class TestVirtualServerRating:
 
         result = await service.rate_virtual_server(
             path="/virtual/dev",
-            username="testuser",
+            rater=Rater(username="testuser"),
             rating=4,
         )
 
@@ -2508,7 +2509,7 @@ class TestVirtualServerRating:
 
         result = await service.rate_virtual_server(
             path="/virtual/dev",
-            username="testuser",
+            rater=Rater(username="testuser"),
             rating=5,
         )
 
@@ -2529,7 +2530,7 @@ class TestVirtualServerRating:
 
         result = await service.rate_virtual_server(
             path="/virtual/dev",
-            username="user2",
+            rater=Rater(username="user2"),
             rating=5,
         )
 
@@ -2545,7 +2546,7 @@ class TestVirtualServerRating:
         with pytest.raises(VirtualServerNotFoundError):
             await service.rate_virtual_server(
                 path="/virtual/nonexistent",
-                username="testuser",
+                rater=Rater(username="testuser"),
                 rating=4,
             )
 
@@ -2555,7 +2556,7 @@ class TestVirtualServerRating:
         with pytest.raises(ValueError, match="between 1 and 5"):
             await service.rate_virtual_server(
                 path="/virtual/dev",
-                username="testuser",
+                rater=Rater(username="testuser"),
                 rating=0,
             )
 
@@ -2565,7 +2566,7 @@ class TestVirtualServerRating:
         with pytest.raises(ValueError, match="between 1 and 5"):
             await service.rate_virtual_server(
                 path="/virtual/dev",
-                username="testuser",
+                rater=Rater(username="testuser"),
                 rating=6,
             )
 

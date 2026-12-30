@@ -91,7 +91,7 @@ export interface Skill {
   custom_header_names?: string[];
   custom_header_overridable_names?: string[];
   num_stars?: number;
-  rating_details?: Array<{ user: string; rating: number }>;
+  rating_details?: Array<{ user: string; owner_id?: string | null; rating: number }>;
   // Lightweight scan summary from the list payload, used to colour the shield
   // icon without a per-card /security-scan fetch. Undefined if not yet scanned.
   security_scan?: {

@@ -124,6 +124,7 @@ from ..utils.metadata import (
 )
 from ..utils.path_utils import normalize_skill_path
 from ..utils.url_utils import translate_skill_url
+from ._rating_rater import rater_for_request
 
 # Configure logging
 logging.basicConfig(
@@ -2194,10 +2195,9 @@ async def rate_skill(
             status_code=status.HTTP_403_FORBIDDEN, detail="You do not have access to this skill"
         )
 
+    rater = rater_for_request(user_context, normalized_path)
     try:
-        avg_rating = await service.update_rating(
-            normalized_path, user_context["username"], rating_request.rating
-        )
+        avg_rating = await service.update_rating(normalized_path, rater, rating_request.rating)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 

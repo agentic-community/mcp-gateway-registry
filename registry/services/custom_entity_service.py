@@ -49,6 +49,7 @@ from .custom_entity_errors import (
 )
 from .custom_entity_validator import validate_attributes
 from .rating_service import (
+    Rater,
     calculate_average_rating,
     update_rating_details,
     validate_rating,
@@ -475,7 +476,7 @@ class CustomEntityService:
     async def update_rating(
         self,
         path: str,
-        username: str,
+        rater: Rater,
         rating: int,
         user_context: dict,
     ) -> float:
@@ -490,7 +491,13 @@ class CustomEntityService:
         if existing is None or not _user_can_view(existing, user_context):
             raise CustomEntityNotFoundError(path)  # 404 — don't disclose existence
 
-        updated_details, _ = update_rating_details(list(existing.rating_details), username, rating)
+        updated_details, _ = update_rating_details(
+            list(existing.rating_details),
+            rater,
+            rating,
+            entity_type="custom_entity",
+            path=path,
+        )
         average = calculate_average_rating(updated_details)
         updated = await self._get_entities().update(
             path,
@@ -498,7 +505,7 @@ class CustomEntityService:
         )
         if updated is None:
             raise CustomEntityNotFoundError(path)  # concurrent delete
-        logger.info(f"Rated custom record {path}: {rating} by {username} (avg {average:.2f})")
+        logger.info(f"Rated custom record {path}: {rating} by {rater.username} (avg {average:.2f})")
         return average
 
     async def get_rating(

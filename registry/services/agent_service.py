@@ -23,6 +23,7 @@ from ..schemas.proxy_mixin import (
     validate_and_pin_proxy_target,
 )
 from ..utils.url_guard import validate_agent_url
+from .rating_service import Rater
 from .visibility import gateway_routable_agent_interfaces
 
 logger = logging.getLogger(__name__)
@@ -186,7 +187,7 @@ class AgentService:
     async def update_rating(
         self,
         path: str,
-        username: str,
+        rater: Rater,
         rating: int,
     ) -> float:
         """
@@ -194,7 +195,7 @@ class AgentService:
 
         Args:
             path: Agent path
-            username: The user who submitted rating
+            rater: Who is rating (username, account id and provider)
             rating: integer between 1-5
 
         Return:
@@ -218,7 +219,11 @@ class AgentService:
             agent_dict["rating_details"] = []
 
         updated_details, is_new_rating = rating_service.update_rating_details(
-            agent_dict["rating_details"], username, rating
+            agent_dict["rating_details"],
+            rater,
+            rating,
+            entity_type="agent",
+            path=path,
         )
         agent_dict["rating_details"] = updated_details
 
@@ -229,7 +234,7 @@ class AgentService:
         await self._repo.update(path, agent_dict)
 
         logger.info(
-            f"Updated rating for agent {path}: user {username} rated {rating}, "
+            f"Updated rating for agent {path}: user {rater.username} rated {rating}, "
             f"new average: {agent_dict['num_stars']:.2f}"
         )
 
