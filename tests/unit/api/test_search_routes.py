@@ -2261,3 +2261,113 @@ class TestSemanticSearchCustomEntities:
         # Only the granted record surfaces; public siblings stay hidden.
         assert {c.name for c in response.custom} == {"A"}
         assert response.total_custom == 1
+
+
+def _vs_hit() -> dict[str, Any]:
+    """A virtual server search hit as the repository returns it."""
+    return {
+        "entity_type": "virtual_server",
+        "path": "/virtual/bundle",
+        "server_name": "bundle",
+        "num_tools": 2,
+        "backend_count": 2,
+        "backend_paths": ["/currenttime", "/hidden"],
+        "relevance_score": 0.5,
+        "matching_tools": [
+            {"tool_name": "now", "description": "Current time", "relevance_score": 0.9},
+            {"tool_name": "list_tables", "description": "List tables", "relevance_score": 0.8},
+        ],
+    }
+
+
+VS_SEARCH_CALLER: dict[str, Any] = {
+    "username": "alice",
+    "is_admin": False,
+    "groups": [],
+    "scopes": [],
+    "accessible_servers": ["virtual/bundle", "currenttime"],
+    "accessible_tools": {"virtual/bundle": {"*"}, "currenttime": {"*"}},
+    "accessible_agents": [],
+}
+
+
+class TestSemanticSearchVirtualServerBackends:
+    """A virtual server hit shows only what its tools route resolves for the caller."""
+
+    @pytest.fixture
+    def resolve_tools(self):
+        """The caller resolves only the currenttime backend's tool."""
+        from registry.schemas.virtual_server_models import ResolvedTool
+
+        resolved = [
+            ResolvedTool(
+                name="now",
+                original_name="now",
+                backend_server_path="/currenttime",
+                input_schema={"type": "object", "title": "resolved"},
+            )
+        ]
+        service = Mock(
+            resolve_tools=AsyncMock(return_value=resolved),
+            get_virtual_server=AsyncMock(return_value=None),
+        )
+        with patch("registry.api.search_routes.get_virtual_server_service", return_value=service):
+            yield service.resolve_tools
+
+    async def _search(self, mock_http_request, mock_search_repo, hit: dict) -> Any:
+        mock_search_repo.search = AsyncMock(
+            return_value={"servers": [], "tools": [], "agents": [], "virtual_servers": [hit]}
+        )
+        return await semantic_search(
+            mock_http_request,
+            SemanticSearchRequest(query="bundle"),
+            VS_SEARCH_CALLER,
+            mock_search_repo,
+        )
+
+    @pytest.mark.asyncio
+    async def test_tool_on_an_inaccessible_backend_is_not_shown(
+        self, mock_http_request, mock_search_repo, resolve_tools
+    ):
+        response = await self._search(mock_http_request, mock_search_repo, _vs_hit())
+
+        names = [t.tool_name for t in response.virtual_servers[0].matching_tools]
+        assert names == ["now"]
+
+    @pytest.mark.asyncio
+    async def test_schema_comes_from_the_resolved_tool(
+        self, mock_http_request, mock_search_repo, resolve_tools
+    ):
+        response = await self._search(mock_http_request, mock_search_repo, _vs_hit())
+
+        schema = response.virtual_servers[0].matching_tools[0].inputSchema
+        assert schema == {"type": "object", "title": "resolved"}
+
+    @pytest.mark.asyncio
+    async def test_inaccessible_backend_is_not_listed_or_counted(
+        self, mock_http_request, mock_search_repo, resolve_tools
+    ):
+        response = await self._search(mock_http_request, mock_search_repo, _vs_hit())
+
+        vs = response.virtual_servers[0]
+        assert (vs.backend_paths, vs.backend_count, vs.num_tools) == (["/currenttime"], 1, 1)
+
+    @pytest.mark.asyncio
+    async def test_resolution_uses_the_callers_context(
+        self, mock_http_request, mock_search_repo, resolve_tools
+    ):
+        await self._search(mock_http_request, mock_search_repo, _vs_hit())
+
+        resolve_tools.assert_awaited_once_with("/virtual/bundle", user_context=VS_SEARCH_CALLER)
+
+    @pytest.mark.asyncio
+    async def test_hit_without_a_stored_configuration_is_left_out(
+        self, mock_http_request, mock_search_repo, resolve_tools
+    ):
+        from registry.exceptions import VirtualServerNotFoundError
+
+        resolve_tools.side_effect = VirtualServerNotFoundError("/virtual/bundle")
+
+        response = await self._search(mock_http_request, mock_search_repo, _vs_hit())
+
+        assert response.virtual_servers == []
