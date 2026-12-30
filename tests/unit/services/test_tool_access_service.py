@@ -248,6 +248,19 @@ class TestOwnerAndQueries:
     async def test_unknown_owner_gets_nothing(self, patched_sources):
         assert await _rows(owner="nobody") == {}
 
+    async def test_owner_decided_once_per_server(self, patched_sources):
+        # Docs has two tools, so two rows; the owner check runs once for it.
+        with patch.object(
+            tool_access_service,
+            "_caller_owns_row",
+            wraps=tool_access_service._caller_owns_row,
+        ) as check:
+            rows = await _rows(owner="alice")
+        assert {(DOCS_PATH, "search"), (DOCS_PATH, "install")} <= set(rows)
+        checked = [call.args[0].row.server_path for call in check.call_args_list]
+        assert checked.count(DOCS_PATH) == 1
+        assert len(checked) == len(set(checked))
+
     async def test_each_source_read_once(self, patched_sources):
         scope_repo, servers, virtual = patched_sources
         await tool_access_service.build_listing()
