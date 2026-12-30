@@ -20,8 +20,10 @@ from ..auth.dependencies import nginx_proxied_auth
 from ..auth.tool_filter import filter_tools_for_user, tool_allowed_for_user
 from ..constants import DeploymentType
 from ..core.config import DeploymentMode, RegistryMode, settings
+from ..exceptions import VirtualServerNotFoundError
 from ..repositories.factory import get_search_repository, get_skill_repository
 from ..repositories.interfaces import SearchRepositoryBase
+from ..schemas.virtual_server_models import ResolvedTool
 from ..services.agent_service import agent_service
 from ..services.custom_entity_scopes import entity_scope as _entity_scope
 from ..services.custom_entity_scopes import resolve_list_grant as _resolve_list_grant
@@ -594,55 +596,32 @@ async def _hide_blocked_virtual_tools(
     return kept
 
 
-async def _get_tool_schema_for_virtual_server(
+async def _resolved_virtual_tools(
     vs_path: str,
-    tool_name: str,
-) -> dict | None:
-    """Look up tool schema from backend server for a virtual server's tool.
+    user_context: dict,
+) -> list[ResolvedTool] | None:
+    """Resolve a virtual server's tools for this caller, as its tools route does.
+
+    A virtual server's search document lists every mapped tool and backend. A
+    caller sees only the tools ``resolve_tools`` resolves for them: backend
+    server access, tool scopes, required scope overrides, version pins,
+    security blocks and app-only tools all apply.
 
     Args:
-        vs_path: Virtual server path
-        tool_name: Name of the tool to look up (can be the original name or alias)
+        vs_path: The virtual server's path.
+        user_context: The authenticated caller.
 
     Returns:
-        Tool inputSchema dict if found, None otherwise
+        The caller's resolved tools, or None when the virtual server no longer
+        exists or its tools cannot be resolved. The hit is then left out.
     """
     try:
-        vs_service = get_virtual_server_service()
-        vs_config = await vs_service.get_virtual_server(vs_path)
-
-        if not vs_config:
-            return None
-
-        # Find the tool mapping for this tool (check both tool_name and alias)
-        tool_mapping = None
-        for tm in vs_config.tool_mappings:
-            if tm.tool_name == tool_name or tm.alias == tool_name:
-                tool_mapping = tm
-                break
-
-        if not tool_mapping:
-            return None
-
-        # Get the backend server info
-        backend_path = tool_mapping.backend_server_path
-        if tool_mapping.backend_version:
-            backend_path = f"{backend_path}:{tool_mapping.backend_version}"
-
-        server_info = await server_service.get_server_info(backend_path)
-        if not server_info:
-            return None
-
-        # Find the tool in the backend's tool list using the original tool name
-        tool_list = server_info.get("tool_list", [])
-        for tool in tool_list:
-            if tool.get("name") == tool_mapping.tool_name:
-                return tool.get("schema") or tool.get("inputSchema")
-
-        return None
-    except Exception as e:
-        logger.warning(f"Failed to get tool schema for {vs_path}/{tool_name}: {e}")
-        return None
+        return await get_virtual_server_service().resolve_tools(vs_path, user_context=user_context)
+    except VirtualServerNotFoundError:
+        logger.info(f"Search hit for virtual server {vs_path} has no stored configuration")
+    except Exception:
+        logger.exception(f"Could not resolve tools of virtual server {vs_path} for search")
+    return None
 
 
 # The visibility helpers live in ``registry.services.visibility`` so
@@ -1199,20 +1178,28 @@ async def semantic_search(
             allowed_vs_matching,
             blocked_cache,
         )
-        # Build matching tools with schema lookup from backend servers
+        # The search document lists every mapped tool and backend. Show what the
+        # virtual server's tools route resolves for this caller, so search and
+        # that route agree.
+        resolved = await _resolved_virtual_tools(vs_path, user_context)
+        if resolved is None:
+            continue
+        resolved_by_name = {t.name: t for t in resolved}
+
         # Only include tools that matched the search query
         matching_tools = []
         for tool in allowed_vs_matching:
             tool_name = tool.get("tool_name") or tool.get("name", "")
-            # Look up the tool schema from the backend server
-            input_schema = await _get_tool_schema_for_virtual_server(vs_path, tool_name)
+            resolved_tool = resolved_by_name.get(tool_name)
+            if resolved_tool is None:
+                continue
             matching_tools.append(
                 MatchingToolResult(
                     tool_name=tool_name,
                     description=tool.get("description"),
                     relevance_score=tool["relevance_score"],
                     match_context=tool.get("match_context"),
-                    inputSchema=input_schema,
+                    inputSchema=resolved_tool.input_schema or None,
                 )
             )
 
@@ -1242,9 +1229,14 @@ async def semantic_search(
                 ),
                 blocked_cache,
             )
-            vs_num_tools = len(allowed_vs_full)
+            vs_num_tools = sum(
+                1
+                for t in allowed_vs_full
+                if (t.get("tool_name") or t.get("name", "")) in resolved_by_name
+            )
         else:
-            vs_num_tools = _virtual_server_field(vs, "num_tools", 0)
+            vs_num_tools = len(resolved)
+        vs_backend_paths = sorted({t.backend_server_path for t in resolved})
 
         filtered_virtual_servers.append(
             VirtualServerSearchResult(
@@ -1253,8 +1245,8 @@ async def semantic_search(
                 description=vs.get("description"),
                 tags=vs.get("tags", []),
                 num_tools=vs_num_tools,
-                backend_count=_virtual_server_field(vs, "backend_count", 0),
-                backend_paths=_virtual_server_field(vs, "backend_paths", []),
+                backend_count=len(vs_backend_paths),
+                backend_paths=vs_backend_paths,
                 is_enabled=vs.get("is_enabled", False),
                 relevance_score=vs.get("relevance_score", 0.0),
                 similarity_score=vs.get("similarity_score"),
