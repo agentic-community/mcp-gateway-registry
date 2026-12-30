@@ -547,13 +547,16 @@ class TestSkillMutationEndpointsWireCorrectAction:
         skill.registered_by = None
         skill.sync_metadata = None
         skill.source = None
+        # Readable by the caller, so a denial is the 403 for the action itself
+        # rather than the not-found answer for a skill they cannot see.
+        skill.visibility = "public"
         return skill
 
     def _owner_ctx_with_modify_only(self):
         return {
             "is_admin": False,
             "username": "alice",
-            "ui_permissions": {"modify_skill": ["all"]},
+            "ui_permissions": {"modify_skill": ["all"], "list_skills": ["all"]},
         }
 
     @pytest.mark.asyncio
