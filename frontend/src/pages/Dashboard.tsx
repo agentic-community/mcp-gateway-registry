@@ -197,7 +197,7 @@ const Toast: React.FC<ToastProps> = ({ message, type, onClose }) => {
   }, [onClose]);
 
   return (
-    <div className="fixed top-4 right-4 z-50 animate-slide-in-top">
+    <div className="fixed top-4 right-4 z-[60] animate-slide-in-top">
       <div className={`flex items-center p-4 rounded-lg shadow-lg border ${
         type === 'success'
           ? 'bg-success-50 border-success-200 text-success-800 dark:bg-success-900/50 dark:border-success-700 dark:text-success-200'
@@ -230,12 +230,16 @@ const normalizeAgentStatus = (status?: string | null): Agent['status'] => {
   return 'unknown';
 };
 
+const MAX_MISSING_TOOLS_NAMED = 5;
+
 // Tools a saved skill lists that no enabled server has. A failed check says nothing.
 const missingToolsNote = async (skillPath: string): Promise<string> => {
   try {
     const { data } = await axios.get(`/api/skills/${skillPath.replace(/^\/skills\//, '')}/tools`);
     const missing: string[] = data.missing_tools || [];
-    return missing.length ? ` Tools not available in the registry: ${missing.join(', ')}` : '';
+    if (!missing.length) return '';
+    const more = missing.length - MAX_MISSING_TOOLS_NAMED;
+    return ` Tools not available in the registry: ${missing.slice(0, MAX_MISSING_TOOLS_NAMED).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
   } catch {
     return '';
   }
@@ -2208,8 +2212,7 @@ const Dashboard: React.FC<DashboardProps> = ({ activeFilter = 'all', setActiveFi
       handleCloseSkillModal();
     } catch (error: any) {
       console.error('Failed to save skill:', error);
-      const errorMsg = error.response?.data?.detail || 'Failed to save skill';
-      showToast(errorMsg, 'error');
+      showToast(extractErrorDetail(error, 'Failed to save skill'), 'error');
     } finally {
       setSkillFormLoading(false);
     }
