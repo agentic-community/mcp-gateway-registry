@@ -1439,6 +1439,10 @@ module "ecs_service_registry" {
           value = tostring(var.security_allow_unsafe_servers)
         },
         {
+          name  = "SECURITY_SCAN_HOLD_ROUTE_ENABLED"
+          value = tostring(var.security_scan_hold_route_enabled)
+        },
+        {
           name  = "SECURITY_BLOCK_ON_SCAN_FAILURE"
           value = tostring(var.security_block_on_scan_failure)
         },

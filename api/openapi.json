@@ -1115,7 +1115,7 @@
           "Server Management"
         ],
         "summary": "Get Servers Json",
-        "description": "Get servers data as JSON for React frontend and external API.\n\nUses lexical (substring) search, not hybrid/semantic. For vector-based\nsearch, use POST /api/search/semantic instead.\n\nWhen ``include_tools`` is False, the heavy per-server ``tool_list`` is\nomitted (empty list) and the per-user ``filter_tools_for_user()`` pass is\nskipped. ``num_tools`` falls back to the stored count on the server doc,\nwhich matches the filtered count for unrestricted users (the dashboard's\nprimary caller).",
+        "description": "Get servers data as JSON for React frontend and external API.\n\nUses lexical (substring) search, not hybrid/semantic. For vector-based\nsearch, use POST /api/search/semantic instead.\n\nEach server includes a boolean `security_scan_pending`. While it is true,\nthe gateway holds the route until the registration scan finishes and\n`security_scan` is null to avoid showing a previous backend's result.\n\nWhen ``include_tools`` is False, the heavy per-server ``tool_list`` is\nomitted (empty list) and the per-user ``filter_tools_for_user()`` pass is\nskipped. ``num_tools`` falls back to the stored count on the server doc,\nwhich matches the filtered count for unrestricted users (the dashboard's\nprimary caller).",
         "operationId": "get_servers_json_api_servers_get",
         "parameters": [
           {
@@ -1528,6 +1528,9 @@
               }
             }
           },
+          "409": {
+            "description": "Registration conflicts with the current server record."
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -1842,7 +1845,7 @@
           "Server Management"
         ],
         "summary": "Get Server Details",
-        "description": "Get server details by path, or all servers if path is 'all' (filtered by permissions).",
+        "description": "Get server details by path, or all servers if path is 'all' (filtered by permissions).\n\nA server with `security_scan_pending` set to true is waiting for its\nregistration scan before the gateway can route traffic to it.",
         "operationId": "get_server_details_api_server_details__service_path__get",
         "parameters": [
           {
@@ -2354,6 +2357,9 @@
                 "schema": {}
               }
             }
+          },
+          "409": {
+            "description": "Registration conflicts with the current server record."
           },
           "422": {
             "description": "Validation Error",
@@ -3292,6 +3298,9 @@
               }
             }
           },
+          "409": {
+            "description": "The server changed or a newer scan superseded this result."
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -3705,7 +3714,7 @@
           "Server Management"
         ],
         "summary": "Get Server",
-        "description": "Get detailed information about a single MCP server.\n\nReturns the server card including tools, versions, and health status.\nMirrors the GET /api/agents/{path} endpoint pattern.\n\n**Authentication:** JWT Bearer token (via nginx X-User header)\n\n**Path parameter:**\n- `path`: Server path (e.g., /my-server)\n\n**Response:**\n- `200 OK`: Server details\n- `403 Forbidden`: User lacks access\n- `404 Not Found`: Server not found\n\n**Example:**\n```bash\ncurl -X GET https://registry.example.com/api/servers/my-server \\\n  -H \"Authorization: Bearer $JWT_TOKEN\"\n```",
+        "description": "Get detailed information about a single MCP server.\n\nReturns the server card including tools, versions, and health status.\nMirrors the GET /api/agents/{path} endpoint pattern.\n\nWhen `security_scan_pending` is true, the gateway holds the route until\nthe registration scan finishes, even if the server is healthy.\n\n**Authentication:** JWT Bearer token (via nginx X-User header)\n\n**Path parameter:**\n- `path`: Server path (e.g., /my-server)\n\n**Response:**\n- `200 OK`: Server details\n- `403 Forbidden`: User lacks access\n- `404 Not Found`: Server not found\n\n**Example:**\n```bash\ncurl -X GET https://registry.example.com/api/servers/my-server \\\n  -H \"Authorization: Bearer $JWT_TOKEN\"\n```",
         "operationId": "get_server_api_servers__path__get",
         "parameters": [
           {

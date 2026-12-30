@@ -470,6 +470,7 @@ oauth2_allowed_redirect_uris = ""
 # per-type block settings are on.
 #
 # security_block_on_scan_failure = true
+# security_scan_hold_route_enabled = true
 
 # ============================================================================
 # STORAGE BACKEND

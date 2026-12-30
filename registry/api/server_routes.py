@@ -58,6 +58,7 @@ from ..core.schemas import (
 )
 from ..exceptions import UrlValidationError
 from ..schemas.registry_card import LifecycleStatus
+from ..schemas.security import SecurityScanResult
 from ..schemas.server_update_models import (
     SERVER_REGISTRANT_ONLY_FIELDS,
     ServerCardPatch,
@@ -84,6 +85,7 @@ from ..services.security_scanner import (
     scan_credential_expected,
     security_scanner_service,
 )
+from ..services.server_scan_hold import hold_routes_enabled, route_scan_pending
 from ..services.server_service import server_service
 from ..services.tool_blocks import annotate_blocked_tools, hide_blocked_tools
 from ..services.visibility import (
@@ -797,6 +799,54 @@ def start_post_registration_tasks(
     )
 
 
+async def resume_pending_server_scans() -> None:
+    """Recover just the interrupted holds. Existing unmarked records keep their routes."""
+    if not hold_routes_enabled():
+        return
+    try:
+        servers = await server_service.get_all_servers(
+            include_inactive=True, exclude_tool_list=True
+        )
+    except Exception:
+        logger.exception("Could not resume pending server scans. Their routes remain on hold.")
+        return
+    for path, server in servers.items():
+        url = server.get("proxy_pass_url")
+        if url and route_scan_pending(server):
+            asyncio.create_task(_perform_security_scan_on_registration(path, url, server))
+
+
+async def _finish_held_scan(
+    path: str,
+    server: dict,
+    result: SecurityScanResult,
+    previous_scan: dict | None = None,
+) -> bool | None:
+    """Return the disable decision or None if a newer registration or scan won."""
+    disabled = await server_service.finish_route_scan(
+        path, server, result, security_scanner_service.get_scan_config(), previous_scan
+    )
+    if disabled is not None:
+        await security_scanner_service.save_scan_result(result)
+    return disabled
+
+
+def _registration_scan_error(
+    path: str,
+    url: str,
+    exc: Exception,
+) -> SecurityScanResult:
+    """Also apply the scan failure setting to errors before the scanner starts."""
+    return SecurityScanResult(
+        server_path=path,
+        server_url=redact_url(url),
+        scan_timestamp=datetime.now(UTC).isoformat(),
+        is_safe=False,
+        scan_failed=True,
+        error_message=f"Security scan failed ({type(exc).__name__})",
+    )
+
+
 async def _perform_security_scan_on_registration(
     path: str,
     proxy_pass_url: str,
@@ -831,32 +881,64 @@ async def _perform_security_scan_on_registration(
         # that dict carries the credential update_server just cleared, and the
         # scanner would send it to the new URL.
         stored = await server_service.get_server_info(path, include_credentials=True)
-        if stored:
-            server_entry = stored
-            proxy_pass_url = stored.get("proxy_pass_url") or proxy_pass_url
-            headers_list = stored.get("headers") or None
+        if not stored:
+            return
+        held = route_scan_pending(stored)
+        if route_scan_pending(server_entry) and not held:
+            # An admin completed this scan before the background task started.
+            return
+        if held and stored.get("proxy_pass_url") != proxy_pass_url:
+            # A newer registration has its own worker for the new address.
+            return
+        server_entry = stored
+        proxy_pass_url = stored.get("proxy_pass_url") or proxy_pass_url
+        headers_list = stored.get("headers") or None
 
-        # Prepare headers if needed (for authenticated endpoints)
-        headers_json = None
-        if headers_list:
-            headers_json = json.dumps(headers_list)
+        try:
+            # Prepare headers if needed (for authenticated endpoints)
+            headers_json = None
+            if headers_list:
+                headers_json = json.dumps(headers_list)
 
-        # If no explicit headers, try to build from stored credentials
-        if not headers_json:
-            headers_json = await _build_scan_auth_headers(server_entry)
+            # If no explicit headers, try to build from stored credentials
+            if not headers_json:
+                headers_json = await _build_scan_auth_headers(server_entry)
 
-        # Run the security scan
-        scan_result = await security_scanner_service.scan_server(
-            server_url=proxy_pass_url,
-            server_path=path,
-            analyzers=scan_config.analyzers,
-            api_key=scan_config.llm_api_key,
-            headers=headers_json,
-            timeout=scan_config.scan_timeout_seconds,
-            mcp_endpoint=server_entry.get("mcp_endpoint"),
-            credential_expected=scan_credential_expected(server_entry),
-        )
+            # Run the security scan
+            scan_result = await security_scanner_service.scan_server(
+                server_url=proxy_pass_url,
+                server_path=path,
+                analyzers=scan_config.analyzers,
+                api_key=scan_config.llm_api_key,
+                headers=headers_json,
+                timeout=scan_config.scan_timeout_seconds,
+                mcp_endpoint=server_entry.get("mcp_endpoint"),
+                credential_expected=scan_credential_expected(server_entry),
+                persist=False,
+            )
+        except Exception as exc:
+            if not held:
+                raise
+            scan_result = _registration_scan_error(path, proxy_pass_url, exc)
 
+        if held:
+            disabled = await _finish_held_scan(path, server_entry, scan_result)
+            if disabled is not None:
+                fire_scan_complete_event(
+                    server_entry, scan_result, auto_disabled=disabled, registration_type="server"
+                )
+            return
+
+        # A rescan of an unchanged backend started without a hold. Ignore it
+        # if that backend was replaced or is now waiting for its own scan.
+        latest = await server_service.get_server_info(path)
+        if (
+            not latest
+            or route_scan_pending(latest)
+            or (latest.get("proxy_pass_url") != server_entry.get("proxy_pass_url"))
+        ):
+            return
+        await security_scanner_service.save_scan_result(scan_result)
         # Handle unsafe servers
         auto_disabled = False
         if not scan_result.is_safe:
@@ -1315,6 +1397,10 @@ async def get_servers_json(
     Uses lexical (substring) search, not hybrid/semantic. For vector-based
     search, use POST /api/search/semantic instead.
 
+    Each server includes a boolean `security_scan_pending`. While it is true,
+    the gateway holds the route until the registration scan finishes and
+    `security_scan` is null to avoid showing a previous backend's result.
+
     When ``include_tools`` is False, the heavy per-server ``tool_list`` is
     omitted (empty list) and the per-user ``filter_tools_for_user()`` pass is
     skipped. ``num_tools`` falls back to the stored count on the server doc,
@@ -1546,7 +1632,10 @@ async def get_servers_json(
                     "rating_details": server_info.get("rating_details", []),
                     # Lightweight scan summary for the shield icon (None if unscanned).
                     # Full scan detail is still fetched lazily when the user opens it.
-                    "security_scan": scan_summaries.get(path),
+                    "security_scan_pending": route_scan_pending(server_info),
+                    "security_scan": None
+                    if route_scan_pending(server_info)
+                    else scan_summaries.get(path),
                     # Local-server fields
                     "deployment": server_info.get("deployment", "remote"),
                     "local_runtime": server_info.get("local_runtime"),
@@ -2384,7 +2473,7 @@ async def register_service(
             logger.warning(f"Invalid source_updated_at format: {source_updated_at}")
 
     # Register the server (or new version if path exists with different version)
-    result = await server_service.register_server(server_entry)
+    result = await server_service.register_server(server_entry, scan_on_registration=True)
 
     if not result["success"]:
         # Check if it's a version conflict (same path, same version)
@@ -2462,7 +2551,10 @@ async def register_service(
     )
 
 
-@router.post("/internal/register")
+@router.post(
+    "/internal/register",
+    responses={409: {"description": "Registration conflicts with the current server record."}},
+)
 async def internal_register_service(
     request: Request,
     caller: Annotated[str, Depends(validate_internal_auth)],
@@ -2683,7 +2775,8 @@ async def internal_register_service(
     logger.debug("INTERNAL REGISTER: Calling server_service.register_server")
     if existing_server and overwrite:
         logger.debug(f"INTERNAL REGISTER: Overwriting existing server at path {path}")
-        success = await server_service.update_server(path, server_entry)
+        success = await server_service.update_server(path, server_entry, scan_on_registration=True)
+        failure_reason = "Server overwrite failed"
         is_new_version = False
     else:
         # A record an internal service creates has no registrant name and no
@@ -2692,14 +2785,14 @@ async def internal_register_service(
         # in the audit record, never in registered_by, where a user whose login
         # equals the service subject would match it.
         server_entry.update({OWNER_ID_FIELD: None, OWNER_PROVIDER_FIELD: None})
-        result = await server_service.register_server(server_entry)
+        result = await server_service.register_server(server_entry, scan_on_registration=True)
         success = result["success"]
+        failure_reason = result.get("message", "unknown error")
         is_new_version = result.get("is_new_version", False)
 
     if not success:
         logger.warning(
-            f"INTERNAL REGISTER: Registration failed for path {path}: "
-            f"{result.get('message', 'unknown error')}"
+            "INTERNAL REGISTER: Registration failed for path %s: %s", path, failure_reason
         )
         return JSONResponse(
             status_code=409,  # Conflict status code for existing resource
@@ -3506,7 +3599,10 @@ async def edit_server_submit(
     )
 
     # Update server
-    success = await server_service.update_server(service_path, updated_server_entry)
+    url_changed = not is_local and server_info.get("proxy_pass_url") != proxy_pass_url
+    success = await server_service.update_server(
+        service_path, updated_server_entry, scan_on_registration=not is_local
+    )
 
     if not success:
         raise HTTPException(status_code=500, detail="Failed to save updated server data")
@@ -3514,6 +3610,13 @@ async def edit_server_submit(
     # $unset what the merge above could only omit (see credential_fields_to_unset).
     if credential_fields_to_unset:
         await server_service.remove_server_fields(service_path, credential_fields_to_unset)
+
+    if url_changed or updated_server_entry.get("security_scan_pending"):
+        asyncio.create_task(
+            _perform_security_scan_on_registration(
+                service_path, proxy_pass_url, updated_server_entry
+            )
+        )
 
     # Update DocumentDB search embeddings
     is_enabled = await server_service.is_service_enabled(service_path)
@@ -3579,7 +3682,11 @@ async def get_server_details(
         ),
     ),
 ):
-    """Get server details by path, or all servers if path is 'all' (filtered by permissions)."""
+    """Get server details by path, or all servers if path is 'all' (filtered by permissions).
+
+    A server with `security_scan_pending` set to true is waiting for its
+    registration scan before the gateway can route traffic to it.
+    """
     # Normalize the path to ensure it starts with '/'
     if not service_path.startswith("/"):
         service_path = "/" + service_path
@@ -4769,7 +4876,10 @@ async def generate_user_token(
 # Phase 4 (Future): /api/internal/* removed in major version
 
 
-@router.post("/servers/register")
+@router.post(
+    "/servers/register",
+    responses={409: {"description": "Registration conflicts with the current server record."}},
+)
 async def register_service_api(
     request: Request,
     name: Annotated[str, Form()],
@@ -5239,20 +5349,22 @@ async def register_service_api(
             # An overwrite never changes who owns the record: the stored
             # registered_by and owner fields stay as they are.
             _keep_stored_owner(server_entry)
-            success = await server_service.update_server(path, server_entry)
+            success = await server_service.update_server(
+                path, server_entry, scan_on_registration=True
+            )
+            failure_reason = "Server overwrite failed"
             is_new_version = False
         else:
             server_entry.update(
                 owner_fields_for_create(user_context, entity_type="server", path=path)
             )
-            result = await server_service.register_server(server_entry)
+            result = await server_service.register_server(server_entry, scan_on_registration=True)
             success = result["success"]
+            failure_reason = result.get("message", "unknown error")
             is_new_version = result.get("is_new_version", False)
 
         if not success:
-            logger.error(
-                f"Service registration failed for {path}: {result.get('message', 'unknown error')}"
-            )
+            logger.error("Service registration failed for %s: %s", path, failure_reason)
             return JSONResponse(
                 status_code=409,
                 content={
@@ -7264,7 +7376,10 @@ async def get_server_security_scan(
     return redact_scan_result_for_non_admin(scan_result, user_context)
 
 
-@router.post("/servers/{path:path}/rescan")
+@router.post(
+    "/servers/{path:path}/rescan",
+    responses={409: {"description": "The server changed or a newer scan superseded this result."}},
+)
 async def rescan_server(
     path: str,
     user_context: Annotated[dict, Depends(nginx_proxied_auth)],
@@ -7318,9 +7433,6 @@ async def rescan_server(
             detail=f"Server '{path}' does not have a proxy_pass_url configured",
         )
 
-    # Build auth headers for the scanner if server has stored credentials
-    headers_json = await _build_scan_auth_headers(server_info)
-
     logger.info(
         f"Manual security scan requested by user={user_context.get('username')} server={path} endpoint={redact_url(server_url)}",
     )
@@ -7331,17 +7443,42 @@ async def rescan_server(
     previous_scan = await security_scanner_service.get_scan_result(path)
 
     try:
-        # Trigger security scan
-        scan_result = await security_scanner_service.scan_server(
-            server_url=server_url,
-            server_path=path,
-            analyzers=None,
-            api_key=None,
-            headers=headers_json,
-            timeout=None,
-            mcp_endpoint=server_info.get("mcp_endpoint"),
-            credential_expected=scan_credential_expected(server_info),
-        )
+        held = route_scan_pending(server_info)
+        try:
+            headers_json = await _build_scan_auth_headers(server_info)
+            scan_result = await security_scanner_service.scan_server(
+                server_url=server_url,
+                server_path=path,
+                analyzers=None,
+                api_key=None,
+                headers=headers_json,
+                timeout=None,
+                mcp_endpoint=server_info.get("mcp_endpoint"),
+                credential_expected=scan_credential_expected(server_info),
+                persist=False,
+            )
+        except Exception as exc:
+            if not held:
+                raise
+            scan_result = _registration_scan_error(path, server_url, exc)
+
+        if held:
+            # A manual scan can be the first verdict, so the registration
+            # decision (including whole-server blocking) must run here too.
+            disabled = await _finish_held_scan(path, server_info, scan_result, previous_scan or {})
+            if disabled is None:
+                raise HTTPException(status_code=409, detail="Server scan was superseded")
+            auto_disabled = disabled
+        else:
+            current = await server_service.get_server_info(path)
+            if (
+                not current
+                or route_scan_pending(current)
+                or current.get("proxy_pass_url") != server_url
+            ):
+                raise HTTPException(status_code=409, detail="Server scan was superseded")
+            await security_scanner_service.save_scan_result(scan_result)
+            auto_disabled = False
 
         # Apply the per-tool block on rescan too, not just at registration.
         # Without this, enabling SECURITY_ALLOW_UNSAFE_SERVERS protects only
@@ -7355,8 +7492,7 @@ async def rescan_server(
         # behaviour for everyone. With the opt-in off, this branch does nothing
         # and rescan behaves exactly as before.
         rescan_config = security_scanner_service.get_scan_config()
-        auto_disabled = False
-        if rescan_config.block_unsafe_servers and rescan_config.allow_unsafe_servers:
+        if not held and rescan_config.block_unsafe_servers and rescan_config.allow_unsafe_servers:
             if not scan_result.is_safe:
                 # Same rule as registration: a scan that could not run is no
                 # verdict, so it disables only under block_on_scan_failure.
@@ -7387,7 +7523,7 @@ async def rescan_server(
                     f"{len(cleared)} override(s) remain"
                 )
 
-        if scan_result.is_safe:
+        if not held and scan_result.is_safe:
             await _clear_server_security_pending(path, previous_scan)
 
         # Return the scan result data
@@ -7406,6 +7542,8 @@ async def rescan_server(
             "error_message": scan_result.error_message,
             "raw_output": scan_result.raw_output,
         }
+    except HTTPException:
+        raise
     except UrlValidationError as e:
         # The server endpoint is not a permitted scan target (e.g. it resolves to a
         # private/metadata address and is not allowlisted). That is a client/config
@@ -7882,6 +8020,7 @@ async def update_server_endpoint(
     success = await server_service.update_server(
         path,
         merged,
+        scan_on_registration=existing.get("deployment") != "local",
         expected_updated_at=(existing.get("updated_at") if client_ts is not None else None),
     )
     if not success:
@@ -7895,8 +8034,9 @@ async def update_server_endpoint(
             content={"detail": "Failed to save server"},
         )
 
-    if existing.get("deployment") != "local" and existing.get("proxy_pass_url") != merged.get(
-        "proxy_pass_url"
+    if existing.get("deployment") != "local" and (
+        existing.get("proxy_pass_url") != merged.get("proxy_pass_url")
+        or merged.get("security_scan_pending")
     ):
         asyncio.create_task(
             _perform_security_scan_on_registration(
@@ -8077,6 +8217,7 @@ async def patch_server_endpoint(
         path,
         merged,
         updated_fields=patch_fields,
+        scan_on_registration=existing.get("deployment") != "local",
         expected_updated_at=(existing.get("updated_at") if client_ts is not None else None),
     )
     if not success:
@@ -8093,7 +8234,10 @@ async def patch_server_endpoint(
     if (
         "proxy_pass_url" in patch_dict
         and existing.get("deployment") != "local"
-        and existing.get("proxy_pass_url") != merged.get("proxy_pass_url")
+        and (
+            existing.get("proxy_pass_url") != merged.get("proxy_pass_url")
+            or merged.get("security_scan_pending")
+        )
     ):
         asyncio.create_task(
             _perform_security_scan_on_registration(
@@ -8146,6 +8290,9 @@ async def get_server(
 
     Returns the server card including tools, versions, and health status.
     Mirrors the GET /api/agents/{path} endpoint pattern.
+
+    When `security_scan_pending` is true, the gateway holds the route until
+    the registration scan finishes, even if the server is healthy.
 
     **Authentication:** JWT Bearer token (via nginx X-User header)
 

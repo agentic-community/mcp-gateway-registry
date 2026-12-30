@@ -130,6 +130,7 @@ registry:
   security:
     scanEnabled: false
     scanOnRegistration: false
+    scanHoldRouteEnabled: true  # Applies only when registration scans are enabled.
     blockUnsafeServers: false
     analyzers: yara
     scanTimeout: 60

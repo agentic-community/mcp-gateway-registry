@@ -363,6 +363,7 @@ export class RegistryServiceStack extends cdk.Stack {
       EMBEDDINGS_AWS_REGION: config.embeddings.awsRegion,
       SECURITY_SCAN_ENABLED: String(config.security.scanEnabled),
       SECURITY_SCAN_ON_REGISTRATION: String(config.security.scanOnRegistration),
+      SECURITY_SCAN_HOLD_ROUTE_ENABLED: String(config.security.scanHoldRouteEnabled),
       SECURITY_BLOCK_UNSAFE_SERVERS: String(config.security.blockUnsafeServers),
       SECURITY_ANALYZERS: config.security.analyzers,
       SECURITY_SCAN_TIMEOUT: String(config.security.scanTimeout),

@@ -146,7 +146,7 @@ async def register_and_enable_managed_server(
     """
     path = server_entry["path"]
     await _check_gate(server_entry, source_api, raw_headers)
-    result = await server_service.register_server(server_entry)
+    result = await server_service.register_server(server_entry, scan_on_registration=True)
     if not result.get("success"):
         raise OpenApiServerError(
             409, "duplicate_name", f"the registry refused path {path}: {result.get('message')}"

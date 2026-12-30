@@ -102,6 +102,26 @@ describe('trusted real IP CIDRs', () => {
   });
 });
 
+describe('registration scan route hold', () => {
+  it('passes the default hold setting to the registry', () => {
+    const { template } = buildStacks(testConfig());
+    expect(envOf(container(template, 'registry')).SECURITY_SCAN_HOLD_ROUTE_ENABLED).toBe('true');
+  });
+
+  it('lets operators disable the hold while keeping registration scans on', () => {
+    const config = testConfig();
+    config.security.scanEnabled = true;
+    config.security.scanOnRegistration = true;
+    config.security.scanHoldRouteEnabled = false;
+    const { template } = buildStacks(config);
+    expect(envOf(container(template, 'registry'))).toMatchObject({
+      SECURITY_SCAN_ENABLED: 'true',
+      SECURITY_SCAN_ON_REGISTRATION: 'true',
+      SECURITY_SCAN_HOLD_ROUTE_ENABLED: 'false',
+    });
+  });
+});
+
 describe('auth-server listen port', () => {
   let template: Template;
 

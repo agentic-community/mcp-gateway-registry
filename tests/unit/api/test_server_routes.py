@@ -457,6 +457,31 @@ class TestGetServersJSON:
             skip=0, limit=20, exclude_tool_list=False, metadata_paths=None
         )
 
+    def test_pending_route_hides_previous_url_scan_summary(
+        self, test_client_admin, mock_server_service, mock_security_scanner_service
+    ):
+        mock_server_service.get_servers_paginated = AsyncMock(
+            return_value=(
+                {
+                    "/server1": {
+                        "server_name": "Server 1",
+                        "proxy_pass_url": "https://example.com/mcp",
+                        "security_scan_pending": True,
+                    }
+                },
+                1,
+            )
+        )
+        mock_security_scanner_service.get_scan_summaries.return_value = {
+            "/server1": {"is_safe": True}
+        }
+        response = test_client_admin.get("/api/servers")
+        assert response.status_code == 200
+        server = response.json()["servers"][0]
+        assert server["security_scan_pending"] is True
+        assert server["security_scan"] is None
+        assert "pending_route_scan_id" not in server
+
     def test_list_response_includes_local_server_fields(
         self, test_client_admin, mock_server_service
     ):
@@ -4313,6 +4338,7 @@ class TestScanFailureDoesNotDisableServer:
         scanner = MagicMock()
         scanner.get_scan_config.return_value = scan_config
         scanner.scan_server = AsyncMock(return_value=scan_result)
+        scanner.save_scan_result = AsyncMock()
 
         service = MagicMock(
             update_server=AsyncMock(return_value=True),
@@ -4872,6 +4898,7 @@ class TestServerOwnerFields:
         _give_account_id(admin_user_context)
         response = test_client_admin.post("/api/servers/register", data=self._API_FORM)
         assert response.status_code == 201
+        assert mock_server_service.register_server.call_args.kwargs["scan_on_registration"] is True
         stored = self._registered(mock_server_service)
         assert stored["registered_by"] == "admin"
         assert stored["owner_id"] == OWNER_ACCOUNT_ID
@@ -4907,14 +4934,17 @@ class TestServerOwnerFields:
         assert stored["owner_id"] == OWNER_ACCOUNT_ID
         assert stored["owner_provider"] == "keycloak"
 
+    @pytest.mark.parametrize("updated", [True, False])
     def test_admin_overwrite_keeps_owner_and_name(
         self,
         test_client_admin,
         mock_server_service,
         admin_user_context,
+        updated,
     ):
         """An overwrite sends no registered_by or owner fields to update_server."""
         _give_account_id(admin_user_context)
+        mock_server_service.update_server.return_value = updated
         mock_server_service.get_server_info.return_value = {
             "path": "/owned-server",
             "server_name": "Owned Server",
@@ -4926,8 +4956,9 @@ class TestServerOwnerFields:
             "/api/servers/register",
             data={**self._API_FORM, "overwrite": "true"},
         )
-        assert response.status_code == 201
+        assert response.status_code == (201 if updated else 409)
         mock_server_service.register_server.assert_not_called()
+        assert mock_server_service.update_server.call_args.kwargs["scan_on_registration"] is True
         written = mock_server_service.update_server.call_args.args[1]
         assert "registered_by" not in written
         assert "owner_id" not in written
@@ -5013,19 +5044,23 @@ class TestServerOwnerFields:
                 headers={"Authorization": f"Bearer {token}"},
             )
         assert response.status_code == 201
+        assert mock_server_service.register_server.call_args.kwargs["scan_on_registration"] is True
         stored = self._registered(mock_server_service)
         assert stored.get("registered_by") is None
         assert "test-service" not in str(stored.get("registered_by"))
         assert stored["owner_id"] is None
         assert stored["owner_provider"] is None
 
+    @pytest.mark.parametrize("updated", [True, False])
     def test_internal_register_overwrite_keeps_stored_owner(
         self,
         test_client_no_auth,
         mock_server_service,
         sample_server_info,
+        updated,
     ):
         """An internal overwrite leaves registered_by and the owner fields alone."""
+        mock_server_service.update_server.return_value = updated
         mock_server_service.get_server_info.return_value = {
             **sample_server_info,
             "registered_by": "dana",
@@ -5047,7 +5082,8 @@ class TestServerOwnerFields:
                 },
                 headers={"Authorization": f"Bearer {token}"},
             )
-        assert response.status_code == 201
+        assert response.status_code == (201 if updated else 409)
+        assert mock_server_service.update_server.call_args.kwargs["scan_on_registration"] is True
         written = mock_server_service.update_server.call_args.args[1]
         assert "registered_by" not in written
         assert "owner_id" not in written

@@ -261,6 +261,18 @@ class TestEditResponseReportsTheClear:
         assert resp.status_code == 200, resp.text
         assert resp.json().get("credentials_cleared") is True
 
+    @pytest.mark.parametrize("url", [ORIGINAL_URL, NEW_URL])
+    def test_legacy_edit_queues_a_scan_only_on_repoint(self, url):
+        service = _service(_record())
+        with patch(
+            "registry.api.server_routes._perform_security_scan_on_registration", AsyncMock()
+        ) as scan:
+            response = _post_edit(OWNER_CTX, service, _edit_form(proxy_pass_url=url))
+        assert response.status_code == 200
+        changed = url != ORIGINAL_URL
+        assert service.update_server.await_args.kwargs["scan_on_registration"] is True
+        assert scan.call_count == int(changed)
+
     def test_unchanged_url_reports_nothing(self):
         service = _service(_record())
         resp = _post_edit(OWNER_CTX, service, _edit_form())
@@ -403,6 +415,7 @@ async def test_security_scan_uses_stored_record_not_callers_snapshot():
     scanner = MagicMock()
     scanner.get_scan_config = MagicMock(return_value=scan_config)
     scanner.scan_server = AsyncMock(return_value=MagicMock(is_safe=True))
+    scanner.save_scan_result = AsyncMock()
 
     with (
         patch.object(server_routes, "server_service", service),

@@ -36,6 +36,7 @@ from registry.core.mcp_apps import (
 from registry.egress_auth.upstream_binding import registered_versions, selected_upstream
 from registry.exceptions import UrlValidationError
 from registry.schemas.proxy_mixin import _assert_egress_allowed, build_proxy_client_path
+from registry.services.server_scan_hold import route_scan_pending
 from registry.utils.path_utils import make_version_id
 from registry.utils.tool_annotations import stored_tool_metadata
 from registry.utils.tool_schema import (
@@ -917,7 +918,7 @@ def _virtual_backend_is_routable(
     Returns:
         True only when the backend is enabled and its health status is healthy.
     """
-    if not active.get("is_enabled", False):
+    if not active.get("is_enabled", False) or route_scan_pending(active):
         return False
     health_key = active.get("path") or base_path
     return HealthStatus.is_healthy(_server_health_status(health_key))
@@ -1682,6 +1683,8 @@ class NginxConfigService:
                 from ..health.service import health_service
 
                 for path, server_info in servers.items():
+                    if route_scan_pending(server_info):
+                        continue
                     # Local servers don't get nginx routes
                     if server_info.get("deployment") == DeploymentType.LOCAL:
                         logger.debug(f"Skipping local server {path} from nginx config")
@@ -2102,6 +2105,8 @@ class NginxConfigService:
         """
         routes: list[_VersionRoute] = []
         for version_id, version in await registered_versions(server_info, path.rstrip("/")):
+            if version_id and route_scan_pending(version):
+                continue
             label = version.get("version") or ""
             if not version_id and not label:
                 label = _DEFAULT_ACTIVE_VERSION_LABEL

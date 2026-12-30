@@ -857,6 +857,12 @@ variable "security_allow_unsafe_servers" {
   default     = false
 }
 
+variable "security_scan_hold_route_enabled" {
+  description = "Wait for the initial security scan before routing to a new or changed MCP server URL"
+  type        = bool
+  default     = true
+}
+
 variable "security_block_on_scan_failure" {
   description = "Treat a scan that could not complete as unsafe (servers, agents and skills). Set false to keep an unassessed asset enabled and tagged security-pending, e.g. for endpoints that cannot be scanned anonymously"
   type        = bool

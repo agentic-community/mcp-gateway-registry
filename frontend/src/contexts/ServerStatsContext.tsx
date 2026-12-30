@@ -36,6 +36,7 @@ interface Server {
   rating_details?: Array<{ user: string; rating: number }>;
   // Lightweight scan summary from the list payload, used to colour the shield
   // icon without a per-card /security-scan fetch. Undefined if not yet scanned.
+  security_scan_pending?: boolean;
   security_scan?: {
     scan_failed?: boolean;
     critical_issues?: number;
@@ -313,6 +314,7 @@ export const ServerStatsProvider: React.FC<ServerStatsProviderProps> = ({ childr
           usersCount: 0, // Not available in backend
           rating: serverInfo.num_stars || 0,
           rating_details: serverInfo.rating_details || [],
+          security_scan_pending: serverInfo.security_scan_pending ?? false,
           security_scan: serverInfo.security_scan ?? null,
           status: mapHealthStatus(serverInfo.health_status || 'unknown'),
           num_tools: serverInfo.num_tools || 0,
@@ -504,6 +506,14 @@ export const ServerStatsProvider: React.FC<ServerStatsProviderProps> = ({ childr
     void fetchData();
     return () => controllerRef.current?.abort();
   }, [registryConfig, fetchData]);
+
+  // Scan completion happens after the registration response. Refresh while
+  // a card is waiting, and stop as soon as the last hold clears.
+  useEffect(() => {
+    if (!servers.some(server => server.security_scan_pending)) return;
+    const timer = window.setTimeout(() => { void fetchData(); }, 10000);
+    return () => window.clearTimeout(timer);
+  }, [servers, fetchData]);
 
   // Keep the shared stats/servers/agents/custom-records in sync after ANY
   // mutation. Several flows (notably skill create/edit/delete/toggle) refresh

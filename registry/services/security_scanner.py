@@ -322,6 +322,7 @@ class SecurityScannerService:
         timeout: int | None = None,
         mcp_endpoint: str | None = None,
         credential_expected: bool | None = None,
+        persist: bool = True,
     ) -> SecurityScanResult:
         """
         Scan an MCP server for security vulnerabilities.
@@ -335,6 +336,7 @@ class SecurityScannerService:
             timeout: Scan timeout in seconds (overrides config)
             mcp_endpoint: Optional explicit MCP endpoint URL. If set, used directly
                 instead of appending /mcp to server_url.
+            persist: Set False to save only after the caller verifies the scan target.
             credential_expected: Whether the server is configured with a scan
                 credential (see scan_credential_expected). Decides whether a failed
                 unauthenticated scan blames the credential. None keeps the hint.
@@ -451,7 +453,8 @@ class SecurityScannerService:
             )
 
             # Save scan result via repository
-            await self._scan_repo.create(result.model_dump())
+            if persist:
+                await self.save_scan_result(result)
 
             logger.info(
                 f"Security scan completed endpoint={safe_server_url} safe={is_safe} critical={critical:d} high={high:d} medium={medium:d} low={low:d}",
@@ -500,7 +503,8 @@ class SecurityScannerService:
                 error_message=failure,
             )
 
-            await self._scan_repo.create(result.model_dump())
+            if persist:
+                await self.save_scan_result(result)
             return result
         except Exception as exc:
             failure = _scan_failure_message(
@@ -534,8 +538,16 @@ class SecurityScannerService:
                 scan_failed=True,
                 error_message=failure,
             )
-            await self._scan_repo.create(result.model_dump())
+            if persist:
+                await self.save_scan_result(result)
             return result
+
+    async def save_scan_result(
+        self,
+        result: SecurityScanResult,
+    ) -> None:
+        """Save a completed result after the registry accepted its target."""
+        await self._scan_repo.create(result.model_dump())
 
     def _run_mcp_scanner(
         self,
