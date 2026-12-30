@@ -24,12 +24,21 @@ class ToolFilterAuditEvent(BaseModel):
     """
 
     username: str
+    # Every endpoint label the tool filter is called with. A label missing here
+    # fails validation, and the best-effort emitter then drops the event, so
+    # test_tool_filter_audit_endpoints checks that every call site is listed.
     endpoint: Literal[
         "servers",
         "tools_service",
         "tools_all",
         "semantic_search",
         "mcp_tools_list",
+        "server_detail",
+        "server_details",
+        "server_canonical",
+        "tool_catalog",
+        "virtual_server_tools",
+        "unknown",
     ]
     server_name: str
     pruned_count: int = Field(..., ge=0)
