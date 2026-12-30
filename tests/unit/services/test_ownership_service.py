@@ -198,7 +198,7 @@ class TestStartupMessages:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ):
-        """Strict says the records are admin-only until an owner id is set."""
+        """Strict says only admins can change the records until an owner id is set."""
         monkeypatch.setattr(settings, "ownership_id_match_mode", "strict")
         with patch(COUNT_PATH, AsyncMock(return_value={"custom_entity": 2})):
             with caplog.at_level(logging.INFO, logger=LOGGER_NAME):
@@ -207,7 +207,10 @@ class TestStartupMessages:
         warnings = _messages(caplog, logging.WARNING)
         assert len(warnings) == 1
         assert "custom_entity=2" in warnings[0]
-        assert "they are admin-only until an admin sets an owner id." in warnings[0]
+        assert (
+            "only admins can change them, and only admins and read-only admins see the "
+            "private ones, until an admin sets an owner id." in warnings[0]
+        )
         assert "1.43.0" not in warnings[0]
 
     @pytest.mark.asyncio

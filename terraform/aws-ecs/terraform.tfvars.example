@@ -958,7 +958,8 @@ registry_api_token = "m3zT65wREARMVDToKosg_DgNkKqS_434hNxy3sslGPY"
 # (created before account ids were recorded) to their owners:
 #   legacy - by owner name, with no log
 #   warn   - by owner name, and every match is logged and counted
-#   strict - admin-only until an admin sets an owner id
+#   strict - only admins can change them, and only admins and read-only
+#            admins see the private ones, until an admin sets an owner id
 # A record with an owner id is always compared by account id. Any other
 # value fails terraform plan. Default: "warn"; strict from 1.43.0.
 # ownership_id_match_mode = "warn"
