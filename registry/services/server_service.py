@@ -31,6 +31,7 @@ from .openapi_ownership import (
     openapi_mcp_feature_on,
     without_hidden_records,
 )
+from .rating_service import Rater
 
 logger = logging.getLogger(__name__)
 
@@ -1051,7 +1052,7 @@ class ServerService:
     async def update_rating(
         self,
         path: str,
-        username: str,
+        rater: Rater,
         rating: int,
     ) -> float:
         """
@@ -1059,7 +1060,7 @@ class ServerService:
 
         Args:
             path: server path
-            username: The user who submitted rating
+            rater: Who is rating (username, account id and provider)
             rating: integer between 1-5
 
         Return:
@@ -1085,7 +1086,11 @@ class ServerService:
 
         # Update rating details using shared service
         updated_details, is_new_rating = rating_service.update_rating_details(
-            server_info["rating_details"], username, rating
+            server_info["rating_details"],
+            rater,
+            rating,
+            entity_type="server",
+            path=path,
         )
         server_info["rating_details"] = updated_details
 
@@ -1098,7 +1103,7 @@ class ServerService:
         await self._repo.update(path, server_info)
 
         logger.info(
-            f"Updated rating for server {path}: user {username} rated {rating}, "
+            f"Updated rating for server {path}: user {rater.username} rated {rating}, "
             f"new average: {server_info['num_stars']:.2f}"
         )
         return server_info["num_stars"]

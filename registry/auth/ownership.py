@@ -19,7 +19,8 @@ be matched to their owners: ``legacy``, ``warn`` or ``strict``.
 
 Every ownership decision goes through ``is_owner`` or ``is_owner_or_admin``
 (``owner_fields_match`` and ``owner_matches`` when the caller has the fields
-but not the record). The rule:
+but not the record). A rating entry is matched to its rater the same way
+by ``find_own_rating_index``. The rule:
 
 - A record with an ``owner_id`` belongs to the caller whose account id equals
   it, in every mode. A caller with no account id never matches it, and
@@ -667,6 +668,61 @@ def is_owner(
         path=str(_record_field(record, "path") or ""),
         action=action,
     )
+
+
+def find_own_rating_index(
+    rating_details: list[dict[str, Any]],
+    caller_id: object,
+    caller_name: object,
+    *,
+    entity_type: str,
+    path: str,
+) -> int | None:
+    """Return the position of the caller's own entry in a rating list.
+
+    The rating form of ``owner_matches``. An entry that carries an
+    ``owner_id`` belongs only to the caller whose account id equals it, in
+    every mode. An entry without one (a rating saved before account ids were
+    recorded) belongs to the caller whose username equals its ``user`` in
+    ``legacy`` and ``warn``, and to nobody in ``strict``. ``warn`` logs and
+    counts that name match with the action ``rate``. Entries found by id are
+    preferred, so a caller with both kinds of entry updates the id one.
+    Nothing is written here, and a name match never adds an id to an entry.
+
+    Args:
+        rating_details: The record's rating entries.
+        caller_id: The rater's account id, None when it has none.
+        caller_name: The rater's username.
+        entity_type: Asset type, for the metrics and the warn log.
+        path: Asset path, for the warn log only.
+
+    Returns:
+        The index of the caller's entry, or None when the caller has none.
+
+    Example:
+        >>> find_own_rating_index([{"user": "dana", "owner_id": "sub-1", "rating": 4}],
+        ...                       "sub-2", "dana", entity_type="server", path="/s")
+    """
+    usable_caller_id = _usable_owner_id(caller_id)
+    if usable_caller_id is not None:
+        for index, entry in enumerate(rating_details):
+            if _usable_owner_id(_record_field(entry, OWNER_ID_FIELD)) == usable_caller_id:
+                _count_check(entity_type, CHECK_RESULT_OWNER_ID)
+                return index
+    for index, entry in enumerate(rating_details):
+        if _record_field(entry, OWNER_ID_FIELD) is not None:
+            continue
+        if _name_matches(
+            _record_field(entry, "user"),
+            caller_name,
+            entity_type=entity_type,
+            path=path,
+            action="rate",
+        ):
+            _count_check(entity_type, CHECK_RESULT_OWNER_NAME)
+            return index
+    _count_check(entity_type, CHECK_RESULT_DENIED)
+    return None
 
 
 def is_owner_or_admin(

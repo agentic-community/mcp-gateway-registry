@@ -37,6 +37,7 @@ from ..schemas.virtual_server_models import (
     VirtualServerInfo,
 )
 from ..services.rating_service import (
+    Rater,
     calculate_average_rating,
     update_rating_details,
     validate_rating,
@@ -465,14 +466,14 @@ class VirtualServerService:
     async def rate_virtual_server(
         self,
         path: str,
-        username: str,
+        rater: Rater,
         rating: int,
     ) -> dict:
         """Rate a virtual server.
 
         Args:
             path: Virtual server path
-            username: Username submitting the rating
+            rater: Who is rating (username, account id and provider)
             rating: Rating value (1-5)
 
         Returns:
@@ -491,8 +492,10 @@ class VirtualServerService:
         rating_details = config.rating_details or []
         updated_details, is_new = update_rating_details(
             rating_details,
-            username,
+            rater,
             rating,
+            entity_type="virtual_server",
+            path=path,
         )
         average = calculate_average_rating(updated_details)
 
@@ -501,7 +504,7 @@ class VirtualServerService:
             raise VirtualServerNotFoundError(path)
 
         logger.info(
-            f"User '{username}' rated virtual server '{path}': {rating} stars "
+            f"User '{rater.username}' rated virtual server '{path}': {rating} stars "
             f"(new avg: {average:.2f}, new={is_new})"
         )
 

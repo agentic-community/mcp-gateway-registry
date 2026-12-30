@@ -81,3 +81,44 @@ export function isOwner(
   }
   return _isNonEmptyString(user.username) && ownerName === user.username;
 }
+
+/** One entry of a record's rating_details list. */
+export interface RatingEntry {
+  user?: string | null;
+  owner_id?: string | null;
+  rating: number;
+}
+
+/**
+ * Return the user's own rating entry, on the registry's rule for ratings
+ * (registry/auth/ownership.py find_own_rating_index).
+ *
+ * An entry with an owner_id is the user's only when the ids are equal. An
+ * entry without one (saved before account ids were recorded) is the user's
+ * by username while OWNERSHIP_ID_MATCH_MODE is legacy or warn, and nobody's
+ * in strict. Entries found by id come first.
+ */
+export function findOwnRating<T extends RatingEntry>(
+  ratingDetails: T[] | null | undefined,
+  user: OwnershipUser | null | undefined,
+): T | undefined {
+  if (!ratingDetails || !user) {
+    return undefined;
+  }
+  if (_isNonEmptyString(user.owner_id)) {
+    const byId = ratingDetails.find((entry) => entry.owner_id === user.owner_id);
+    if (byId) {
+      return byId;
+    }
+  }
+  if (!_isNonEmptyString(user.id_match_mode) || !NAME_MATCH_MODES.has(user.id_match_mode)) {
+    return undefined;
+  }
+  if (!_isNonEmptyString(user.username)) {
+    return undefined;
+  }
+  return ratingDetails.find(
+    (entry) =>
+      (entry.owner_id === undefined || entry.owner_id === null) && entry.user === user.username,
+  );
+}

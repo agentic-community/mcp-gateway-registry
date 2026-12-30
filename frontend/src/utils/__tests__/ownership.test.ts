@@ -1,4 +1,4 @@
-import { isExternalRecord, isOwner } from '../ownership';
+import { findOwnRating, isExternalRecord, isOwner } from '../ownership';
 
 const DANA_ID = 'kc-sub-dana-original';
 const OTHER_DANA_ID = 'kc-sub-dana-different-person';
@@ -65,5 +65,41 @@ describe('isExternalRecord', () => {
     expect(isExternalRecord({ source: 'agentcore' })).toBe(true);
     expect(isExternalRecord({ registered_by: 'asor-federation' })).toBe(true);
     expect(isExternalRecord({ registered_by: 'dana' })).toBe(false);
+  });
+});
+
+/** The star widget finds the user's own rating on the registry's rule. */
+describe('findOwnRating', () => {
+  const idEntry = { user: 'dana', owner_id: DANA_ID, rating: 4 };
+  const legacyEntry = { user: 'dana', rating: 2 };
+
+  it.each(['legacy', 'warn', 'strict'])('finds an entry by account id in %s', (mode) => {
+    expect(findOwnRating([idEntry], user(mode, DANA_ID, 'dana.smith'))).toBe(idEntry);
+  });
+
+  it.each(['legacy', 'warn', 'strict'])('refuses a namesake entry in %s', (mode) => {
+    expect(findOwnRating([idEntry], user(mode, OTHER_DANA_ID))).toBeUndefined();
+  });
+
+  it.each(['legacy', 'warn'])('finds a legacy entry by name in %s', (mode) => {
+    expect(findOwnRating([legacyEntry], user(mode))).toBe(legacyEntry);
+    expect(findOwnRating([{ ...legacyEntry, owner_id: null }], user(mode))).toEqual({
+      ...legacyEntry,
+      owner_id: null,
+    });
+  });
+
+  it.each(['strict', 'stric', null])('ignores a legacy entry in mode %p', (mode) => {
+    expect(findOwnRating([legacyEntry], user(mode))).toBeUndefined();
+  });
+
+  it('prefers the id entry over a legacy entry', () => {
+    expect(findOwnRating([legacyEntry, idEntry], user('warn'))).toBe(idEntry);
+  });
+
+  it('returns nothing without a list or a user', () => {
+    expect(findOwnRating(undefined, user('warn'))).toBeUndefined();
+    expect(findOwnRating([legacyEntry], null)).toBeUndefined();
+    expect(findOwnRating([legacyEntry], user('warn', null, ''))).toBeUndefined();
   });
 });

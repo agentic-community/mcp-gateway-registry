@@ -112,6 +112,7 @@ from ..utils.metadata_limits import (
 )
 from ..utils.tool_list_hash import tool_list_hash
 from ._etag_utils import parse_if_match, updated_ms, weak_etag_for_timestamp
+from ._rating_rater import rater_for_request
 
 logger = logging.getLogger(__name__)
 
@@ -7164,10 +7165,9 @@ async def rate_server(
                 detail="You do not have access to this server",
             )
 
+    rater = rater_for_request(user_context, actual_path)
     try:
-        avg_rating = await server_service.update_rating(
-            actual_path, user_context["username"], rating_request.rating
-        )
+        avg_rating = await server_service.update_rating(actual_path, rater, rating_request.rating)
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

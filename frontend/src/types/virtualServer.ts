@@ -69,6 +69,7 @@ export interface VirtualServerConfig {
  */
 export interface RatingDetail {
   user: string;
+  owner_id?: string | null;
   rating: number;
 }
 

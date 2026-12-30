@@ -40,6 +40,7 @@ from ..schemas.virtual_server_models import (
 from ..services.tool_catalog_service import get_tool_catalog_service
 from ..services.virtual_server_service import get_virtual_server_service
 from ..services.visibility import user_can_list_virtual_server
+from ._rating_rater import rater_for_request
 
 # Configure logging
 logging.basicConfig(
@@ -293,7 +294,7 @@ async def rate_virtual_server(
     """
     normalized = _normalize_virtual_path(vs_path)
     _require_virtual_server_access(user_context, normalized)
-    username = user_context.get("username", "anonymous")
+    rater = rater_for_request(user_context, normalized)
 
     set_audit_action(
         http_request,
@@ -308,7 +309,7 @@ async def rate_virtual_server(
     try:
         result = await service.rate_virtual_server(
             path=normalized,
-            username=username,
+            rater=rater,
             rating=rating_request.rating,
         )
         return result

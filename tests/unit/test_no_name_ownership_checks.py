@@ -3,8 +3,9 @@
 Ownership is decided in one place, registry/auth/ownership.py, by account id
 with a mode-controlled fallback to the owner name. A new comparison of
 ``registered_by``, ``owner``, ``created_by`` or ``submitted_by`` with a
-username elsewhere would skip that rule. Ratings keep their own comparison in
-registry/services/rating_service.py until ratings move to account ids.
+username elsewhere would skip that rule. Rating entries follow the same rule
+through ``find_own_rating_index``, so registry/services/rating_service.py has
+no exemption either.
 
 Whitespace is collapsed before matching, so a comparison split over several
 lines is still found.
@@ -19,7 +20,6 @@ REGISTRY_DIR: Path = Path(__file__).resolve().parents[2] / "registry"
 ALLOWED_FILES: frozenset[str] = frozenset(
     {
         "registry/auth/ownership.py",
-        "registry/services/rating_service.py",
     }
 )
 OWNER_NAME: str = r"(?:registered_by|\bowner\b|created_by|submitted_by)"

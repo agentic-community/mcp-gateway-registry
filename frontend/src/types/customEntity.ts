@@ -52,7 +52,7 @@ export interface CustomEntityRecord {
   tags: string[];
   is_enabled: boolean;
   num_stars: number;
-  rating_details: Array<{ user: string; rating: number }>;
+  rating_details: Array<{ user: string; owner_id?: string | null; rating: number }>;
   created_at: string;
   updated_at: string;
   attributes: Record<string, unknown>;

@@ -47,6 +47,7 @@ from ..services.custom_entity_scopes import (
 )
 from ..services.custom_entity_service import CustomEntityService
 from ..services.visibility import redact_proxy_backend_url
+from ._rating_rater import rater_for_request
 
 # Configure logging
 logging.basicConfig(
@@ -457,10 +458,9 @@ async def rate_custom_entity(
         resource_id=path,
         description=f"Rate {type} record with {rating_request.rating}",
     )
+    rater = rater_for_request(user_context, path)
     try:
-        average = await service.update_rating(
-            path, user_context["username"], rating_request.rating, user_context
-        )
+        average = await service.update_rating(path, rater, rating_request.rating, user_context)
     except CustomEntityNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except ValueError as e:

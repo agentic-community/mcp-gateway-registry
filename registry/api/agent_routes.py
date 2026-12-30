@@ -113,6 +113,7 @@ from ._etag_utils import (
     updated_ms,
     weak_etag_for_timestamp,
 )
+from ._rating_rater import rater_for_request
 
 
 def get_search_repo() -> SearchRepositoryBase:
@@ -2096,10 +2097,9 @@ async def rate_agent(
             detail="You do not have access to this agent",
         )
 
+    rater = rater_for_request(user_context, path)
     try:
-        avg_rating = await agent_service.update_rating(
-            path, user_context["username"], rating_request.rating
-        )
+        avg_rating = await agent_service.update_rating(path, rater, rating_request.rating)
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
