@@ -54,6 +54,10 @@ def _utc_now() -> datetime:
 RESERVED_SKILL_NAMES: frozenset[str] = frozenset({"mcp-manifests"})
 
 
+# Most tools one skill may list. Search returns the list with every skill hit.
+MAX_SKILL_TOOLS: int = 100
+
+
 class VisibilityEnum(str, Enum):
     """Visibility options for skills."""
 
@@ -532,7 +536,7 @@ class SkillRegistrationRequest(ProxyableMixin):
     requirements: list[CompatibilityRequirement] = Field(default_factory=list)
     target_agents: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] | None = None
-    allowed_tools: list[ToolReference] = Field(default_factory=list)
+    allowed_tools: list[ToolReference] = Field(default_factory=list, max_length=MAX_SKILL_TOOLS)
     tags: list[str] = Field(default_factory=list)
     visibility: VisibilityEnum = Field(default=VisibilityEnum.PUBLIC)
     allowed_groups: list[str] = Field(default_factory=list)

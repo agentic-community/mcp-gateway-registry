@@ -390,7 +390,7 @@ Skills can reference MCP server tools. List them in `allowed-tools` in the SKILL
 allowed-tools: github/create_issue mcp__jira__add_comment Read
 ```
 
-The registry saves these tools when the skill is registered and when its content is fetched again. Tools set in the API request are kept instead. Names without a server, such as `Read`, are the assistant's own tools and are not saved as registry tools.
+The registry saves these tools when the skill is registered and when its content is fetched again. Tools set in the API request are kept instead. Names without a server, such as `Read`, are the assistant's own tools and are not saved as registry tools. A skill can hold up to 100: extra tools in SKILL.md are dropped with a log line, and a request with more is refused.
 
 Agents get these tools as `allowed_tools` in skill search results and when they open a skill, limited to the tools the caller may see.
 

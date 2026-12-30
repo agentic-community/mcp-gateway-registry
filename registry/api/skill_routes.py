@@ -300,7 +300,11 @@ async def list_skills(
         description="Comma-separated metadata field paths to include (dot-notation for nested). Example: 'author,extra.team'. Omit to return full metadata.",
     ),
 ) -> dict:
-    """List all registered skills with visibility filtering and pagination."""
+    """List all registered skills with visibility filtering and pagination.
+
+    Each skill's ``allowed_tools`` is the whole stored list, not only the tools
+    the caller may see. The edit form saves the list back, so it needs all of it.
+    """
     _metadata_paths = parse_and_validate_metadata_fields(metadata_fields)
 
     logger.debug(
@@ -894,8 +898,9 @@ async def get_skill_content(
     ``content_base64``, ``encoding``, ``size_bytes`` and ``path`` holding the
     exact bytes, after the same access, drift, manifest and size checks.
 
-    Without ``resource``: returns SKILL.md markdown, the resource manifest and
-    the MCP server tools the skill uses that the caller may see.
+    Without ``resource``: returns SKILL.md markdown, the resource manifest and,
+    in ``allowed_tools``, the MCP server tools the skill lists that the caller
+    may see.
     With ``include_frontmatter=true`` the SKILL.md response also carries two
     fields for display. ``frontmatter`` is the leading ``---`` block parsed
     with the loader registration uses: a mapping of strings, lists and nested

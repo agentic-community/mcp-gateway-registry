@@ -3,9 +3,11 @@
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from pydantic import ValidationError
 
 from registry.exceptions import SkillValidationError
 from registry.schemas.skill_models import (
+    MAX_SKILL_TOOLS,
     ContentIntegrity,
     SkillCard,
     SkillRegistrationRequest,
@@ -311,6 +313,16 @@ class TestListedRegistryTools:
     )
     def test_ignores_everything_else(self, listed: object) -> None:
         assert _listed_registry_tools(_listing(listed)) == []
+
+    def test_keeps_at_most_the_limit_and_logs_it(self, caplog: pytest.LogCaptureFixture) -> None:
+        listed = [f"github/tool_{i}" for i in range(MAX_SKILL_TOOLS + 1)]
+        tools = _listed_registry_tools(_listing(listed))
+        assert [t.tool_name for t in tools] == [f"tool_{i}" for i in range(MAX_SKILL_TOOLS)]
+        assert "keeping the first" in caplog.text
+
+    def test_request_over_the_limit_is_refused(self) -> None:
+        with pytest.raises(ValidationError, match="allowed_tools"):
+            _request(allowed_tools=[_CREATE_ISSUE] * (MAX_SKILL_TOOLS + 1))
 
     def test_no_baseline_or_no_frontmatter(self) -> None:
         assert _listed_registry_tools(None) == []

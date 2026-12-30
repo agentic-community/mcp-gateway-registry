@@ -682,7 +682,7 @@ const SkillCard: React.FC<SkillCardProps> = React.memo(({
             <div className="flex items-center gap-2 mb-4">
               <WrenchScrewdriverIcon className="h-4 w-4 text-skill-600 dark:text-skill-400" />
               <span className="text-xs text-gray-600 dark:text-gray-300">
-                {skill.allowed_tools.length} tool{skill.allowed_tools.length !== 1 ? 's' : ''} required
+                {skill.allowed_tools.length} tool{skill.allowed_tools.length !== 1 ? 's' : ''} allowed
               </span>
               {toolCheckResult && (
                 toolCheckResult.all_available ? (

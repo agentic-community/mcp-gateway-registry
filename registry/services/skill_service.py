@@ -48,6 +48,7 @@ from ..schemas.proxy_mixin import (
     validate_and_pin_proxy_target,
 )
 from ..schemas.skill_models import (
+    MAX_SKILL_TOOLS,
     ContentIntegrity,
     FileHash,
     SkillCard,
@@ -1373,6 +1374,7 @@ def _listed_registry_tools(
 
     They are written "server/tool" or "mcp__server__tool". Names without a
     server, such as "Read" or "Bash(git:*)", are the assistant's own tools.
+    Only the first ``MAX_SKILL_TOOLS`` are kept.
     """
     listed = ((integrity and integrity.skill_md_frontmatter) or {}).get("allowed-tools")
     text = " ".join(map(str, listed)) if isinstance(listed, list) else str(listed or "")
@@ -1385,7 +1387,11 @@ def _listed_registry_tools(
         if server.strip("/") and tool and tool != "*":
             path = f"/{server.strip('/')}"
             tools[path, tool] = ToolReference(tool_name=tool, server_path=path)
-    return list(tools.values())
+    if len(tools) > MAX_SKILL_TOOLS:
+        logger.warning(
+            "SKILL.md lists %d MCP server tools; keeping the first %d", len(tools), MAX_SKILL_TOOLS
+        )
+    return list(tools.values())[:MAX_SKILL_TOOLS]
 
 
 def _apply_frontmatter_version(
