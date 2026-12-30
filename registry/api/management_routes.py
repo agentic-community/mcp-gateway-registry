@@ -27,7 +27,8 @@ from ..schemas.management import (
     UserListResponse,
     UserSummary,
 )
-from ..services import admin_safety, scope_service
+from ..schemas.ownership_models import OwnedAsset
+from ..services import admin_safety, ownership_service, scope_service
 from ..services.admin_safety import AdminSafetyError
 from ..utils.iam_errors import IdPForbiddenError, IdPNotFoundError
 from ..utils.iam_manager import get_iam_manager
@@ -38,6 +39,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/management", tags=["Management API"])
 
 AUTH_PROVIDER: str = os.environ.get("AUTH_PROVIDER", "keycloak")
+
+# The collection the auth server reads groups from when a token has none.
+USER_GROUPS_COLLECTION: str = "idp_user_groups"
+
+# Audit idp_skip_reason values for a delete that did not reach the IdP.
+IDP_SKIP_NOT_FOUND: str = "not_found"
+IDP_SKIP_NOT_IMPLEMENTED: str = "not_implemented"
 
 
 def _translate_iam_error(exc: Exception) -> HTTPException:
@@ -255,6 +263,101 @@ def _admin_safety_http(exc: AdminSafetyError) -> HTTPException:
     return HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
+async def _delete_from_idp(
+    username: str,
+) -> tuple[bool, str | None]:
+    """Delete the user from the identity provider.
+
+    Returns:
+        ``(deleted, skip_reason)``. A user the IdP does not know (it may exist
+        only in the registry's MongoDB collections) is ``(False, "not_found")``.
+        PingFederate, whose IAM manager cannot delete users, is
+        ``(False, "not_implemented")``, so the registry-side cleanups still run.
+
+    Raises:
+        HTTPException: Any other IdP failure.
+    """
+    iam = get_iam_manager()
+    try:
+        await iam.delete_user(username=username)
+    except NotImplementedError:
+        logger.info(f"IdP cannot delete users; cleaning up registry records for '{username}' only")
+        return False, IDP_SKIP_NOT_IMPLEMENTED
+    except Exception as exc:
+        if "not found" not in str(exc).lower():
+            raise _translate_iam_error(exc) from exc
+        return False, IDP_SKIP_NOT_FOUND
+    return True, None
+
+
+def _username_pattern(
+    username: str,
+) -> re.Pattern:
+    """Case-insensitive exact match, for the M2M and user-group cleanups."""
+    return re.compile(f"^{re.escape(username)}$", re.IGNORECASE)
+
+
+async def _remove_m2m_client(
+    username: str,
+    idp_deleted: bool,
+) -> bool:
+    """Remove the user's idp_m2m_clients record, if any.
+
+    Handles orphaned records that exist in MongoDB but not in the IdP. The
+    case-insensitive match keeps parity with the list handler's dedup.
+    """
+    try:
+        db = await get_documentdb_client()
+        username_ci = _username_pattern(username)
+        result = await db["idp_m2m_clients"].delete_one(
+            {"$or": [{"client_id": username_ci}, {"name": username_ci}]}
+        )
+    except Exception as e:
+        logger.warning(
+            f"Failed to remove M2M client '{username}' from MongoDB "
+            f"(idp_deleted={idp_deleted}): {e}"
+        )
+        return False
+    if result.deleted_count > 0:
+        logger.info(f"Removed M2M client '{username}' from MongoDB idp_m2m_clients")
+        return True
+    return False
+
+
+async def _remove_user_group_row(
+    username: str,
+) -> bool:
+    """Remove the user's idp_user_groups row, so a later account with the name
+    does not inherit its groups.
+
+    Returns:
+        True when a row was removed.
+    """
+    try:
+        db = await get_documentdb_client()
+        result = await db[USER_GROUPS_COLLECTION].delete_one(
+            {"username": _username_pattern(username)}
+        )
+    except Exception as e:
+        logger.warning(f"Failed to remove the idp_user_groups row of '{username}': {e}")
+        return False
+    if result.deleted_count > 0:
+        logger.info(f"Removed the idp_user_groups row of '{username}'")
+        return True
+    return False
+
+
+async def _owned_assets_or_empty(
+    username: str,
+) -> list[OwnedAsset]:
+    """List the user's records; a failed read is logged and never blocks the delete."""
+    try:
+        return await ownership_service.assets_owned_by_name(username)
+    except Exception as e:
+        logger.error(f"Could not list the records owned by '{username}': {e}")
+        return []
+
+
 @router.get("/iam/users", response_model=UserListResponse)
 async def management_list_users(
     search: str | None = None,
@@ -449,6 +552,10 @@ async def management_delete_user(
     - The last remaining administrator may not be deleted (lockout guard).
     Both fail closed: an inability to determine the admin population refuses
     the delete rather than allowing it.
+
+    The user's records stay in the registry and keep their enabled state; the
+    response lists them in ``owned_assets``. The user's ``idp_user_groups`` row
+    is removed so a later account with the same name does not inherit it.
     """
     _require_admin(user_context)
 
@@ -465,38 +572,12 @@ async def management_delete_user(
     except AdminSafetyError as exc:
         raise _admin_safety_http(exc) from exc
 
-    iam = get_iam_manager()
+    owned = await _owned_assets_or_empty(username)
+    idp_deleted, idp_skip_reason = await _delete_from_idp(username)
+    mongo_deleted = await _remove_m2m_client(username, idp_deleted)
+    group_row_removed = await _remove_user_group_row(username)
 
-    idp_deleted = False
-    try:
-        await iam.delete_user(username=username)
-        idp_deleted = True
-    except Exception as exc:
-        # Check if the error is "not found" — the user might only exist in MongoDB
-        if "not found" not in str(exc).lower():
-            raise _translate_iam_error(exc) from exc
-
-    # Also remove from MongoDB idp_m2m_clients (handles orphaned records
-    # that exist in MongoDB but not in the IdP). Case-insensitive regex match
-    # keeps parity with the case-insensitive dedup used by the list handler.
-    mongo_deleted = False
-    try:
-        db = await get_documentdb_client()
-        collection = db["idp_m2m_clients"]
-        username_ci = re.compile(f"^{re.escape(username)}$", re.IGNORECASE)
-        result = await collection.delete_one(
-            {"$or": [{"client_id": username_ci}, {"name": username_ci}]}
-        )
-        if result.deleted_count > 0:
-            mongo_deleted = True
-            logger.info(f"Removed M2M client '{username}' from MongoDB idp_m2m_clients")
-    except Exception as e:
-        logger.warning(
-            f"Failed to remove M2M client '{username}' from MongoDB "
-            f"(idp_deleted={idp_deleted}): {e}"
-        )
-
-    if not idp_deleted and not mongo_deleted:
+    if not idp_deleted and not mongo_deleted and not group_row_removed:
         raise HTTPException(
             status_code=400,
             detail=f"User or M2M account '{username}' not found",
@@ -504,20 +585,30 @@ async def management_delete_user(
 
     if mongo_deleted:
         M2M_ORPHAN_CLEANUPS_TOTAL.labels(idp_had_record=str(idp_deleted).lower()).inc()
-        if not idp_deleted:
-            set_audit_action(
-                request,
-                operation="delete",
-                resource_type="user",
-                resource_id=username,
-                description=(
-                    f"M2M orphan cleanup: removed '{username}' from MongoDB "
-                    f"idp_m2m_clients (not present in IdP)"
-                ),
-                idp_skip_reason="not_found",
-            )
-
-    return UserDeleteResponse(username=username)
+    description = f"Deleted user '{username}'"
+    if mongo_deleted and not idp_deleted:
+        description = (
+            f"M2M orphan cleanup: removed '{username}' from MongoDB "
+            f"idp_m2m_clients (not present in IdP)"
+        )
+    set_audit_action(
+        request,
+        operation="delete",
+        resource_type="user",
+        resource_id=username,
+        description=description,
+        idp_skip_reason=idp_skip_reason,
+        metadata={"owned_assets": len(owned), "group_store_row_removed": group_row_removed},
+    )
+    logger.info(
+        f"Deleted user '{username}': {len(owned)} owned records kept, "
+        f"group row removed={group_row_removed}"
+    )
+    return UserDeleteResponse(
+        username=username,
+        owned_assets=owned,
+        group_store_row_removed=group_row_removed,
+    )
 
 
 @router.patch("/iam/users/{username}/groups", response_model=UpdateUserGroupsResponse)

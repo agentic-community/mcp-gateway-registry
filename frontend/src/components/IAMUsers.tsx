@@ -11,8 +11,9 @@ import {
   XMarkIcon,
   CheckIcon,
 } from '@heroicons/react/24/outline';
-import { useIAMUsers, useIAMGroups, createHumanUser, deleteUser, updateUserGroups, CreateHumanUserPayload } from '../hooks/useIAM';
+import { useIAMUsers, useIAMGroups, createHumanUser, deleteUser, updateUserGroups, CreateHumanUserPayload, UserDeleteResult } from '../hooks/useIAM';
 import DeleteConfirmation from './DeleteConfirmation';
+import DeletedUserAssets from './iam/DeletedUserAssets';
 import SearchableSelect from './SearchableSelect';
 import ListStateBoundary from './iam/ListStateBoundary';
 import RateLimitGroupsEditor from './iam/RateLimitGroupsEditor';
@@ -79,6 +80,7 @@ const IAMUsers: React.FC<IAMUsersProps> = ({ onShowToast }) => {
 
   // Delete state
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [deleteResult, setDeleteResult] = useState<UserDeleteResult | null>(null);
 
   // Edit groups state
   const [editingUser, setEditingUser] = useState<string | null>(null);
@@ -171,7 +173,8 @@ const IAMUsers: React.FC<IAMUsersProps> = ({ onShowToast }) => {
   };
 
   const handleDelete = async (username: string) => {
-    await deleteUser(username);
+    const result = await deleteUser(username);
+    setDeleteResult(result);
     onShowToast(`User "${username}" deleted`, 'success');
     setDeleteTarget(null);
     await refetch();
@@ -371,6 +374,10 @@ const IAMUsers: React.FC<IAMUsersProps> = ({ onShowToast }) => {
           </button>
         </div>
       </div>
+
+      {deleteResult && (
+        <DeletedUserAssets result={deleteResult} onClose={() => setDeleteResult(null)} />
+      )}
 
       <div className="relative">
         <MagnifyingGlassIcon className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />

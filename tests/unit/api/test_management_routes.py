@@ -393,9 +393,15 @@ class TestManagementDeleteUser:
 
     @pytest.fixture(autouse=True)
     def _neutralize_last_admin_guard(self):
-        with patch(
-            "registry.api.management_routes.admin_safety.assert_not_last_admin",
-            new=AsyncMock(return_value=None),
+        with (
+            patch(
+                "registry.api.management_routes.admin_safety.assert_not_last_admin",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "registry.api.management_routes.ownership_service.assets_owned_by_name",
+                new=AsyncMock(return_value=[]),
+            ),
         ):
             yield
 
@@ -424,7 +430,8 @@ class TestManagementDeleteUser:
 
         assert response.status_code == 200
         mock_iam.delete_user.assert_called_once_with(username="human-user")
-        mock_collection.delete_one.assert_called_once()
+        # One delete for idp_m2m_clients, one for idp_user_groups.
+        assert mock_collection.delete_one.call_count == 2
 
     def test_deletes_mongo_only_orphan(self, test_client_admin):
         """IdP raises 'not found', MongoDB delete succeeds - returns 200."""
@@ -439,7 +446,7 @@ class TestManagementDeleteUser:
             response = client.delete("/api/management/iam/users/orphan-client")
 
         assert response.status_code == 200
-        mock_collection.delete_one.assert_called_once()
+        assert mock_collection.delete_one.call_count == 2
 
     def test_rejects_truly_missing_user(self, test_client_admin):
         """IdP raises 'not found', MongoDB has no record - returns 400."""
@@ -492,7 +499,7 @@ class TestManagementDeleteUser:
             response = client.delete("/api/management/iam/users/Mixed-Case")
 
         assert response.status_code == 200
-        args, _kwargs = mock_collection.delete_one.call_args
+        args, _kwargs = mock_collection.delete_one.call_args_list[0]
         filter_doc = args[0]
         or_clauses = filter_doc["$or"]
         patterns = [clause.get("client_id") or clause.get("name") for clause in or_clauses]
@@ -510,6 +517,14 @@ class TestManagementDeleteUser:
 @pytest.mark.api
 class TestManagementDeleteUserSafetyGuards:
     """Self-deletion and last-admin lockout guards on user delete."""
+
+    @pytest.fixture(autouse=True)
+    def _no_owned_assets(self):
+        with patch(
+            "registry.api.management_routes.ownership_service.assets_owned_by_name",
+            new=AsyncMock(return_value=[]),
+        ):
+            yield
 
     @staticmethod
     def _make_mock_db(deleted_count: int = 0):
