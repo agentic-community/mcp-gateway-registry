@@ -125,13 +125,30 @@ class TestWWWAuthenticateMiddleware:
         assert "invalid_token" not in challenge
         assert "resource_metadata=" in challenge
 
-    def test_invalid_token_error_on_oauth_token_path(self):
-        """The OAuth token endpoint must also distinguish the two 401 cases."""
+    def test_invalid_token_error_when_bearer_in_x_authorization(self):
+        """The auth server reads X-Authorization first; its bearer must count too."""
         client = TestClient(_build_app())
         response = client.get(
-            "/oauth/token",
-            headers={"Authorization": "Bearer bad"},
+            "/airegistry-tools/mcp",
+            headers={"X-Authorization": "Bearer expired-token"},
         )
 
         assert response.status_code == 401
-        assert 'error="invalid_token"' in response.headers["www-authenticate"]
+        challenge = response.headers["www-authenticate"]
+        assert 'error="invalid_token"' in challenge
+        assert "resource_metadata=" in challenge
+
+    def test_invalid_token_error_when_bearer_in_either_header(self):
+        """A non-bearer X-Authorization must not hide a bearer in Authorization."""
+        client = TestClient(_build_app())
+        response = client.get(
+            "/airegistry-tools/mcp",
+            headers={
+                "X-Authorization": "Basic abc",
+                "Authorization": "Bearer expired-token",
+            },
+        )
+
+        assert response.status_code == 401
+        challenge = response.headers["www-authenticate"]
+        assert 'error="invalid_token"' in challenge
