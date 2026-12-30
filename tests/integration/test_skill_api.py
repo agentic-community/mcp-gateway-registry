@@ -652,7 +652,7 @@ class TestToolValidation:
         service = ToolValidationService()
         service._server_repo = mock_server_repo
 
-        result = await service.validate_tools_available(skill)
+        result = await service.validate_tools_available(skill, user_context={"is_admin": True})
         assert result.all_available is True
         assert len(result.missing_tools) == 0
         assert len(result.available_tools) == 2
@@ -689,7 +689,7 @@ class TestToolValidation:
         service = ToolValidationService()
         service._server_repo = mock_server_repo
 
-        result = await service.validate_tools_available(skill)
+        result = await service.validate_tools_available(skill, user_context={"is_admin": True})
         assert result.all_available is False
         assert "NonExistent" in result.missing_tools
         assert "Read" in result.available_tools
@@ -710,7 +710,7 @@ class TestToolValidation:
 
         service = ToolValidationService()
 
-        result = await service.validate_tools_available(skill)
+        result = await service.validate_tools_available(skill, user_context={"is_admin": True})
         assert result.all_available is True
         assert len(result.missing_tools) == 0
         assert len(result.available_tools) == 0

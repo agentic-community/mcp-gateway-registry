@@ -1130,7 +1130,7 @@ async def get_skill_tools(
         )
 
     tool_service = get_tool_validation_service()
-    return await tool_service.validate_tools_available(skill)
+    return await tool_service.validate_tools_available(skill, user_context=user_context)
 
 
 @router.get("/{skill_path:path}/rating", response_model=dict, summary="Get skill rating")

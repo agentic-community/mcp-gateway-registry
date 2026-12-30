@@ -8,6 +8,8 @@ import logging
 import time
 from typing import Any
 
+from ..auth.tool_filter import tool_visible_without_audit
+from ..core.mcp_apps import model_visible_tools
 from ..repositories.factory import get_server_repository
 from ..repositories.interfaces import ServerRepositoryBase
 from ..schemas.skill_models import (
@@ -15,6 +17,7 @@ from ..schemas.skill_models import (
     ToolReference,
     ToolValidationResult,
 )
+from .visibility import user_can_access_server_from_doc
 
 # Configure logging
 logging.basicConfig(
@@ -22,6 +25,120 @@ logging.basicConfig(
     format="%(asctime)s,p%(process)s,{%(filename)s:%(lineno)d},%(levelname)s,%(message)s",
 )
 logger = logging.getLogger(__name__)
+
+
+def _caller_sees_server(
+    server_path: str,
+    server_info: dict[str, Any],
+    user_context: dict,
+) -> bool:
+    """Return True when the caller's server scope reaches this server.
+
+    Same check as the tool catalog (``ToolCatalogService.get_tool_catalog``).
+
+    Args:
+        server_path: The server's registry path.
+        server_info: The server document.
+        user_context: The authenticated caller.
+
+    Returns:
+        True if the caller may see the server.
+    """
+    server_name = server_info.get("server_name", server_path)
+    return user_can_access_server_from_doc(
+        server_path, server_name, user_context, honor_view_all=True
+    )
+
+
+def _caller_sees_tool(
+    server_path: str,
+    server_info: dict[str, Any],
+    tool_name: str,
+    user_context: dict,
+) -> bool:
+    """Return True when the caller's tool scopes cover this tool on this server.
+
+    Args:
+        server_path: The server's registry path.
+        server_info: The server document.
+        tool_name: The tool's name.
+        user_context: The authenticated caller.
+
+    Returns:
+        True if the caller may see the tool.
+    """
+    server_name = server_info.get("server_name", server_path)
+    return tool_visible_without_audit(server_name, tool_name, user_context, server_path=server_path)
+
+
+def _context_or_empty(
+    user_context: dict | None,
+) -> dict:
+    """Return the caller's context, or an empty one that sees nothing.
+
+    Every real request carries a context from nginx_proxied_auth. Without one
+    the check reports no tools as available, as the tool catalog does.
+
+    Args:
+        user_context: The authenticated caller, or None.
+
+    Returns:
+        The context, or an empty dict when none was given.
+    """
+    if isinstance(user_context, dict):
+        return user_context
+    logger.warning("Tool availability requested without a user context; reporting none")
+    return {}
+
+
+def _visible_tool_index(
+    servers_dict: dict[str, dict[str, Any]],
+    server_states: dict[str, bool],
+    user_context: dict,
+    enabled_only: bool,
+) -> tuple[set[str], dict[str, list[str]]]:
+    """Index the tools this caller may see, by name and providing server.
+
+    A server counts only when the caller's server scope reaches it, and a tool
+    only when the caller's tool scopes cover it: the same two checks as the tool
+    catalog (``ToolCatalogService.get_tool_catalog``) that feeds the tool picker,
+    so the check and the picker agree. Other tools are reported as missing.
+
+    Args:
+        servers_dict: Every server document, keyed by path.
+        server_states: Enabled state by path, used when enabled_only is True.
+        user_context: The authenticated caller.
+        enabled_only: Skip disabled servers.
+
+    Returns:
+        The visible tool names, and a map from tool name to the paths of the
+        visible servers that provide it.
+    """
+    available_tools: set[str] = set()
+    server_tool_map: dict[str, list[str]] = {}
+
+    for server_path, server_info in servers_dict.items():
+        # Inactive version documents ("/server:v1") are not servers in their own
+        # right; the tool catalog skips them too.
+        if ":" in server_path:
+            continue
+        if enabled_only and not server_states.get(server_path, False):
+            logger.debug(f"Skipping disabled server: {server_path}")
+            continue
+        if not _caller_sees_server(server_path, server_info, user_context):
+            continue
+
+        # A tool only an MCP App page may call is not offered by the catalog.
+        for tool in model_visible_tools(server_info.get("tool_list", [])):
+            tool_name = tool.get("name", "")
+            if not tool_name or not _caller_sees_tool(
+                server_path, server_info, tool_name, user_context
+            ):
+                continue
+            available_tools.add(tool_name)
+            server_tool_map.setdefault(tool_name, []).append(server_path)
+
+    return available_tools, server_tool_map
 
 
 class ToolValidationService:
@@ -39,12 +156,19 @@ class ToolValidationService:
     async def validate_tools_available(
         self,
         skill: SkillCard,
+        *,
+        user_context: dict | None,
         enabled_only: bool = True,
     ) -> ToolValidationResult:
-        """Check if required tools are available.
+        """Check if required tools are available to this caller.
+
+        Only servers within the caller's server scope, and tools within the
+        caller's tool scopes, count as available. Anything else is reported as
+        missing, the same as a tool no server provides.
 
         Args:
             skill: SkillCard with allowed_tools
+            user_context: The authenticated caller, whose access bounds the check
             enabled_only: Only check enabled servers
 
         Returns:
@@ -76,33 +200,12 @@ class ToolValidationService:
 
         logger.debug(f"Retrieved {len(servers_dict)} servers from repository")
 
-        # Build index of available tools
-        available_tools: set[str] = set()
-        server_tool_map: dict = {}
-
-        for server_path, server_info in servers_dict.items():
-            # Check if server is enabled
-            if enabled_only:
-                if not server_states.get(server_path, False):
-                    logger.debug(f"Skipping disabled server: {server_path}")
-                    continue
-
-            tool_list = server_info.get("tool_list", [])
-            tool_names_in_server = []
-
-            for tool in tool_list:
-                tool_name = tool.get("name", "")
-                if tool_name:
-                    available_tools.add(tool_name)
-                    tool_names_in_server.append(tool_name)
-                    if tool_name not in server_tool_map:
-                        server_tool_map[tool_name] = []
-                    server_tool_map[tool_name].append(server_path)
-
-            logger.debug(
-                f"Server '{server_path}' provides {len(tool_names_in_server)} tools: "
-                f"{tool_names_in_server}"
-            )
+        available_tools, server_tool_map = _visible_tool_index(
+            servers_dict,
+            server_states,
+            _context_or_empty(user_context),
+            enabled_only,
+        )
 
         # Check each required tool
         missing: list[str] = []
@@ -143,11 +246,17 @@ class ToolValidationService:
     async def get_tools_with_servers(
         self,
         tool_refs: list[ToolReference],
+        *,
+        user_context: dict | None,
     ) -> list[dict]:
-        """Get tool references with their providing servers.
+        """Get tool references with the servers this caller may see that provide them.
+
+        A server outside the caller's server scope, or a tool outside the
+        caller's tool scopes, is left out, as in ``validate_tools_available``.
 
         Args:
             tool_refs: List of ToolReference objects
+            user_context: The authenticated caller, whose access bounds the lookup
 
         Returns:
             List of dicts with tool info and server paths
@@ -163,6 +272,7 @@ class ToolValidationService:
 
         logger.debug(f"Retrieved {len(servers_dict)} servers from repository")
 
+        user_context = _context_or_empty(user_context)
         result = []
         for tool_ref in tool_refs:
             tool_info: dict[str, Any] = {
@@ -172,8 +282,16 @@ class ToolValidationService:
             }
 
             for server_path, server_info in servers_dict.items():
+                if ":" in server_path:
+                    continue
+                if not _caller_sees_server(server_path, server_info, user_context):
+                    continue
+                if not _caller_sees_tool(
+                    server_path, server_info, tool_ref.tool_name, user_context
+                ):
+                    continue
                 is_enabled = server_states.get(server_path, False)
-                tool_list = server_info.get("tool_list", [])
+                tool_list = model_visible_tools(server_info.get("tool_list", []))
 
                 for tool in tool_list:
                     if tool.get("name") == tool_ref.tool_name:
