@@ -179,6 +179,16 @@ class TestGetBackendSessionOwnership:
         result = await repo.get_backend_session("vs-abc", "/_vs_backend_x_", user_id="alice")
         assert result == ("be-1", False, "2025-06-18")
 
+    async def test_malformed_protocol_version_returns_none(self, repo, collection):
+        """A stored protocol_version that fails YYYY-MM-DD format degrades to None."""
+        collection.find_one_and_update.return_value = {
+            "backend_session_id": "be-1",
+            "stateless": False,
+            "protocol_version": "not-a-valid-version",
+        }
+        result = await repo.get_backend_session("vs-abc", "/_vs_backend_x_", user_id="alice")
+        assert result == ("be-1", False, None)
+
     async def test_malformed_stateless_document_is_treated_as_missing(self, repo, collection):
         """A missing ID alone never establishes successful stateless state."""
         collection.find_one_and_update.return_value = {"backend_session_id": None}

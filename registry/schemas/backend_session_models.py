@@ -6,9 +6,12 @@ in MongoDB. Sessions map a client session ID + backend location to the
 backend's MCP session ID, enabling session isolation and persistence.
 """
 
+import re
 from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field, model_validator
+
+PROTOCOL_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _utc_now() -> datetime:
@@ -46,7 +49,7 @@ class BackendSessionDocument(BaseModel):
     )
     protocol_version: str | None = Field(
         default=None,
-        pattern=r"^\d{4}-\d{2}-\d{2}$",
+        pattern=PROTOCOL_VERSION_PATTERN.pattern,
         max_length=10,
         description="MCP protocol version returned by backend initialize",
     )
@@ -115,7 +118,7 @@ class StoreSessionRequest(BaseModel):
     virtual_server_path: str = Field(default="", description="Virtual server path")
     protocol_version: str | None = Field(
         default=None,
-        pattern=r"^\d{4}-\d{2}-\d{2}$",
+        pattern=PROTOCOL_VERSION_PATTERN.pattern,
         max_length=10,
         description="MCP protocol version returned by backend initialize",
     )
@@ -163,7 +166,7 @@ class GetBackendSessionResponse(BaseModel):
     stateless: bool = Field(default=False, description="Successful sessionless initialize")
     protocol_version: str | None = Field(
         default=None,
-        pattern=r"^\d{4}-\d{2}-\d{2}$",
+        pattern=PROTOCOL_VERSION_PATTERN.pattern,
         max_length=10,
         description="MCP protocol version returned by backend initialize",
     )

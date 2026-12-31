@@ -2778,7 +2778,6 @@ do
 end
 
 -- ---------------------------------------------------------------------------
-
 -- Tool arguments keep their empty arrays. Plain cjson decodes [] to a bare
 -- table, which re-encodes as {}: a backend with a typed API (GraphQL) then
 -- refuses {"branches": {}} where it expects a list.
@@ -2989,7 +2988,6 @@ do
         "stateless backend receives agreed MCP-Protocol-Version on initial call and after L2 reload")
     ngx.req._headers["MCP-Protocol-Version"] = nil
     capture_handler = nil
-
 end
 
 -- ---------------------------------------------------------------------------
@@ -3050,7 +3048,7 @@ end
 -- ---------------------------------------------------------------------------
 print("test: invalid protocolVersion on initialize is neither cached nor stored")
 do
-    for idx, bad_pv in ipairs({ "not-a-date", "2025-06-18-too-long" }) do
+    for idx, bad_pv in ipairs({ "not-a-date", "2025-06-18-too-long", "2099-01-01", "2026-07-28" }) do
         local stored_payload = nil
         local sent_header = "unset"
         local backend_loc = "/_vs_backend_bad_pv_" .. idx
