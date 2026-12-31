@@ -616,7 +616,11 @@ async def _resolved_virtual_tools(
         exists or its tools cannot be resolved. The hit is then left out.
     """
     try:
-        return await get_virtual_server_service().resolve_tools(vs_path, user_context=user_context)
+        # A search hit is a read projection: no tool-filter audit event, and a
+        # view_all holder also sees tools guarded by scope overrides.
+        return await get_virtual_server_service().resolve_tools(
+            vs_path, user_context=user_context, read_projection=True
+        )
     except VirtualServerNotFoundError:
         logger.info(f"Search hit for virtual server {vs_path} has no stored configuration")
     except Exception:

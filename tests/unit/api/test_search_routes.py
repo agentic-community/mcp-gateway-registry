@@ -2358,7 +2358,9 @@ class TestSemanticSearchVirtualServerBackends:
     ):
         await self._search(mock_http_request, mock_search_repo, _vs_hit())
 
-        resolve_tools.assert_awaited_once_with("/virtual/bundle", user_context=VS_SEARCH_CALLER)
+        resolve_tools.assert_awaited_once_with(
+            "/virtual/bundle", user_context=VS_SEARCH_CALLER, read_projection=True
+        )
 
     @pytest.mark.asyncio
     async def test_hit_without_a_stored_configuration_is_left_out(

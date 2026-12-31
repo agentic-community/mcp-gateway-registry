@@ -140,6 +140,16 @@ class TestSummaryForCaller:
         assert (summary.tool_count, summary.backend_count) == (3, 2)
 
 
+VIEWER: dict = {
+    "username": "viewer",
+    "is_admin": False,
+    "scopes": [],
+    "accessible_servers": [],
+    "accessible_tools": {},
+    "ui_permissions": {"view_all": ["all"]},
+}
+
+
 def _configs_sharing_backends(
     count: int,
 ) -> list[VirtualServerConfig]:
@@ -191,3 +201,99 @@ class TestListReadsEachBackendOnce:
         await service.summaries_for_caller(_configs_sharing_backends(3), ADMIN, full_access=True)
 
         service._server_repo.get.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+class TestReadProjectionsWriteNoAuditEvent:
+    """List, detail and search read the tool filter without writing prune events."""
+
+    CALLER: dict = _caller(["public"], tools={"public": {"search"}})
+
+    @pytest.fixture
+    def emitted(self):
+        with patch("registry.auth.tool_filter._emit_tool_filter_audit") as emit:
+            yield emit
+
+    async def test_detail_writes_no_audit_event(self, service, emitted):
+        await service.config_for_caller(_config(), self.CALLER)
+
+        emitted.assert_not_called()
+
+    async def test_list_writes_no_audit_event(self, service, emitted):
+        await service.summaries_for_caller(_configs_sharing_backends(2), self.CALLER)
+
+        emitted.assert_not_called()
+
+    async def test_search_projection_writes_no_audit_event(self, service, emitted):
+        service._repo.get.return_value = _config()
+
+        await service.resolve_tools("/virtual/bundle", self.CALLER, read_projection=True)
+
+        emitted.assert_not_called()
+
+    async def test_tools_route_still_writes_its_audit_event(self, service, emitted):
+        service._repo.get.return_value = _config()
+
+        await service.resolve_tools("/virtual/bundle", self.CALLER)
+
+        emitted.assert_called_once()
+        assert emitted.call_args.kwargs["endpoint"] == "virtual_server_tools"
+        assert [t["name"] for t in emitted.call_args.kwargs["pruned"]] == ["archive"]
+
+    async def test_projection_keeps_the_same_tools_as_the_tools_route(self, service, emitted):
+        service._repo.get.return_value = _config()
+
+        projected = await service.resolve_tools(
+            "/virtual/bundle", self.CALLER, read_projection=True
+        )
+        routed = await service.resolve_tools("/virtual/bundle", self.CALLER)
+
+        assert projected == routed
+
+
+@pytest.mark.asyncio
+class TestViewAllOnReadProjections:
+    """A view_all holder sees every mapping on list and detail, and nothing more elsewhere."""
+
+    async def test_detail_shows_scope_guarded_mappings(self, service):
+        config = await service.config_for_caller(_config(), VIEWER)
+
+        assert len(config.tool_mappings) == 3
+        assert {o.tool_alias for o in config.tool_scope_overrides} == {"archive", "db_tables"}
+
+    async def test_summary_counts_every_mapping(self, service):
+        summary = await service.summary_for_caller(_config(), VIEWER)
+
+        assert (summary.tool_count, summary.backend_count) == (3, 2)
+
+    async def test_search_projection_shows_scope_guarded_tools(self, service):
+        service._repo.get.return_value = _config()
+
+        tools = await service.resolve_tools("/virtual/bundle", VIEWER, read_projection=True)
+
+        assert [t.name for t in tools] == ["search", "archive", "db_tables"]
+
+    async def test_tools_route_keeps_dropping_scope_guarded_tools(self, service):
+        """Before this change the tools route already dropped, for a view_all
+        holder, every tool guarded by a scope override the holder lacks."""
+        service._repo.get.return_value = _config()
+
+        tools = await service.resolve_tools("/virtual/bundle", VIEWER)
+
+        assert [t.name for t in tools] == ["search"]
+
+    async def test_view_all_needs_the_read_projection_opt_in(self, service):
+        resolved = await service._resolve_tool_list(_config(), VIEWER)
+
+        assert [t.name for t in resolved] == ["search"]
+
+
+@pytest.mark.asyncio
+async def test_projection_treats_a_missing_tool_list_as_empty(service):
+    service._server_repo.get.side_effect = lambda path: {"server_name": "Public", "tool_list": None}
+
+    config = await service.config_for_caller(
+        _config(), _caller(["public"], tools={"public": {"search"}})
+    )
+
+    assert config.tool_mappings == []
