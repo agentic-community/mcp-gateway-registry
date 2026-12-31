@@ -17,8 +17,12 @@ from typing import (
     Optional,
 )
 
+from ..auth.asset_permissions import can_view_all
 from ..auth.ownership import strip_owner_fields
-from ..auth.tool_filter import filter_tools_for_user
+from ..auth.tool_filter import (
+    filter_tools_for_user,
+    tool_visible_without_audit,
+)
 from ..core.mcp_apps import is_model_visible
 from ..exceptions import (
     VirtualServerNotFoundError,
@@ -106,6 +110,7 @@ def _get_effective_tool_name(
 def _caller_has_required_scopes(
     user_context: dict,
     required_scopes: list[str],
+    honor_view_all: bool = False,
 ) -> bool:
     """Return True when the caller may see a tool guarded by ``required_scopes``.
 
@@ -119,6 +124,9 @@ def _caller_has_required_scopes(
     Args:
         user_context: Authenticated caller's context (``is_admin``, ``scopes``).
         required_scopes: Scopes the tool requires (empty = unguarded).
+        honor_view_all: True only on a read projection (list, detail,
+            search), where a ``view_all`` holder sees every tool. Never set it
+            on a write or on the tools route.
 
     Returns:
         True if the caller may see the tool.
@@ -127,8 +135,53 @@ def _caller_has_required_scopes(
         return True
     if user_context.get("is_admin"):
         return True
+    if honor_view_all and can_view_all(user_context):
+        return True
     user_scopes = set(user_context.get("scopes") or [])
     return all(scope in user_scopes for scope in required_scopes)
+
+
+def _allowed_tool_names(
+    server_name: str,
+    server_path: str,
+    tool_list: list[dict[str, Any]] | None,
+    user_context: dict,
+    emit_audit: bool,
+) -> set[str]:
+    """Return the names of the backend tools the caller's tool scopes allow.
+
+    The tools route records each pruned tool as a tool-filter audit event. A
+    read projection (list, detail, search) applies the same rules through
+    ``tool_visible_without_audit``, so reading a summary writes no audit event.
+
+    Args:
+        server_name: The backend's server name.
+        server_path: The backend's registered path.
+        tool_list: The backend document's ``tool_list`` (None counts as empty).
+        user_context: The authenticated caller.
+        emit_audit: True on the tools route, False on a read projection.
+
+    Returns:
+        The allowed tool names.
+    """
+    if emit_audit:
+        tool_list = filter_tools_for_user(
+            server_name,
+            tool_list,
+            user_context,
+            endpoint="virtual_server_tools",
+            server_path=server_path,
+        )
+    names: set[str] = set()
+    for tool in tool_list or []:
+        name = tool.get("name") if isinstance(tool, dict) else None
+        if not isinstance(name, str) or not name:
+            continue
+        if emit_audit or tool_visible_without_audit(
+            server_name, name, user_context, server_path=server_path
+        ):
+            names.add(name)
+    return names
 
 
 def _linked_inactive_version_mismatch(
@@ -468,7 +521,9 @@ class VirtualServerService:
         A mapping is kept only when ``_resolve_tool_list`` resolves it for this
         caller, so every read of a virtual server agrees with its tools route:
         backend server access, tool scopes, required scope overrides, version
-        pins, security blocks and app-only tools all apply.
+        pins, security blocks and app-only tools all apply. This is a read
+        projection: it writes no tool-filter audit event, and a ``view_all``
+        holder also sees tools guarded by scope overrides.
 
         Args:
             config: The stored configuration.
@@ -478,7 +533,9 @@ class VirtualServerService:
         Returns:
             The visible mappings, in their stored order.
         """
-        resolved = await self._resolve_tool_list(config, user_context, cache=cache)
+        resolved = await self._resolve_tool_list(
+            config, user_context, read_projection=True, cache=cache
+        )
         names = {tool.name for tool in resolved}
         return [m for m in config.tool_mappings if _get_effective_tool_name(m) in names]
 
@@ -569,6 +626,8 @@ class VirtualServerService:
         self,
         path: str,
         user_context: dict | None = None,
+        *,
+        read_projection: bool = False,
     ) -> list[ResolvedTool]:
         """Resolve all tools for a virtual server, filtered to the caller.
 
@@ -581,6 +640,10 @@ class VirtualServerService:
             user_context: Authenticated caller's context. When ``None`` the
                 caller is treated as unauthenticated and NO tools are returned
                 (fail closed).
+            read_projection: True for a summary read such as search: no
+                tool-filter audit event, and a ``view_all`` holder also sees
+                tools guarded by scope overrides. The tools route leaves it
+                False.
 
         Returns:
             List of resolved tools the caller is authorized to see.
@@ -589,7 +652,7 @@ class VirtualServerService:
         if not config:
             raise VirtualServerNotFoundError(path)
 
-        return await self._resolve_tool_list(config, user_context)
+        return await self._resolve_tool_list(config, user_context, read_projection=read_projection)
 
     async def rate_virtual_server(
         self,
@@ -788,6 +851,7 @@ class VirtualServerService:
         config: VirtualServerConfig,
         user_context: dict | None = None,
         *,
+        read_projection: bool = False,
         cache: _ToolResolutionCache | None = None,
     ) -> list[ResolvedTool]:
         """Resolve tool mappings to full tool metadata, filtered to the caller.
@@ -814,6 +878,10 @@ class VirtualServerService:
             user_context: Authenticated caller's context. When ``None`` the
                 caller is treated as unauthenticated and NO tools are returned
                 (fail closed).
+            read_projection: True for list, detail and search. Layer 2 then
+                writes no tool-filter audit event, and layer 3 lets a
+                ``view_all`` holder see scope-guarded tools. False (the
+                default) for the tools route, which keeps both as they were.
             cache: Reads shared across one request, or None for a fresh one.
 
         Returns:
@@ -838,8 +906,8 @@ class VirtualServerService:
         for override in config.tool_scope_overrides:
             scope_overrides[override.tool_alias] = override.required_scopes
 
-        # Cache the per-backend visible-tool-name set so filter_tools_for_user
-        # runs once per fetched backend doc rather than once per mapping.
+        # Cache the per-backend visible-tool-name set so the tool filter runs
+        # once per fetched backend doc rather than once per mapping.
         allowed_names_cache: dict[str, set[str]] = {}
 
         for mapping in config.tool_mappings:
@@ -904,19 +972,13 @@ class VirtualServerService:
             # tools in that set. filter_tools_for_user fails closed (empty
             # allowlist -> no tools) and passes through admin / wildcard.
             if doc_key not in allowed_names_cache:
-                filtered = filter_tools_for_user(
+                allowed_names_cache[doc_key] = _allowed_tool_names(
                     server_name,
+                    server_path,
                     server_info.get("tool_list", []),
                     user_context,
-                    endpoint="virtual_server_tools",
-                    server_path=server_path,
+                    emit_audit=not read_projection,
                 )
-                allowed_names: set[str] = set()
-                for tool in filtered:
-                    name = tool.get("name") if isinstance(tool, dict) else None
-                    if isinstance(name, str) and name:
-                        allowed_names.add(name)
-                allowed_names_cache[doc_key] = allowed_names
             if mapping.tool_name not in allowed_names_cache[doc_key]:
                 logger.debug(
                     "Dropping virtual tool '%s' from backend %s: not in caller's tool allowlist",
@@ -955,7 +1017,11 @@ class VirtualServerService:
             # Layer 3: per-tool required scopes, matching the Lua data plane's
             # request-time drop. A scope-guarded tool the caller cannot reach at
             # runtime is not disclosed at discovery time either. Fails closed.
-            if not _caller_has_required_scopes(user_context, tool_scopes):
+            # The one exception: a read projection shows it to a view_all
+            # holder, who still cannot call it through the gateway.
+            if not _caller_has_required_scopes(
+                user_context, tool_scopes, honor_view_all=read_projection
+            ):
                 logger.debug(
                     "Dropping virtual tool '%s': caller lacks required scopes %s",
                     effective_name,

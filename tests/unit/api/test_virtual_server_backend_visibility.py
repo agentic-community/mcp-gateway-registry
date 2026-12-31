@@ -8,13 +8,23 @@ reach, and the list and detail routes cover the same mappings.
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from registry.api.virtual_server_routes import (
+    create_virtual_server,
+    delete_virtual_server,
     get_virtual_server,
+    get_virtual_server_tools,
     list_virtual_servers,
+    toggle_virtual_server,
+    update_virtual_server,
 )
 from registry.schemas.virtual_server_models import (
+    CreateVirtualServerRequest,
+    ToggleVirtualServerRequest,
     ToolMapping,
+    ToolScopeOverride,
+    UpdateVirtualServerRequest,
     VirtualServerConfig,
 )
 from registry.services.virtual_server_service import VirtualServerService
@@ -120,3 +130,87 @@ async def test_detail_gives_the_admin_group_every_mapping(service):
     config = await get_virtual_server(user_context=caller, vs_path="bundle")
 
     assert len(config.tool_mappings) == 2
+
+
+VIEWER: dict = {
+    "username": "viewer",
+    "is_admin": False,
+    "groups": [],
+    "scopes": [],
+    "accessible_servers": [],
+    "accessible_tools": {},
+    "ui_permissions": {"view_all": ["all"]},
+}
+
+
+def _guarded_config() -> VirtualServerConfig:
+    """The bundle, with its /hidden tool behind a scope the viewer lacks."""
+    return _config().model_copy(
+        update={
+            "tool_scope_overrides": [
+                ToolScopeOverride(tool_alias="list_tables", required_scopes=["dba"])
+            ]
+        }
+    )
+
+
+@pytest.fixture
+def guarded_service(service):
+    service._repo.list_all.return_value = [_guarded_config()]
+    service._repo.get.return_value = _guarded_config()
+    return service
+
+
+@pytest.mark.asyncio
+async def test_list_gives_view_all_every_mapping(guarded_service):
+    response = await list_virtual_servers(user_context=VIEWER)
+
+    summary = response["virtual_servers"][0]
+    assert (summary["tool_count"], summary["backend_count"]) == (2, 2)
+
+
+@pytest.mark.asyncio
+async def test_detail_gives_view_all_every_mapping(guarded_service):
+    config = await get_virtual_server(user_context=VIEWER, vs_path="bundle")
+
+    assert [m.tool_name for m in config.tool_mappings] == ["search", "list_tables"]
+    assert [o.tool_alias for o in config.tool_scope_overrides] == ["list_tables"]
+
+
+@pytest.mark.asyncio
+async def test_tools_route_gives_view_all_no_scope_guarded_tool(guarded_service):
+    """Unchanged: the tools route drops a scope-guarded tool for a view_all holder."""
+    response = await get_virtual_server_tools(user_context=VIEWER, vs_path="bundle")
+
+    assert [t["name"] for t in response["tools"]] == ["search"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["create", "update", "delete", "toggle"])
+async def test_view_all_gets_no_write(guarded_service, route):
+    request = AsyncMock()
+    with pytest.raises(HTTPException) as exc_info:
+        if route == "create":
+            await create_virtual_server(
+                http_request=request,
+                request=CreateVirtualServerRequest(server_name="x", tool_mappings=[]),
+                user_context=VIEWER,
+            )
+        elif route == "update":
+            await update_virtual_server(
+                http_request=request,
+                request=UpdateVirtualServerRequest(description="x"),
+                user_context=VIEWER,
+                vs_path="bundle",
+            )
+        elif route == "delete":
+            await delete_virtual_server(http_request=request, user_context=VIEWER, vs_path="bundle")
+        else:
+            await toggle_virtual_server(
+                http_request=request,
+                request=ToggleVirtualServerRequest(enabled=False),
+                user_context=VIEWER,
+                vs_path="bundle",
+            )
+
+    assert exc_info.value.status_code == 403
