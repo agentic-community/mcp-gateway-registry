@@ -83,6 +83,14 @@ def _marker() -> str:
     return server_module.settings.auth_server_nginx_marker_secret
 
 
+def _agent_route(agent_path: str) -> dict[str, str]:
+    """The agent headers a current shared /validate block sends."""
+    return {
+        "X-Registered-Agent-Path": agent_path,
+        "X-Validate-Agent-Binding-Secret": _marker(),
+    }
+
+
 class TestCanonicalRequestPath:
     """_canonical_request_path returns the $uri nginx routed on."""
 
@@ -247,6 +255,43 @@ class TestResolveA2AAgentPath:
                 server_module._resolve_a2a_agent_path(_url("/agent/travel/"), "/travel")
 
 
+class TestRegistrationMarkers:
+    """Each marker vouches only for the headers the templates that send it set or clear."""
+
+    @staticmethod
+    def _registration(headers: dict[str, str]) -> dict[str, str]:
+        request = type("R", (), {"headers": headers})()
+        return server_module._nginx_registration(request)
+
+    def test_binding_marker_does_not_vouch_for_the_agent_header(self):
+        registration = self._registration(
+            {
+                "X-Registered-Server-Path": "/jira",
+                "X-Registered-Agent-Path": "/lob1",
+                "X-Validate-Binding-Secret": _marker(),
+            }
+        )
+        assert registration["registered_path"] == "/jira"
+        assert registration["agent_path"] == ""
+
+    def test_agent_marker_does_not_vouch_for_the_mcp_headers(self):
+        registration = self._registration(
+            {"X-Registered-Server-Path": "/jira", **_agent_route("/lob1")}
+        )
+        assert registration["registered_path"] == ""
+        assert registration["agent_path"] == "/lob1"
+
+    def test_no_configured_marker_trusts_nothing(self):
+        headers = {"X-Registered-Agent-Path": "/lob1", "X-Validate-Agent-Binding-Secret": ""}
+        with patch.object(server_module.settings, "auth_server_nginx_marker_secret", ""):
+            assert self._registration(headers)["agent_path"] == ""
+
+    def test_agent_headers_are_stripped_on_egress(self):
+        routing = server_module._GATEWAY_ROUTING_HEADERS
+        assert "x-registered-agent-path" in routing
+        assert "x-validate-agent-binding-secret" in routing
+
+
 def _call_validate(mock_cognito_provider, scope_repo, url, extra_headers=None):
     """Call /validate with a valid user token and the invoke check denying."""
     check = AsyncMock(return_value=False)
@@ -284,7 +329,7 @@ class TestValidateEnforcesAgentInvoke:
             mock_cognito_provider,
             mock_scope_repository_with_data,
             _url(path),
-            {"X-Registered-Agent-Path": "/payroll-agent", "X-Validate-Binding-Secret": _marker()},
+            _agent_route("/payroll-agent"),
         )
         assert response.status_code == 403
         check.assert_awaited_once()
@@ -305,8 +350,7 @@ class TestValidateEnforcesAgentInvoke:
                 headers={
                     "X-Authorization": "Bearer test-token",
                     "X-Original-URL": _url("/agent/travel/v1/message:send"),
-                    "X-Registered-Agent-Path": "/travel",
-                    "X-Validate-Binding-Secret": _marker(),
+                    **_agent_route("/travel"),
                 },
             )
         assert response.status_code == 200
@@ -319,7 +363,7 @@ class TestValidateEnforcesAgentInvoke:
             mock_cognito_provider,
             mock_scope_repository_with_data,
             _url("/agent/payroll-agent/"),
-            {"X-Registered-Agent-Path": "/travel", "X-Validate-Binding-Secret": _marker()},
+            _agent_route("/travel"),
         )
         assert response.status_code == 403
         check.assert_not_awaited()
@@ -329,10 +373,10 @@ class TestValidateEnforcesAgentInvoke:
     def test_client_copy_of_agent_route_is_ignored(
         self, binding, mock_cognito_provider, mock_scope_repository_with_data
     ):
-        """Without the binding marker the header is a client's own and is ignored."""
+        """Without the agent binding marker the header is a client's own and is ignored."""
         extra = {"X-Registered-Agent-Path": "/travel"}
         if binding is not None:
-            extra["X-Validate-Binding-Secret"] = binding
+            extra["X-Validate-Agent-Binding-Secret"] = binding
         response, check = _call_validate(
             mock_cognito_provider,
             mock_scope_repository_with_data,
@@ -341,6 +385,36 @@ class TestValidateEnforcesAgentInvoke:
         )
         assert response.status_code == 403
         assert check.await_args.args[0] == "/payroll-agent"
+
+    def test_agent_route_behind_an_older_template_comes_from_the_url(
+        self, mock_cognito_provider, mock_scope_repository_with_data
+    ):
+        """Templates from 1.33.0 to 1.41.x send X-Validate-Binding-Secret but pass a
+        client-supplied X-Registered-Agent-Path through. That marker alone does not
+        make the agent header trusted, so the agent comes from the canonical path."""
+        response, check = _call_validate(
+            mock_cognito_provider,
+            mock_scope_repository_with_data,
+            _url("/agent/lob1/travel/v1/message:send"),
+            {"X-Registered-Agent-Path": "/lob1", "X-Validate-Binding-Secret": _marker()},
+        )
+        assert response.status_code == 403
+        check.assert_awaited_once()
+        assert check.await_args.args[0] == "/lob1/travel/v1/message:send"
+
+    def test_agent_route_with_the_agent_marker_is_honored(
+        self, mock_cognito_provider, mock_scope_repository_with_data
+    ):
+        """A current template sends the agent marker, so the asserted agent is used."""
+        response, check = _call_validate(
+            mock_cognito_provider,
+            mock_scope_repository_with_data,
+            _url("/agent/lob1/travel/v1/message:send"),
+            _agent_route("/lob1/travel"),
+        )
+        assert response.status_code == 403
+        check.assert_awaited_once()
+        assert check.await_args.args[0] == "/lob1/travel"
 
     def test_nginx_route_ignores_authorization_fallback(
         self, mock_cognito_provider, mock_scope_repository_with_data
@@ -371,7 +445,7 @@ class TestValidateEnforcesAgentInvoke:
             mock_cognito_provider,
             mock_scope_repository_with_data,
             "http://gw?x/api/..%2fagent/payroll-agent/",
-            {"X-Registered-Agent-Path": "/payroll-agent", "X-Validate-Binding-Secret": _marker()},
+            _agent_route("/payroll-agent"),
         )
         assert response.status_code == 403
         assert check.await_args.args[0] == "/payroll-agent"

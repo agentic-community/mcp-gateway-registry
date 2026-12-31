@@ -1191,6 +1191,9 @@ class TestGenerateVirtualBackendLocations:
 
         assert "proxy_set_header X-Validate-Binding-Secret" in block
         assert 'proxy_set_header X-Registered-Agent-Path "";' in block
+        # The agent marker is cleared too, so /validate never reads an agent
+        # header on this hop.
+        assert 'proxy_set_header X-Validate-Agent-Binding-Secret "";' in block
 
     @pytest.mark.asyncio
     async def test_backend_auth_capture_fits_large_validate_response(self, mock_server_repository):

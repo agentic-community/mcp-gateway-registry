@@ -7220,6 +7220,8 @@ class TestForwardHeadersRoutingHeaderStrip:
             "X-Resolved-Version",
             "X-Virtual-Original-URL",
             "X-Validate-Binding-Secret",
+            "X-Registered-Agent-Path",
+            "X-Validate-Agent-Binding-Secret",
             "x-virtual-original-url",
         ],
     )
@@ -7243,10 +7245,17 @@ class TestForwardHeadersRoutingHeaderStrip:
         assert set(k.lower() for k in out) == {"authorization"}
 
     def test_matches_the_registration_header_map(self):
-        """A header added to _NGINX_REGISTRATION_HEADERS is stripped without a second edit."""
-        from auth_server.server import _GATEWAY_ROUTING_HEADERS, _NGINX_REGISTRATION_HEADERS
+        """A header added to a registration header map is stripped without a second edit."""
+        from auth_server.server import (
+            _GATEWAY_ROUTING_HEADERS,
+            _NGINX_AGENT_REGISTRATION_HEADERS,
+            _NGINX_REGISTRATION_HEADERS,
+        )
 
         assert {h.lower() for h in _NGINX_REGISTRATION_HEADERS.values()} <= _GATEWAY_ROUTING_HEADERS
+        assert {
+            h.lower() for h in _NGINX_AGENT_REGISTRATION_HEADERS.values()
+        } <= _GATEWAY_ROUTING_HEADERS
 
 
 class TestForwardHeadersInternalTokenStrip:

@@ -965,6 +965,7 @@ sanitizer that isn't called) is equivalent to no check.
   never set (`X-Validate-Binding-Secret`) -- and treat them as absent otherwise.
   The existing marker proves "came through nginx", not "came through this
   version of the template".
+  A header added to the template later needs its own new marker header name, since templates that already send the existing marker pass a client's copy of the new header through (`X-Registered-Agent-Path` is read only with `X-Validate-Agent-Binding-Secret`).
 - **Every internal token `/validate` mints needs the nginx marker, not just its
   routing header.** `X-Resolved-Upstream`, `X-Resolved-Generic-Upstream` and
   `X-Registry-Api-Auth` choose which token `/validate` mints, and each is a plain

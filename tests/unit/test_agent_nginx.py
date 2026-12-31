@@ -745,6 +745,20 @@ class TestTemplatesForwardAgentRoute:
                     template.name
                 )
 
+    def test_every_validate_block_force_sets_the_agent_marker(self):
+        """auth_server reads X-Registered-Agent-Path only with this marker, which no
+        template from before the agent header sends."""
+        for template in self._templates():
+            text = template.read_text()
+            blocks = text.split("location = /validate {")[1:]
+            assert blocks, template.name
+            for block in blocks:
+                body = block.split("\n    }", 1)[0]
+                assert (
+                    'proxy_set_header X-Validate-Agent-Binding-Secret "{{NGINX_MARKER_SECRET}}";'
+                    in body
+                ), template.name
+
     def test_variable_has_an_http_scope_default_and_no_server_scope_set(self):
         import re
 
