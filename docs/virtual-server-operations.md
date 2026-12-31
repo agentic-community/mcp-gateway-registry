@@ -243,6 +243,8 @@ uv run python api/registry_management.py \
 
 Virtual servers support fine-grained access control through scopes. A virtual server is configured in scope definitions like a regular MCP server, using its path (e.g., `/virtual/scoped-tools`) as the server identifier. Callers also need a grant for each backing server the virtual server maps: a backing server the caller lacks is omitted from that caller's lists, and calling its tools returns 403. A caller who lacks the grant for every backing server gets an empty list from `tools/list`, `prompts/list`, `resources/list` and `resources/templates/list`, not an error.
 
+The registry's REST reads follow the same rule. For a non-admin, `GET /api/virtual-servers`, `GET /api/virtual-servers/{path}` and the virtual-server hits of `POST /api/search/semantic` show only the mappings, backends and tool counts that the caller's own tools route (`GET /api/virtual-servers/{path}/tools`) resolves; a holder of the read-only `view_all` permission also sees the mappings guarded by scope overrides.
+
 For comprehensive documentation on how access control works, see [Virtual MCP Server Access Control](scopes.md#virtual-mcp-server-access-control) in the Fine-Grained Access Control documentation.
 
 See [Scope-Based Access Control Example](../cli/examples/virtual-server-scoped-example.json) for a virtual server configuration with scopes.

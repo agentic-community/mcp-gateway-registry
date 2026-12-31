@@ -415,6 +415,8 @@ Response example:
 | Private | Visible only to the owner |
 | Group | Visible to specified groups |
 
+Every `/api/skills/{path}` route open to non-admins answers 404 for a skill the caller cannot read, with the same body as a skill that does not exist. A caller who can see a skill but not change it still gets 403 from its write routes (update, delete, toggle, upstream headers and resource refresh).
+
 ### Set Visibility
 
 For visibility update endpoints, see [api/openapi.json](../api/openapi.json). Visibility options are:
