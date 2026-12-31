@@ -1041,6 +1041,7 @@ auth-server overlap short (for example `maxSurge: 1`, `maxUnavailable: 0`).
 - **An older nginx cannot assert registrations.** Registration headers (`X-Registered-*`, `X-Resolved-Version`,
   `X-Virtual-Original-URL`) are honored only when a current template also sends `X-Validate-Binding-Secret`; behind an
   older nginx they are ignored, so a client cannot forge a virtual-server binding during the window.
+  `X-Registered-Agent-Path` is read only when the template also sends `X-Validate-Agent-Binding-Secret`, which templates before 1.42.0 never send.
 - **Expect intermittent 401s on some routes until every auth-server replica is new:** nested and federated
   registrations (`/peer/remote`), virtual-server backend routes, and pinned direct versions. They are bound by their
   full path, route mode and version only once both sides are upgraded.

@@ -2904,8 +2904,8 @@ class NginxConfigService:
         proxy_set_header X-Virtual-Original-URL $scheme://$host$request_uri;
         proxy_set_header X-Registered-Server-Path "{safe_backend_path}";
         proxy_set_header X-Registered-Route-Mode "virtual";
-        # Not an agent route. Cleared because this location sends the binding
-        # marker, which makes /validate read the registration headers.
+        # Not an agent route. Cleared, and the agent marker below is cleared
+        # too, so /validate never reads a client's copy on this hop.
         proxy_set_header X-Registered-Agent-Path "";
         proxy_set_header X-Resolved-Version $resolved_version;
         proxy_set_header X-Original-URI {{{{ROOT_PATH}}}}{safe_backend_path}/mcp;
@@ -2913,6 +2913,9 @@ class NginxConfigService:
         proxy_set_header X-Resolved-Upstream $backend_url;
         proxy_set_header X-Validate-Source-Secret "{self._sanitize_for_nginx_set(settings.auth_server_nginx_marker_secret)}";
         proxy_set_header X-Validate-Binding-Secret "{self._sanitize_for_nginx_set(settings.auth_server_nginx_marker_secret)}";
+        # Not an agent route: the agent marker is cleared, so /validate never
+        # reads X-Registered-Agent-Path on this hop.
+        proxy_set_header X-Validate-Agent-Binding-Secret "";
         proxy_set_header X-Mcp-Connector-Binding "";
         proxy_set_header X-Mcp-Connector-URL "";
         proxy_set_header X-Body $http_x_body;

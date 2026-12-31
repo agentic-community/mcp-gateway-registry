@@ -1004,39 +1004,99 @@ def _registered_proxy_url_matches(
     return path == base_path or path.startswith(f"{base_path}/")
 
 
-# Header carrying the marker secret that ONLY current nginx templates (the shared
-# /validate blocks and generated /_vs_auth_* locations) force-set. Older templates
-# force-set X-Validate-Source-Secret but neither set nor clear the registration
-# headers below, so behind an older nginx a client's own copies reach /validate.
+# Each marker header below vouches for one fixed set of registration headers: a
+# template that sends the marker also sets or clears every header in its set, so
+# /validate never sees a client's own copy. Older templates send a marker without
+# knowing about headers added to its set later, and pass the client's copy of
+# such a header through. So a registration header added later needs its OWN new
+# marker header name, sent only by templates that set or clear it. Never add a
+# header to an existing set.
+#
+# Header carrying the marker secret that the shared /validate blocks and the
+# generated /_vs_auth_* locations force-set since 1.33.0. Templates older than
+# that force-set X-Validate-Source-Secret but neither set nor clear the
+# registration headers below, so behind such an nginx a client's copies reach
+# /validate.
 NGINX_BINDING_SECRET_HEADER = "X-Validate-Binding-Secret"  # nosec B105 - header name, not a secret  # pragma: allowlist secret
 _NGINX_REGISTRATION_HEADERS: dict[str, str] = {
     "registered_path": "X-Registered-Server-Path",
     "route_mode": "X-Registered-Route-Mode",
     "resolved_version": "X-Resolved-Version",
     "virtual_original_url": "X-Virtual-Original-URL",
+}
+
+# Header carrying the marker secret that only templates which also set or clear
+# X-Registered-Agent-Path force-set (the shared /validate blocks). Templates from
+# 1.33.0 to 1.41.x send NGINX_BINDING_SECRET_HEADER but pass a client-supplied
+# X-Registered-Agent-Path through, so the agent header needs this marker.
+NGINX_AGENT_BINDING_SECRET_HEADER = "X-Validate-Agent-Binding-Secret"  # nosec B105 - header name, not a secret  # pragma: allowlist secret
+_NGINX_AGENT_REGISTRATION_HEADERS: dict[str, str] = {
     # Set only by a generated A2A agent location (card and JSON-RPC): the
     # registered path of the agent whose location nginx selected.
     "agent_path": "X-Registered-Agent-Path",
 }
 
 
+def _marker_header_matches(
+    request: "Request",
+    marker_header: str,
+) -> bool:
+    """True when ``marker_header`` carries the configured nginx marker secret.
+
+    Args:
+        request: The /validate request.
+        marker_header: The marker header name to check.
+
+    Returns:
+        False when no marker is configured or the header is missing or differs.
+    """
+    marker = settings.auth_server_nginx_marker_secret
+    if not marker:
+        return False
+    return secrets.compare_digest(request.headers.get(marker_header, ""), marker)
+
+
+def _trusted_header_values(
+    request: "Request",
+    marker_header: str,
+    headers: dict[str, str],
+) -> dict[str, str]:
+    """Read ``headers`` when ``marker_header`` matches, else return ``""`` for each.
+
+    Args:
+        request: The /validate request.
+        marker_header: The marker header that vouches for ``headers``.
+        headers: Map of result key to header name.
+
+    Returns:
+        Map of result key to the header value, or to ``""`` when not trusted.
+    """
+    trusted = _marker_header_matches(request, marker_header)
+    return {
+        key: (request.headers.get(header, "") if trusted else "") for key, header in headers.items()
+    }
+
+
 def _nginx_registration(request: "Request") -> dict[str, str]:
     """The registration headers a CURRENT nginx template asserted on /validate.
 
-    Every value is honored only when ``NGINX_BINDING_SECRET_HEADER`` carries the
-    marker secret; otherwise every value is ``""`` (an older nginx, a direct
-    :8888 caller, or no marker configured), which is the pre-binding behavior.
-    Reading these headers anywhere else would trust client-forged copies during
-    an auth-server-first rollout or a registry rollback.
+    The MCP registration headers are honored only when
+    ``NGINX_BINDING_SECRET_HEADER`` carries the marker secret, and the agent
+    header only when ``NGINX_AGENT_BINDING_SECRET_HEADER`` does. Otherwise each
+    value is ``""`` (an older nginx, a direct :8888 caller, or no marker
+    configured), which is the behavior before that header existed. Reading these
+    headers anywhere else would trust a client's own copy during an
+    auth-server-first rollout or a registry rollback.
     """
-    marker = settings.auth_server_nginx_marker_secret
-    trusted = bool(marker) and secrets.compare_digest(
-        request.headers.get(NGINX_BINDING_SECRET_HEADER, ""), marker
+    registration = _trusted_header_values(
+        request, NGINX_BINDING_SECRET_HEADER, _NGINX_REGISTRATION_HEADERS
     )
-    return {
-        key: (request.headers.get(header, "") if trusted else "")
-        for key, header in _NGINX_REGISTRATION_HEADERS.items()
-    }
+    registration.update(
+        _trusted_header_values(
+            request, NGINX_AGENT_BINDING_SECRET_HEADER, _NGINX_AGENT_REGISTRATION_HEADERS
+        )
+    )
+    return registration
 
 
 # A marker mismatch (for example during a rotation where only one service has the
@@ -4274,7 +4334,7 @@ def _resolve_a2a_agent_path(
     """Return the agent a request must be authorized to invoke, or None.
 
     When nginx selected a generated agent location, it says so in
-    ``X-Registered-Agent-Path`` (read only with the binding marker; see
+    ``X-Registered-Agent-Path`` (read only with the agent binding marker; see
     ``_nginx_registration``). The caller then needs ``invoke_agent`` on that
     agent, including for a sub-path of its route (``/agent/x/v1/message:send``),
     which nginx sends to the same backend. The canonical URL is also expected to
@@ -8986,7 +9046,8 @@ _INTERNAL_HOP_TOKEN_HEADERS: frozenset[str] = frozenset(
 # they are stripped on every egress hop like the internal tokens.
 _GATEWAY_ROUTING_HEADERS: frozenset[str] = frozenset(
     {name.lower() for name in _NGINX_REGISTRATION_HEADERS.values()}
-    | {NGINX_BINDING_SECRET_HEADER.lower()}
+    | {name.lower() for name in _NGINX_AGENT_REGISTRATION_HEADERS.values()}
+    | {NGINX_BINDING_SECRET_HEADER.lower(), NGINX_AGENT_BINDING_SECRET_HEADER.lower()}
 )
 
 
