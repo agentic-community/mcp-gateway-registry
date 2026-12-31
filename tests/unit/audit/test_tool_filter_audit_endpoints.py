@@ -18,6 +18,19 @@ from registry.auth.tool_filter import filter_tools_for_user
 REPO_ROOT: Path = Path(__file__).resolve().parents[3]
 SOURCE_DIRS: tuple[str, ...] = ("registry", "auth_server", "servers")
 ENDPOINT_LABEL_PATTERN: re.Pattern[str] = re.compile(r'\bendpoint="([a-z_]+)"')
+# Directories under SOURCE_DIRS that hold installed dependencies, not shipped
+# source: a server's local virtualenv carries third-party code with its own
+# endpoint="..." keywords (authlib uses endpoint="token").
+NON_SOURCE_DIR_NAMES: frozenset[str] = frozenset(
+    {".venv", "venv", "site-packages", "node_modules", "__pycache__"}
+)
+
+
+def _is_shipped_source(
+    path: Path,
+) -> bool:
+    """Return True unless the file sits inside a dependency directory."""
+    return not NON_SOURCE_DIR_NAMES.intersection(path.parts)
 
 
 def _accepted_endpoints() -> set[str]:
@@ -34,6 +47,8 @@ def _labels_in_source() -> set[str]:
     labels: set[str] = set()
     for source_dir in SOURCE_DIRS:
         for path in (REPO_ROOT / source_dir).rglob("*.py"):
+            if not _is_shipped_source(path.relative_to(REPO_ROOT)):
+                continue
             labels.update(ENDPOINT_LABEL_PATTERN.findall(path.read_text(encoding="utf-8")))
     return labels
 
