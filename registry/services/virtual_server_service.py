@@ -7,8 +7,13 @@ regeneration for virtual servers that aggregate tools from multiple backends.
 
 import logging
 import re
+from dataclasses import (
+    dataclass,
+    field,
+)
 from datetime import UTC, datetime
 from typing import (
+    Any,
     Optional,
 )
 
@@ -202,6 +207,21 @@ def _is_linked_inactive_version(
         reason,
     )
     return False
+
+
+@dataclass
+class _ToolResolutionCache:
+    """Repository reads shared by every virtual server one request resolves.
+
+    ``GET /api/virtual-servers`` resolves each listed virtual server, and many
+    of them map tools from the same backends. Keeping each backend document
+    and blocked-tool set here means each is read once per request rather than
+    once per mapping. Create one per request and never keep it longer, so a
+    later request sees fresh documents.
+    """
+
+    server_docs: dict[str, dict[str, Any] | None] = field(default_factory=dict)
+    blocked_tools: dict[str, set[str]] = field(default_factory=dict)
 
 
 class VirtualServerService:
@@ -441,6 +461,7 @@ class VirtualServerService:
         self,
         config: VirtualServerConfig,
         user_context: dict | None,
+        cache: _ToolResolutionCache | None = None,
     ) -> list[ToolMapping]:
         """Return the tool mappings this caller may see, as the tools route resolves them.
 
@@ -452,11 +473,12 @@ class VirtualServerService:
         Args:
             config: The stored configuration.
             user_context: The authenticated caller, or None (sees nothing).
+            cache: Reads shared across one request, or None for a fresh one.
 
         Returns:
             The visible mappings, in their stored order.
         """
-        resolved = await self._resolve_tool_list(config, user_context)
+        resolved = await self._resolve_tool_list(config, user_context, cache=cache)
         names = {tool.name for tool in resolved}
         return [m for m in config.tool_mappings if _get_effective_tool_name(m) in names]
 
@@ -490,6 +512,7 @@ class VirtualServerService:
         user_context: dict | None,
         *,
         full_access: bool = False,
+        cache: _ToolResolutionCache | None = None,
     ) -> VirtualServerInfo:
         """Return a virtual server's summary counting only what the caller may see.
 
@@ -502,14 +525,45 @@ class VirtualServerService:
             user_context: The authenticated caller, or None (sees nothing).
             full_access: True for a caller who manages virtual servers; the
                 summary then covers every mapping.
+            cache: Reads shared across one request, or None for a fresh one.
 
         Returns:
             The caller's summary.
         """
         if full_access:
             return self._config_to_info(config)
-        kept = await self.visible_mappings(config, user_context)
+        kept = await self.visible_mappings(config, user_context, cache=cache)
         return self._config_to_info(config.model_copy(update={"tool_mappings": kept}))
+
+    async def summaries_for_caller(
+        self,
+        configs: list[VirtualServerConfig],
+        user_context: dict | None,
+        *,
+        full_access: bool = False,
+    ) -> list[VirtualServerInfo]:
+        """Return each virtual server's summary for this caller, as the list route needs.
+
+        Same result as calling :meth:`summary_for_caller` once per config, but
+        every call shares one per-request cache, so each backend document and
+        blocked-tool set is read once however many mappings name it.
+
+        Args:
+            configs: The stored configurations the caller may list.
+            user_context: The authenticated caller, or None (sees nothing).
+            full_access: True for a caller who manages virtual servers.
+
+        Returns:
+            One summary per config, in the same order.
+        """
+        cache = _ToolResolutionCache()
+        summaries: list[VirtualServerInfo] = []
+        for config in configs:
+            summary = await self.summary_for_caller(
+                config, user_context, full_access=full_access, cache=cache
+            )
+            summaries.append(summary)
+        return summaries
 
     async def resolve_tools(
         self,
@@ -707,10 +761,34 @@ class VirtualServerService:
                 + ". Use aliases to resolve conflicts."
             )
 
+    async def _cached_server_doc(
+        self,
+        path: str,
+        cache: _ToolResolutionCache,
+    ) -> dict[str, Any] | None:
+        """Read a server document once per request (see ``_ToolResolutionCache``)."""
+        if path not in cache.server_docs:
+            cache.server_docs[path] = await self._server_repo.get(path)
+        return cache.server_docs[path]
+
+    async def _cached_blocked_tools(
+        self,
+        server_path: str,
+        cache: _ToolResolutionCache,
+    ) -> set[str]:
+        """Read a backend's blocked tool names once per request."""
+        if server_path not in cache.blocked_tools:
+            cache.blocked_tools[server_path] = await self._server_repo.get_blocked_tools(
+                server_path
+            )
+        return cache.blocked_tools[server_path]
+
     async def _resolve_tool_list(
         self,
         config: VirtualServerConfig,
         user_context: dict | None = None,
+        *,
+        cache: _ToolResolutionCache | None = None,
     ) -> list[ResolvedTool]:
         """Resolve tool mappings to full tool metadata, filtered to the caller.
 
@@ -736,11 +814,14 @@ class VirtualServerService:
             user_context: Authenticated caller's context. When ``None`` the
                 caller is treated as unauthenticated and NO tools are returned
                 (fail closed).
+            cache: Reads shared across one request, or None for a fresh one.
 
         Returns:
             List of ResolvedTool the caller is authorized to see.
         """
         resolved: list[ResolvedTool] = []
+        if cache is None:
+            cache = _ToolResolutionCache()
 
         # Fail closed: without a caller context the access dimension is unknown,
         # so we must not disclose any backend's tool metadata. Every real request
@@ -760,7 +841,6 @@ class VirtualServerService:
         # Cache the per-backend visible-tool-name set so filter_tools_for_user
         # runs once per fetched backend doc rather than once per mapping.
         allowed_names_cache: dict[str, set[str]] = {}
-        blocked_by_backend: dict[str, set[str]] = {}
 
         for mapping in config.tool_mappings:
             effective_name = _get_effective_tool_name(mapping)
@@ -768,12 +848,12 @@ class VirtualServerService:
             # Resolve metadata from the selected version, but authorize and
             # check blocks under the active server's canonical path.
             requested_path = mapping.backend_server_path
-            requested = await self._server_repo.get(requested_path)
+            requested = await self._cached_server_doc(requested_path, cache)
             if not isinstance(requested, dict) or not requested:
                 continue
             server_path = requested.get("active_version_id") or requested_path
             active = (
-                await self._server_repo.get(server_path)
+                await self._cached_server_doc(server_path, cache)
                 if server_path != requested_path
                 else requested
             )
@@ -794,7 +874,7 @@ class VirtualServerService:
             if mapping.backend_version and server_path == requested_path:
                 if mapping.backend_version != active.get("version"):
                     doc_key = make_version_id(server_path, mapping.backend_version)
-                    selected = await self._server_repo.get(doc_key)
+                    selected = await self._cached_server_doc(doc_key, cache)
                     if not isinstance(selected, dict) or not _is_linked_inactive_version(
                         active, selected, server_path, mapping.backend_version
                     ):
@@ -847,11 +927,7 @@ class VirtualServerService:
 
             # The alias is only a display name; overrides belong to the
             # original tool on its own backend. Fail closed on read errors.
-            if server_path not in blocked_by_backend:
-                blocked_by_backend[server_path] = await self._server_repo.get_blocked_tools(
-                    server_path
-                )
-            if mapping.tool_name in blocked_by_backend[server_path]:
+            if mapping.tool_name in await self._cached_blocked_tools(server_path, cache):
                 continue
 
             # Find tool in backend's tool list

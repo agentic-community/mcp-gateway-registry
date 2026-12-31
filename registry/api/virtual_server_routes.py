@@ -247,10 +247,9 @@ async def list_virtual_servers(
     # Each summary counts and lists only the mappings the tools route resolves
     # for this caller. Admins manage virtual servers and see every mapping.
     full_access = _is_virtual_server_admin(user_context)
-    summaries = [
-        await service.summary_for_caller(c, user_context, full_access=full_access)
-        for c in filtered_configs
-    ]
+    summaries = await service.summaries_for_caller(
+        filtered_configs, user_context, full_access=full_access
+    )
     return {
         "virtual_servers": [s.model_dump(mode="json") for s in summaries],
         "total_count": len(summaries),
