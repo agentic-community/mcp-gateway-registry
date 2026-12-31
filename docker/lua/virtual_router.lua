@@ -405,7 +405,7 @@ local function _authorize_backend(backend_location, request_body)
 end
 
 local function _validate_protocol_version(val)
-    if type(val) == "string" and val:match("^%d%d%d%d%-%d%d%-%d%d$") then
+    if type(val) == "string" and SUPPORTED_PROTOCOL_VERSIONS[val] then
         return val
     end
     return nil
@@ -479,9 +479,6 @@ local function _initialize_backend(backend_location, allow_pre_consent)
     end
 
     local protocol_version = _validate_protocol_version(data.result.protocolVersion)
-    if type(protocol_version) ~= "string" or protocol_version == "" then
-        protocol_version = nil
-    end
     return session_id, true, false, false, protocol_version
 end
 

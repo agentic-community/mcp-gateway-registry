@@ -13,6 +13,8 @@ from motor.motor_asyncio import AsyncIOMotorCollection
 from pymongo import ASCENDING
 from pymongo.errors import DuplicateKeyError
 
+from registry.schemas.backend_session_models import PROTOCOL_VERSION_PATTERN
+
 from ..interfaces import BackendSessionRepositoryBase
 from .client import get_collection_name, get_documentdb_client
 
@@ -140,7 +142,11 @@ class DocumentDBBackendSessionRepository(BackendSessionRepositoryBase):
         if result:
             session_id = result.get("backend_session_id")
             raw_pv = result.get("protocol_version")
-            protocol_version = raw_pv if isinstance(raw_pv, str) and raw_pv else None
+            protocol_version = (
+                raw_pv
+                if isinstance(raw_pv, str) and PROTOCOL_VERSION_PATTERN.fullmatch(raw_pv)
+                else None
+            )
             stateless = result.get("stateless", False)
             if (stateless is True and session_id is None) or (
                 stateless is False and isinstance(session_id, str) and session_id
