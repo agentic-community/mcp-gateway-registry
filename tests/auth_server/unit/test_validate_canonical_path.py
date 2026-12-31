@@ -154,18 +154,18 @@ class TestClassifiersReadCanonicalPath:
                 == "/travel"
             )
 
-    def test_rate_limit_target_uses_the_canonical_agent(self):
-        url = _url("/api/..%2fagent/payroll-agent/")
-        assert server_module._classify_rate_limit_target(url, None) == (
-            "a2a_agent",
-            "/payroll-agent",
-        )
-
-    def test_rate_limit_target_prefers_the_authorized_agent(self):
-        url = _url("/agent/travel/v1/message:send")
-        assert server_module._classify_rate_limit_target(url, None, "/travel") == (
+    def test_rate_limit_target_is_the_authorized_agent(self):
+        assert server_module._classify_rate_limit_target(None, "/travel") == (
             "a2a_agent",
             "/travel",
+        )
+
+    def test_rate_limit_target_for_mcp_server_under_agent_prefix(self):
+        """The resolver returned no agent for an MCP route under /agent/, so the
+        limit counts against the MCP server, not an agent parsed from the URL."""
+        assert server_module._classify_rate_limit_target("agent/tools", None) == (
+            "mcp_server",
+            "agent/tools",
         )
 
     @pytest.mark.parametrize(
@@ -471,6 +471,34 @@ class TestValidateEnforcesAgentInvoke:
         agent_check.assert_not_awaited()
         server_check.assert_awaited()
         assert server_check.await_args.args[0] == "agent/payroll-agent/tools"
+
+    def test_mcp_server_under_agent_prefix_is_rate_limited_as_that_server(
+        self, mock_cognito_provider, mock_scope_repository_with_data
+    ):
+        """The limit counts against the MCP server /validate authorized, not an
+        agent parsed again from the /agent/... URL."""
+        limiter = AsyncMock()
+        limiter.check = AsyncMock(return_value=type("D", (), {"allowed": True})())
+        with (
+            patch("auth_server.server.validate_server_tool_access", AsyncMock(return_value=True)),
+            patch("rate_limiting_config.RATE_LIMITING_ENABLED", True),
+            patch("rate_limiting_config.get_rate_limiter", return_value=limiter),
+        ):
+            response, _ = _call_validate(
+                mock_cognito_provider,
+                mock_scope_repository_with_data,
+                _url("/agent/payroll-agent/tools/mcp"),
+                {
+                    "X-Registered-Server-Path": "/agent/payroll-agent/tools",
+                    "X-Registered-Route-Mode": "direct",
+                    "X-Resolved-Upstream": "https://backend.example.com/mcp",
+                    "X-Validate-Binding-Secret": _marker(),
+                },
+            )
+        assert response.status_code == 200, response.text
+        limiter.check.assert_awaited_once()
+        assert limiter.check.await_args.kwargs["target_entity_type"] == "mcp_server"
+        assert limiter.check.await_args.kwargs["target_name"] == "agent/payroll-agent/tools"
 
     def test_registry_api_call_is_unchanged(
         self, mock_cognito_provider, mock_scope_repository_with_data
