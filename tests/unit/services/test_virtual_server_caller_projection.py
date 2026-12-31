@@ -62,6 +62,7 @@ def _config() -> VirtualServerConfig:
 def service():
     server_repo = AsyncMock()
     server_repo.get.side_effect = lambda path: BACKENDS.get(path)
+    server_repo.get_blocked_tools.return_value = set()
     with (
         patch(
             "registry.services.virtual_server_service.get_virtual_server_repository",
@@ -137,3 +138,56 @@ class TestSummaryForCaller:
         summary = await service.summary_for_caller(_config(), ADMIN, full_access=True)
 
         assert (summary.tool_count, summary.backend_count) == (3, 2)
+
+
+def _configs_sharing_backends(
+    count: int,
+) -> list[VirtualServerConfig]:
+    """``count`` virtual servers that each map the same tools from the same two backends."""
+    configs = []
+    for index in range(count):
+        config = _config()
+        configs.append(
+            config.model_copy(
+                update={"path": f"/virtual/bundle-{index}", "server_name": f"bundle-{index}"}
+            )
+        )
+    return configs
+
+
+@pytest.mark.asyncio
+class TestListReadsEachBackendOnce:
+    """One list request reads each backend once, however many mappings name it."""
+
+    async def test_server_reads_are_per_distinct_backend(self, service):
+        caller = _caller(["public", "hidden"], scopes=["ops", "dba"])
+
+        await service.summaries_for_caller(_configs_sharing_backends(5), caller)
+
+        # 5 virtual servers x 3 mappings over 2 distinct backends.
+        assert service._server_repo.get.await_count == 2
+        assert service._server_repo.get_blocked_tools.await_count == 2
+
+    async def test_shared_reads_give_the_same_summaries(self, service):
+        caller = _caller(["public"], tools={"public": {"search", "archive"}}, scopes=["ops"])
+        configs = _configs_sharing_backends(3)
+
+        shared = await service.summaries_for_caller(configs, caller)
+        one_by_one = [await service.summary_for_caller(c, caller) for c in configs]
+
+        assert shared == one_by_one
+
+    async def test_a_blocked_tool_stays_hidden_on_every_listed_server(self, service):
+        service._server_repo.get_blocked_tools.side_effect = lambda path: (
+            {"search"} if path == "/public" else set()
+        )
+        caller = _caller(["public"], scopes=["ops"])
+
+        summaries = await service.summaries_for_caller(_configs_sharing_backends(3), caller)
+
+        assert [s.tool_count for s in summaries] == [1, 1, 1]
+
+    async def test_full_access_reads_no_backend(self, service):
+        await service.summaries_for_caller(_configs_sharing_backends(3), ADMIN, full_access=True)
+
+        service._server_repo.get.assert_not_awaited()
