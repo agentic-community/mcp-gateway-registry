@@ -312,6 +312,21 @@ resource "aws_docdb_cluster_parameter_group" "registry" {
 #
 # DocumentDB Cluster
 #
+# For a forced replacement, rotate both resources in the same apply:
+# terraform apply -replace='aws_docdb_cluster.registry[0]' -replace='random_id.documentdb_final_snapshot[0]'
+# If the current name already belongs to a retained snapshot, apply the suffix
+# replacement alone before deleting or replacing the cluster.
+resource "random_id" "documentdb_final_snapshot" {
+  count       = local.is_aws_documentdb ? 1 : 0
+  byte_length = 8
+
+  keepers = {
+    cluster_identifier = "${var.name}-registry"
+    master_username    = var.documentdb_admin_username
+    kms_key_id         = aws_kms_key.documentdb[0].arn
+  }
+}
+
 resource "aws_docdb_cluster" "registry" {
   count = local.is_aws_documentdb ? 1 : 0
 
@@ -335,7 +350,7 @@ resource "aws_docdb_cluster" "registry" {
   preferred_backup_window      = "02:00-04:00"
   preferred_maintenance_window = "sun:04:00-sun:05:00"
   skip_final_snapshot          = false
-  final_snapshot_identifier    = "${var.name}-registry-final-snapshot"
+  final_snapshot_identifier    = "${var.name}-registry-final-snapshot-${random_id.documentdb_final_snapshot[0].hex}"
 
   # Encryption
   storage_encrypted = true
