@@ -144,7 +144,6 @@ class TestThrottlePassthrough:
             with pytest.raises(HTTPException) as exc_info:
                 await _enforce_rate_limit(
                     {"username": "alice", "is_admin": False},
-                    "https://gw.example.com/mcpgw/mcp",
                     "mcpgw",
                 )
 
@@ -164,17 +163,15 @@ class TestClassifyTarget:
         """A plain MCP server path classifies as mcp_server."""
         from auth_server.server import _classify_rate_limit_target
 
-        entity_type, name = _classify_rate_limit_target("https://gw.example.com/mcpgw/mcp", "mcpgw")
+        entity_type, name = _classify_rate_limit_target("mcpgw")
         assert entity_type == "mcp_server"
         assert name == "mcpgw"
 
     def test_a2a_agent_target(self):
-        """An /agent/ path classifies as a2a_agent with the agent path."""
+        """The agent /validate authorized classifies as a2a_agent."""
         from auth_server.server import _classify_rate_limit_target
 
-        entity_type, name = _classify_rate_limit_target(
-            "https://gw.example.com/agent/booking-agent/", "booking-agent"
-        )
+        entity_type, name = _classify_rate_limit_target("booking-agent", "/booking-agent")
         assert entity_type == "a2a_agent"
         assert name == "/booking-agent"
 
@@ -182,6 +179,6 @@ class TestClassifyTarget:
         """A request with neither an agent path nor a server name yields (None, None)."""
         from auth_server.server import _classify_rate_limit_target
 
-        entity_type, name = _classify_rate_limit_target(None, None)
+        entity_type, name = _classify_rate_limit_target(None)
         assert entity_type is None
         assert name is None

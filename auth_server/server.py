@@ -2718,14 +2718,13 @@ def parse_server_and_tool_from_url(original_url: str) -> tuple[str | None, str |
 
 
 def _classify_rate_limit_target(
-    original_url: str | None,
     server_name: str | None,
     a2a_agent_path: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Classify the request target into a (entity_type, name) pair for Limit B.
 
-    v1 recognizes two coarse target kinds from the request path:
-    - A2A agent requests (``{root}/agent/{path}/...``) -> ("a2a_agent", agent_path).
+    v1 recognizes two coarse target kinds:
+    - A2A agent requests -> ("a2a_agent", agent_path).
     - MCP server requests -> ("mcp_server", server_name).
 
     Fine-grained tool/skill targets are a later phase (they need the JSON-RPC
@@ -2733,12 +2732,13 @@ def _classify_rate_limit_target(
     is neither, so the caller simply skips the target gate.
 
     ``a2a_agent_path`` is the agent ``/validate`` already authorized (see
-    ``_resolve_a2a_agent_path``). When given it is used instead of parsing the URL, so the
-    limit counts against the same agent the invoke check used.
+    ``_resolve_a2a_agent_path``), or None when it decided the request is not an
+    agent call. The URL is not parsed again here: an MCP server registered under
+    ``/agent/`` is an MCP request, and the limit counts against the same agent
+    or server the authorization check used.
     """
-    agent_path = a2a_agent_path or _get_a2a_agent_path(original_url)
-    if agent_path:
-        return "a2a_agent", agent_path
+    if a2a_agent_path:
+        return "a2a_agent", a2a_agent_path
     if server_name:
         return "mcp_server", server_name
     return None, None
@@ -2804,7 +2804,6 @@ def _resolve_rate_limit_caller(
 
 async def _enforce_rate_limit(
     validation_result: dict,
-    original_url: str | None,
     server_name: str | None,
     a2a_agent_path: str | None = None,
 ) -> None:
@@ -2840,9 +2839,7 @@ async def _enforce_rate_limit(
     if not username and not client_id:
         return
 
-    target_entity_type, target_name = _classify_rate_limit_target(
-        original_url, server_name, a2a_agent_path
-    )
+    target_entity_type, target_name = _classify_rate_limit_target(server_name, a2a_agent_path)
 
     # Scope: rate limiting applies to DATA-PLANE calls only (an MCP server or A2A
     # agent target). Control-plane /api/* requests have no classified target, so
@@ -5977,7 +5974,7 @@ async def _validate_request(request: Request):
         # Rate limiting (issue #295): enforced AFTER authorization, keyed on the
         # validated-token identity. No-op unless RATE_LIMITING_ENABLED. Raises 429
         # on limit exceeded, which the outer 4xx handler re-raises as-is.
-        await _enforce_rate_limit(validation_result, original_url, server_name, a2a_agent_path)
+        await _enforce_rate_limit(validation_result, server_name, a2a_agent_path)
 
         # Prepare JSON response data
         response_data = {
