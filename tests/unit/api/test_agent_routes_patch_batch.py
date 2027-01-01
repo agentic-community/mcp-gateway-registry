@@ -316,6 +316,23 @@ class _PatchMocks:
 
 
 @pytest.mark.unit
+class TestPatchAgentProxyStreaming:
+    """proxy_streaming is patchable like the other gateway-proxy opt-in fields."""
+
+    @pytest.mark.parametrize("field", ["proxy_streaming", "proxyStreaming"])
+    def test_patch_saves_proxy_streaming(self, client, field):
+        from contextlib import ExitStack
+
+        mocks = _PatchMocks(_agent())
+        with ExitStack() as stack:
+            mocks.start(stack)
+            response = client.patch("/agents/existing", json={field: True})
+
+        assert response.status_code == 200
+        assert mocks.saved["proxy_streaming"] is True
+
+
+@pytest.mark.unit
 class TestPatchAgentMetadata:
     """metadata is merged per RFC 7396 onto the stored metadata."""
 
