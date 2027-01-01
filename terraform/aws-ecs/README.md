@@ -1442,6 +1442,32 @@ Terraform destroy may fail due to:
 - **ECS Cluster Capacity Providers**: Clusters with active capacity providers cannot be deleted
 - **Secrets Manager Secrets**: Deleted secrets are scheduled for deletion (7-30 days) and block recreation with the same name
 
+### DocumentDB final snapshot
+
+Deleting the registry DocumentDB cluster keeps a final snapshot named `<name>-registry-final-snapshot-<suffix>`. `random_id.documentdb_final_snapshot` generates the 16-character hexadecimal suffix and stores it in Terraform state, so the name stays the same across plans. A full destroy removes the random resource, and the next deployment gets a new name, even though AWS keeps the earlier snapshot. The suffix also changes when `name`, `documentdb_admin_username` or the DocumentDB KMS key changes, because each of those replaces the cluster.
+
+A deployment created before the suffix existed uses `<name>-registry-final-snapshot`. Its first `terraform apply` with this version adds the suffix in place, without replacing the cluster. Apply once before the next destroy, so Terraform stores the new name.
+
+To replace the cluster for any other reason, rotate the suffix in the same apply:
+
+```bash
+terraform apply \
+  -replace='aws_docdb_cluster.registry[0]' \
+  -replace='random_id.documentdb_final_snapshot[0]'
+```
+
+Replacing only the cluster keeps the current suffix, so the new cluster's final snapshot would reuse the old snapshot's name, and that deletion fails with `DBClusterSnapshotAlreadyExistsFault`. If a retained snapshot already has the current name, rotate the suffix on its own before deleting or replacing the cluster:
+
+```bash
+terraform apply -replace='random_id.documentdb_final_snapshot[0]'
+```
+
+To see the name the next deletion will use:
+
+```bash
+terraform state show 'aws_docdb_cluster.registry[0]' | grep final_snapshot_identifier
+```
+
 **Note:** ECR repositories are intentionally NOT deleted by the pre-destroy cleanup script. Container images are preserved to avoid expensive rebuilds when redeploying. See the "ECR Repository Cleanup (Optional)" section below for manual deletion commands.
 
 ### Manual Cleanup Commands
