@@ -20,6 +20,24 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
+from caller_auth import (
+    MissingCallerTokenError,
+    caller_bearer_token,
+    caller_registry_headers,
+    forwarded_host_headers,
+    validate_bearer_token,
+)
+from connections import (
+    AVAILABLE_SERVERS_PATH,
+    CONNECTIONS_APP_URI,
+    CONNECTIONS_PATH,
+    connection_rows,
+    connections_app_html,
+    connections_summary,
+    disconnect_path,
+    is_reachable_oauth_server,
+    per_user_oauth_servers,
+)
 from fastmcp import Context, FastMCP
 from http_pool import (
     DEFAULT_KEYCLOAK_INTERNAL_URL,
@@ -126,12 +144,21 @@ MAX_WITHHELD_ITEMS: int = 5
 LIST_PAGE_LIMIT: int = 2000
 
 # MCP tool annotations (https://modelcontextprotocol.io/specification/2025-11-25/server/tools).
-# Every tool here only reads from the registry: none changes a record, calling
-# one twice has the same effect, and none reaches past the registry itself.
-# Clients use these hints to decide whether to ask a person before a call.
+# Every tool but disconnect_connection only reads from the registry: none
+# changes a record, calling one twice has the same effect, and none reaches
+# past the registry itself. Clients use these hints to decide whether to ask a
+# person before a call.
 READ_ONLY_TOOL_ANNOTATIONS: dict[str, bool] = {
     "readOnlyHint": True,
     "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": False,
+}
+# disconnect_connection deletes the caller's own stored sign-in for one
+# server. Repeating it has no further effect.
+DISCONNECT_TOOL_ANNOTATIONS: dict[str, bool] = {
+    "readOnlyHint": False,
+    "destructiveHint": True,
     "idempotentHint": True,
     "openWorldHint": False,
 }
@@ -382,7 +409,7 @@ mcp = FastMCP(
     ),
     auth=_auth_provider,
     lifespan=_lifespan,
-    # Pages skills/list. It also pages tools/list, which has eight tools.
+    # Pages skills/list (and tools/list).
     list_page_size=SKILLS_LIST_PAGE_SIZE if MCPGW_SKILLS_EXTENSION_ENABLED else None,
 )
 
@@ -706,15 +733,115 @@ async def _get_registry_headers(ctx: Context | None) -> dict[str, str]:
         token = _extract_bearer_token(ctx)
         headers = {"X-Authorization": f"Bearer {token}"}
 
-    if REGISTRY_EXTERNAL_URL:
-        from urllib.parse import urlparse
-
-        parsed = urlparse(REGISTRY_EXTERNAL_URL)
-        if parsed.hostname:
-            headers["X-Forwarded-Host"] = parsed.netloc
-            headers["X-Forwarded-Proto"] = parsed.scheme or "https"
+    headers.update(forwarded_host_headers(REGISTRY_EXTERNAL_URL))
 
     return headers
+
+
+def _resolve_caller_token(
+    ctx: Context | None,
+) -> str:
+    """Return the calling user's bearer token for per-user registry routes.
+
+    When FastMCP's OAuthProxy is enabled, the inbound Authorization header holds
+    a proxy reference JWT while FastMCP stores the authenticated upstream IdP
+    token on the request. Read that resolved token and fail closed if absent.
+    Under gateway passthrough, read the inbound HTTP headers directly.
+    """
+    if _auth_provider is not None:
+        from fastmcp.server.dependencies import get_access_token
+
+        access_token = get_access_token()
+        token = getattr(access_token, "token", None)
+        if not isinstance(token, str):
+            raise MissingCallerTokenError(
+                "The registry call needs an authenticated upstream caller token"
+            )
+        return validate_bearer_token(token)
+    return caller_bearer_token(ctx)
+
+
+def _caller_headers_for_request(
+    ctx: Context | None,
+) -> dict[str, str]:
+    """Build caller-only registry headers once per logical tool operation."""
+    return caller_registry_headers(_resolve_caller_token(ctx), REGISTRY_EXTERNAL_URL)
+
+
+async def _caller_registry_json(
+    headers: dict[str, str],
+    method: str,
+    path: str,
+    *,
+    timeout: float = 30.0,
+) -> Any:
+    """Send one registry request with caller-only headers and return its JSON body.
+
+    Routes that answer for whoever is signed in (the caller's egress
+    connections) must not use _get_registry_headers, which prefers the static
+    API token or the M2M token.
+
+    Raises:
+        ValueError: The registry returned a non-JSON body or blocked destination.
+        httpx.HTTPStatusError: The registry answered with an error status.
+        httpx.HTTPError: The registry could not be reached.
+    """
+    base_url = REGISTRY_URL.rstrip("/")
+    response = await request_with_reconnect(
+        shared_async_client(),
+        method,
+        f"{base_url}{path}",
+        headers=headers,
+        timeout=timeout,
+        on_reset=_registry_conn_reset,
+    )
+    response.raise_for_status()
+    try:
+        return response.json()
+    except ValueError as e:
+        raise ValueError("Registry returned a non-JSON response") from e
+
+
+def _connections_error_message(
+    exc: Exception,
+    operation: str,
+) -> str:
+    """Log one Connections tool failure and return its safe public error message."""
+    if isinstance(exc, ValueError):
+        logger.error("%s validation error: %s", operation, exc)
+        return str(exc)
+    if isinstance(exc, httpx.HTTPStatusError):
+        status_code = exc.response.status_code
+        logger.error("%s registry error: %s", operation, status_code)
+        if status_code == 404:
+            return "Per-user OAuth connections are not enabled on this registry (HTTP 404)"
+        return f"Registry API error: {status_code}"
+    if isinstance(exc, httpx.HTTPError):
+        logger.error("%s registry unreachable: %s", operation, type(exc).__name__)
+        return "Registry unreachable"
+    raise exc
+
+
+async def _list_caller_connections(
+    ctx: Context | None,
+) -> list[dict[str, Any]]:
+    """Return the caller's per-user OAuth servers joined with their vault entries.
+
+    Raises:
+        ValueError: No caller token, or the registry sent an unexpected body.
+        httpx.HTTPError: A registry request failed.
+    """
+    headers = _caller_headers_for_request(ctx)
+    results = await asyncio.gather(
+        _caller_registry_json(headers, "GET", AVAILABLE_SERVERS_PATH),
+        _caller_registry_json(headers, "GET", CONNECTIONS_PATH),
+        return_exceptions=True,
+    )
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+    available, connections = results
+    return connection_rows(per_user_oauth_servers(available), connections)
 
 
 @mcp.tool(title="List MCP servers", annotations=READ_ONLY_TOOL_ANNOTATIONS)
@@ -1654,6 +1781,100 @@ async def healthcheck(ctx: Context | None = None) -> dict[str, Any]:
             "error": str(e),
             "status": "failed",
         }
+
+
+@mcp.resource(
+    CONNECTIONS_APP_URI,
+    name="connections-app",
+    title="Connections",
+    description="Per-user OAuth connection status and sign-in for this gateway.",
+)
+def connections_app() -> str:
+    """Serve the Connections MCP App (text/html;profile=mcp-app)."""
+    return connections_app_html()
+
+
+@mcp.tool(
+    title="Manage per-user OAuth connections",
+    annotations=READ_ONLY_TOOL_ANNOTATIONS,
+    app={"resourceUri": CONNECTIONS_APP_URI},
+)
+@track_tool()
+async def manage_connections(ctx: Context | None = None) -> dict[str, Any]:
+    """
+    Show which per-user OAuth servers on this gateway the user has connected,
+    and let them connect or disconnect each one.
+
+    Use this when the user asks which servers need sign-in, when a tool result
+    says an account must be connected first, or when a server's tools are
+    missing because the user has not signed in to it yet. Clients that support
+    MCP Apps show an interactive panel. Other clients get a status line and a
+    sign-in link per server. Sign-in itself happens in the user's browser.
+
+    Returns:
+        Dictionary with connections (one entry per per-user OAuth server:
+        server_path, server_name, provider, status, scopes, expires_at,
+        last_refreshed_at, connect_url), summary, and status. Each connection
+        status is connected, needs_reconnect, or not_connected.
+    """
+    logger.info("manage_connections called")
+    try:
+        rows = await _list_caller_connections(ctx)
+    except (ValueError, httpx.HTTPError) as e:
+        return {
+            "connections": [],
+            "error": _connections_error_message(e, "manage_connections"),
+            "status": "failed",
+        }
+    logger.info("manage_connections: %d per-user OAuth servers", len(rows))
+    return {"connections": rows, "summary": connections_summary(rows), "status": "success"}
+
+
+@mcp.tool(
+    title="Disconnect a per-user OAuth connection",
+    annotations=DISCONNECT_TOOL_ANNOTATIONS,
+    app={"resourceUri": CONNECTIONS_APP_URI, "visibility": ["app"]},
+)
+@track_tool()
+async def disconnect_connection(
+    provider: str,
+    server_path: str,
+    ctx: Context | None = None,
+) -> dict[str, Any]:
+    """
+    Remove the user's own stored sign-in for one per-user OAuth server. The
+    Connections App calls this after the user confirms in the panel.
+
+    Args:
+        provider: The server's provider, as listed by manage_connections.
+        server_path: The server path, as listed by manage_connections (e.g. "/atlassian").
+
+    Returns:
+        Dictionary with status "revoked" on success, or "failed" with an error.
+    """
+    try:
+        delete_path = disconnect_path(provider, server_path)
+    except ValueError as e:
+        raw_path = server_path[:MAX_LOGGED_INPUT_LEN] if isinstance(server_path, str) else ""
+        logger.info("disconnect_connection rejected server_path=%r: %s", raw_path, e)
+        return {"error": str(e), "status": "failed"}
+
+    logger.info("disconnect_connection called: server_path=%r", server_path)
+    try:
+        headers = _caller_headers_for_request(ctx)
+        available = await _caller_registry_json(headers, "GET", AVAILABLE_SERVERS_PATH)
+        if not is_reachable_oauth_server(available, provider, server_path):
+            raise ValueError(f"{server_path} is not a per-user OAuth server you can reach")
+        deleted = await _caller_registry_json(headers, "DELETE", delete_path)
+        if not isinstance(deleted, dict) or deleted.get("status") != "revoked":
+            raise ValueError("Registry returned an unexpected disconnect response")
+    except (ValueError, httpx.HTTPError) as e:
+        return {
+            "error": _connections_error_message(e, "disconnect_connection"),
+            "status": "failed",
+        }
+    logger.info("disconnect_connection revoked: server_path=%r", server_path)
+    return {"provider": provider, "server_path": server_path, "status": "revoked"}
 
 
 if __name__ == "__main__":

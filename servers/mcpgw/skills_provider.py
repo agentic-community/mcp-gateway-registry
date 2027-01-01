@@ -22,9 +22,13 @@ import hashlib
 import logging
 import re
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
+from caller_auth import (
+    MissingCallerTokenError,
+    caller_bearer_token,
+    caller_registry_headers,
+)
 from fastmcp import Context
 from fastmcp.exceptions import ResourceError
 from fastmcp.server.dependencies import get_context
@@ -61,26 +65,13 @@ def _bearer_from_request(
 ) -> str:
     """Return the caller's bearer token, reading X-Authorization first.
 
-    The auth server's /validate authenticates X-Authorization before
-    Authorization, so reading them in the same order lists skills for the
-    credential the gateway authorized.
-
     Raises:
         ResourceError: The request carries no bearer token.
     """
-    request = None
     try:
-        request = ctx.request_context.request if ctx.request_context else None
-    except (AttributeError, RuntimeError, ValueError):
-        request = None
-    headers = getattr(request, "headers", None)
-    if headers is None:
-        raise ResourceError("Skills need an authenticated HTTP request")
-    for name in ("x-authorization", "authorization"):
-        value = headers.get(name)
-        if value and value.lower().startswith("bearer ") and value[7:].strip():
-            return value[7:].strip()
-    raise ResourceError("Skills need a bearer token in X-Authorization or Authorization")
+        return caller_bearer_token(ctx)
+    except MissingCallerTokenError as e:
+        raise ResourceError(f"Skills unavailable: {e}") from e
 
 
 def _caller_registry_headers(
@@ -88,13 +79,7 @@ def _caller_registry_headers(
     external_url: str,
 ) -> dict[str, str]:
     """Registry headers that carry only the caller's own bearer token."""
-    headers = {"X-Authorization": f"Bearer {_bearer_from_request(ctx)}"}
-    if external_url:
-        parsed = urlparse(external_url)
-        if parsed.hostname:
-            headers["X-Forwarded-Host"] = parsed.netloc
-            headers["X-Forwarded-Proto"] = parsed.scheme or "https"
-    return headers
+    return caller_registry_headers(_bearer_from_request(ctx), external_url)
 
 
 def _manifest_from_entry(
