@@ -16,7 +16,14 @@ if [[ "${DOCUMENTDB_HOST}" == *"docdb-elastic.amazonaws.com"* ]]; then
 elif [[ "${DOCUMENTDB_HOST}" == *"docdb.amazonaws.com"* ]]; then
     echo "Detected regular DocumentDB cluster"
     echo "Downloading regular DocumentDB CA bundle..."
-    CA_BUNDLE_URL="https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem"
+    # The commercial "global" bundle carries no GovCloud roots.
+    DOCDB_REGION="${DOCUMENTDB_HOST%.docdb.amazonaws.com}"
+    DOCDB_REGION="${DOCDB_REGION##*.}"
+    if [[ "${DOCDB_REGION}" == us-gov-* ]]; then
+        CA_BUNDLE_URL="https://truststore.pki.${DOCDB_REGION}.rds.amazonaws.com/${DOCDB_REGION}/${DOCDB_REGION}-bundle.pem"
+    else
+        CA_BUNDLE_URL="https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem"
+    fi
     CA_BUNDLE_PATH="/app/certs/global-bundle.pem"
     if [ ! -f "$CA_BUNDLE_PATH" ]; then
         curl -fsSL "$CA_BUNDLE_URL" -o "$CA_BUNDLE_PATH"

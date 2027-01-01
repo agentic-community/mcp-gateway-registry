@@ -33,13 +33,17 @@ def generate_token(
     """
     try:
         # Construct the Cognito domain
+        # GovCloud serves the hosted UI only at auth-fips; custom domains do not exist there.
+        auth_host = "auth-fips" if region.startswith("us-gov-") else "auth"
         if domain:
             # Use custom domain if provided
-            cognito_domain = f"https://{domain}.auth.{region}.amazoncognito.com"
+            cognito_domain = f"https://{domain}.{auth_host}.{region}.amazoncognito.com"
         else:
             # Otherwise use user pool ID without underscores (standard format)
             user_pool_id_wo_underscore = user_pool_id.replace("_", "")
-            cognito_domain = f"https://{user_pool_id_wo_underscore}.auth.{region}.amazoncognito.com"
+            cognito_domain = (
+                f"https://{user_pool_id_wo_underscore}.{auth_host}.{region}.amazoncognito.com"
+            )
 
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
 
