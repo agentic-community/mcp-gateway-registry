@@ -60,16 +60,19 @@ def _client(service: Any, user_context: dict[str, Any]):
     scanner = MagicMock()
     scanner.get_scan_summaries = AsyncMock(return_value={})
 
-    with (
-        patch("registry.api.skill_routes.get_skill_service", return_value=service),
-        patch("registry.services.skill_scanner.skill_scanner_service", scanner),
-        patch("registry.health.service.health_service", MagicMock()),
-        patch("registry.core.nginx_service.nginx_service", MagicMock()),
-    ):
-        client = TestClient(app, cookies={"mcp_gateway_session": "test-session"})
-        yield client
-
-    app.dependency_overrides.clear()
+    # gen.close() raises GeneratorExit at the yield, so the override is removed
+    # in finally rather than after the with block.
+    try:
+        with (
+            patch("registry.api.skill_routes.get_skill_service", return_value=service),
+            patch("registry.services.skill_scanner.skill_scanner_service", scanner),
+            patch("registry.health.service.health_service", MagicMock()),
+            patch("registry.core.nginx_service.nginx_service", MagicMock()),
+        ):
+            client = TestClient(app, cookies={"mcp_gateway_session": "test-session"})
+            yield client
+    finally:
+        app.dependency_overrides.clear()
 
 
 def _get_skills(service: Any, user_context: dict[str, Any], query: str = "") -> dict:
