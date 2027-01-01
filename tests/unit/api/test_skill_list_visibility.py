@@ -147,7 +147,12 @@ def _client(
     service: MagicMock,
     user_context: dict[str, Any],
 ):
-    """Yield a TestClient wired to the mock service and auth context."""
+    """Yield a TestClient wired to the mock service and auth context.
+
+    Callers end the generator with ``gen.close()``, which raises GeneratorExit at
+    the ``yield``. The override is removed in ``finally`` so it cannot leak into
+    later tests that share the app.
+    """
     from registry.auth.dependencies import nginx_proxied_auth
     from registry.main import app
 
@@ -156,19 +161,20 @@ def _client(
     scanner = MagicMock()
     scanner.get_scan_summaries = AsyncMock(return_value={})
 
-    with (
-        patch(
-            "registry.api.skill_routes.get_skill_service",
-            return_value=service,
-        ),
-        patch("registry.services.skill_scanner.skill_scanner_service", scanner),
-        patch("registry.health.service.health_service", MagicMock()),
-        patch("registry.core.nginx_service.nginx_service", MagicMock()),
-    ):
-        client = TestClient(app, cookies={"mcp_gateway_session": "test-session"})
-        yield client
-
-    app.dependency_overrides.clear()
+    try:
+        with (
+            patch(
+                "registry.api.skill_routes.get_skill_service",
+                return_value=service,
+            ),
+            patch("registry.services.skill_scanner.skill_scanner_service", scanner),
+            patch("registry.health.service.health_service", MagicMock()),
+            patch("registry.core.nginx_service.nginx_service", MagicMock()),
+        ):
+            client = TestClient(app, cookies={"mcp_gateway_session": "test-session"})
+            yield client
+    finally:
+        app.dependency_overrides.clear()
 
 
 # =============================================================================
