@@ -726,6 +726,11 @@ registry_api_token = "m3zT65wREARMVDToKosg_DgNkKqS_434hNxy3sslGPY"
 # ranking exactly. Default: true
 # search_exact_term_first_enabled = true
 
+# Search: index each model-visible MCP tool as its own search document and rank
+# tools by their own score. false finds tools only through their server's search
+# entry. Default: true
+# search_tool_documents_enabled = true
+
 # ============================================================================
 # REGISTRATION GATE / ADMISSION CONTROL (Issue #809)
 # ============================================================================

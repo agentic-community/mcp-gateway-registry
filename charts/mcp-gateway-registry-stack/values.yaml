@@ -590,6 +590,8 @@ registry:
     skillUpdateRefetchEnabled: true
     # Search: hyphenated or dotted query terms (ABCASD-S1) rank exact matches first. ON by default.
     searchExactTermFirstEnabled: true
+    # Search: index each MCP tool as its own search document. ON by default.
+    searchToolDocumentsEnabled: true
     # Registration gate / admission control (issue #809)
     registrationGateEnabled: false
     registrationGateUrl: ""
