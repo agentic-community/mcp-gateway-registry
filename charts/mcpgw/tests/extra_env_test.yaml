@@ -276,3 +276,46 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "missing required 'name' field"
+
+  - it: omits the IDE OAuth env vars by default
+    set:
+      app.secretKey: test-key
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: IDE_OAUTH_CLIENT_ID
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: IDE_OAUTH_CALLBACK_PORT
+          any: true
+
+  - it: renders the IDE OAuth client id and callback port when set
+    set:
+      app.secretKey: test-key
+      app.ideOauthClientId: my-ide-client
+      app.ideOauthCallbackPort: 8765
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: IDE_OAUTH_CLIENT_ID
+            value: my-ide-client
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: IDE_OAUTH_CALLBACK_PORT
+            value: "8765"
+
+  - it: leaves the callback port out without a client id
+    set:
+      app.secretKey: test-key
+      app.ideOauthCallbackPort: 8765
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: IDE_OAUTH_CALLBACK_PORT
+          any: true
