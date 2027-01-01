@@ -110,6 +110,16 @@ class TestSyncBaselineWithManifest:
         stored = update.await_args.args[1]["content_integrity"]
         assert {h["path"]: h["sha256"] for h in stored["file_hashes"]}["a.py"] == "1" * 64
 
+    async def test_newly_listed_files_do_not_change_drift_or_enabled_state(self):
+        card = _card(manifest_paths=["a.py", "phases/P1.md"], hashed_paths=["SKILL.md", "a.py"])
+        _, update = await self._sync(card, {"phases/P1.md": b"p"})
+        written = update.await_args.args[1]
+        assert set(written) == {"content_integrity"}
+        stored = written["content_integrity"]
+        assert {h["path"] for h in stored["file_hashes"]} == {"SKILL.md", "a.py", "phases/P1.md"}
+        assert stored["drift_detected"] is False
+        assert stored["drifted_files"] == []
+
     async def test_reports_unreachable_file(self):
         card = _card(manifest_paths=["a.py"], hashed_paths=["SKILL.md"])
         (hashed, failed), _ = await self._sync(card, {})

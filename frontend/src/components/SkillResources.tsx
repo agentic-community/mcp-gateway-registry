@@ -626,12 +626,7 @@ function SkillResourcesInner({
       </div>
 
       <p className="text-xs text-fg-muted mb-3">
-        Download all bundles classified resources only — files outside{' '}
-        <code className="px-1 py-0.5 rounded bg-surface-muted text-fg">references/</code>,{' '}
-        <code className="px-1 py-0.5 rounded bg-surface-muted text-fg">scripts/</code>,{' '}
-        <code className="px-1 py-0.5 rounded bg-surface-muted text-fg">agents/</code>, and{' '}
-        <code className="px-1 py-0.5 rounded bg-surface-muted text-fg">assets/</code> are not
-        included.
+        Download all bundles SKILL.md and the files listed below.
       </p>
 
       {/* aria-live region for screen-reader announcements (Resolution #4). */}
