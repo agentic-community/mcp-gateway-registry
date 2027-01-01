@@ -101,3 +101,54 @@ class TestWWWAuthenticateMiddleware:
         header = response.headers["www-authenticate"]
         embedded = header.split('resource_metadata="', 1)[1].rsplit('"', 1)[0]
         assert embedded == RESOURCE_METADATA_URL
+
+    def test_invalid_token_error_when_bearer_presented(self):
+        """RFC 6750 §3.1: an expired or rejected bearer must get error=invalid_token."""
+        client = TestClient(_build_app())
+        response = client.get(
+            "/airegistry-tools/mcp",
+            headers={"Authorization": "Bearer expired-token"},
+        )
+
+        assert response.status_code == 401
+        challenge = response.headers["www-authenticate"]
+        assert 'error="invalid_token"' in challenge
+        assert "resource_metadata=" in challenge
+
+    def test_no_invalid_token_error_without_authorization_header(self):
+        """A 401 with no credentials must not claim invalid_token (RFC 6750 §3.1)."""
+        client = TestClient(_build_app())
+        response = client.get("/airegistry-tools/mcp")
+
+        assert response.status_code == 401
+        challenge = response.headers["www-authenticate"]
+        assert "invalid_token" not in challenge
+        assert "resource_metadata=" in challenge
+
+    def test_invalid_token_error_when_bearer_in_x_authorization(self):
+        """The auth server reads X-Authorization first; its bearer must count too."""
+        client = TestClient(_build_app())
+        response = client.get(
+            "/airegistry-tools/mcp",
+            headers={"X-Authorization": "Bearer expired-token"},
+        )
+
+        assert response.status_code == 401
+        challenge = response.headers["www-authenticate"]
+        assert 'error="invalid_token"' in challenge
+        assert "resource_metadata=" in challenge
+
+    def test_invalid_token_error_when_bearer_in_either_header(self):
+        """A non-bearer X-Authorization must not hide a bearer in Authorization."""
+        client = TestClient(_build_app())
+        response = client.get(
+            "/airegistry-tools/mcp",
+            headers={
+                "X-Authorization": "Basic abc",
+                "Authorization": "Bearer expired-token",
+            },
+        )
+
+        assert response.status_code == 401
+        challenge = response.headers["www-authenticate"]
+        assert 'error="invalid_token"' in challenge

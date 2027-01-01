@@ -27,6 +27,19 @@ logger = logging.getLogger(__name__)
 _MCP_PATH_PATTERN = re.compile(r"^/[^/]+/mcp(/.*)?$|^/oauth/(token|authorize)$")
 
 
+def _bearer_presented(request: Request) -> bool:
+    """True when the caller presented a Bearer credential.
+
+    The auth server authenticates on X-Authorization first and only then
+    falls back to Authorization, so scan in that order; a bearer in either
+    header counts as a presented credential (RFC 6750 section 3.1).
+    """
+    for name in ("x-authorization", "authorization"):
+        if request.headers.get(name, "").lower().startswith("bearer "):
+            return True
+    return False
+
+
 class WWWAuthenticateMiddleware(BaseHTTPMiddleware):
     """Add `WWW-Authenticate` to 401 responses on MCP-facing paths.
 
@@ -56,5 +69,8 @@ class WWWAuthenticateMiddleware(BaseHTTPMiddleware):
         if not _MCP_PATH_PATTERN.match(request.url.path):
             return response
 
-        response.headers["WWW-Authenticate"] = self._header_value
+        challenge = self._header_value
+        if _bearer_presented(request):
+            challenge += ', error="invalid_token"'
+        response.headers["WWW-Authenticate"] = challenge
         return response
