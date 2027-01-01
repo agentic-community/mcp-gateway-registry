@@ -126,6 +126,23 @@ def entra_forces_per_server_prm(auth_provider: str | None) -> bool:
     return (auth_provider or "").strip().lower() == "entra"
 
 
+def provider_uses_gateway_wide_audience(auth_provider: str | None) -> bool:
+    """Whether the configured IdP accepts only the gateway-wide audience.
+
+    The generic ``oidc`` provider validates every access token against
+    ``OIDC_ALLOWED_AUDIENCES`` (by default the gateway's canonical resource) and
+    never accepts a per-server audience. A per-server PRM would send an MCP
+    client to the IdP with ``resource=<server URL>``, so the IdP would either
+    refuse the unknown resource or issue a token the gateway then rejects. So
+    under ``oidc`` an ``obo_exchange`` server keeps the gateway-wide PRM: the
+    user signs in once for the gateway, and the exchange names the backend.
+
+    Read by both the registry's ``server_needs_per_server_prm`` and the
+    auth-server's ``_server_advertises_per_server_prm`` so the two cannot drift.
+    """
+    return (auth_provider or "").strip().lower() == "oidc"
+
+
 def enforce_https(
     resource_url: str,
     https_required: bool,

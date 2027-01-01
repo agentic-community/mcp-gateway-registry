@@ -1,6 +1,7 @@
 import re
 from datetime import datetime
 from typing import Any, Literal, cast
+from urllib.parse import urlparse
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -126,6 +127,33 @@ def _is_first_party_obo_audience(target: str) -> bool:
 _OBO_API_AUTHORITY_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
 _OBO_BARE_CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
+# A scope name with no resource prefix (RFC 6749 scope-token characters, minus
+# '/' and ':' so it cannot name a resource). Accepted for the generic OIDC
+# provider only, where the exchange names the target in ``resource`` or
+# ``audience`` and the exchanged token's ``aud`` is verified to be the target.
+_OBO_PLAIN_SCOPE_RE = re.compile(r"^[\x21\x23-\x2E\x30-\x39\x3B-\x5B\x5D-\x7E]+$")
+
+
+def _auth_provider() -> str:
+    """The configured auth provider name, lower-cased."""
+    from registry.core.config import settings
+
+    return (getattr(settings, "auth_provider", "") or "").lower()
+
+
+def _is_https_resource_url(target: str) -> bool:
+    """True if ``target`` is a usable RFC 8707 resource indicator.
+
+    An absolute ``https`` URL with a host, no user info, no query and no
+    fragment (RFC 8707, section 2). ``target`` must already be lower-cased.
+    """
+    if not target.startswith("https://"):
+        return False
+    parsed = urlparse(target)
+    return bool(parsed.hostname) and not (
+        parsed.username or parsed.password or parsed.query or parsed.fragment
+    )
+
 
 def _gateway_own_client_id() -> str:
     """The gateway's own IdP client id, resolved by the configured auth provider.
@@ -141,6 +169,8 @@ def _gateway_own_client_id() -> str:
         return settings.entra_client_id or ""
     if provider == "keycloak":
         return settings.keycloak_client_id or ""
+    if provider == "oidc":
+        return getattr(settings, "oidc_client_id", "") or ""
     return ""
 
 
@@ -169,6 +199,12 @@ def _gateway_own_audiences() -> set[str]:
     if registry_url:
         auds.add(registry_url)
         auds.add(registry_url.rstrip("/"))
+    # The generic OIDC provider accepts tokens for OIDC_ALLOWED_AUDIENCES; an
+    # exchange into any of them would mint another gateway credential.
+    if _auth_provider() == "oidc":
+        raw = getattr(settings, "oidc_allowed_audiences", "") or ""
+        for value in raw.replace(",", " ").split():
+            auds.add(value.strip().lower().rstrip("/"))
     return auds
 
 
@@ -232,6 +268,11 @@ def _is_disallowed_obo_audience(target_audience: str) -> bool:
             regardless of Entra's internal SPN-matching semantics.
          b. a bare, schemeless non-GUID client-id token (Keycloak -- e.g.
             ``outlook-mcp-client``).
+         c. with the generic OIDC provider only: an ``https://`` resource URL
+            (RFC 8707), which is how an MCP server names itself in its
+            protected resource metadata. The first-party floor in (0) still
+            applies, and the exchanged token is verified to carry exactly this
+            audience before it is forwarded.
        A BARE GUID is NOT accepted by shape -- that IS how first-party resources
        are directly addressable (Graph 00000003-..., ARM 797f4846-..., ...), and
        the set is not safely enumerable -- so a bare-GUID target must be pinned via
@@ -256,7 +297,9 @@ def _is_disallowed_obo_audience(target_audience: str) -> bool:
         return target not in allowlist
 
     # Shape allowlist (no operator allowlist). Fail closed: disallowed UNLESS the
-    # target matches one of exactly two accepted shapes.
+    # target matches one of the accepted shapes.
+    if _auth_provider() == "oidc" and target.startswith("https://"):
+        return not _is_https_resource_url(target)
     if target.startswith("api://"):
         authority = target[len("api://") :]
         # Reject a malformed/empty authority. (The api:// form of the blocked
@@ -309,6 +352,12 @@ def _obo_scope_mismatches_target(scope: str, target_audience: str) -> bool:
     validated target: the scope's resource prefix must equal target_audience (both
     normalized). This is what keeps the target check meaningful.
     """
+    stripped = scope.strip()
+    if _auth_provider() == "oidc" and _OBO_PLAIN_SCOPE_RE.match(stripped):
+        # A plain scope name carries no resource of its own: the generic OIDC
+        # exchange names the target in ``resource``/``audience`` and verifies
+        # the exchanged token's ``aud`` before forwarding it.
+        return False
     resource = _obo_scope_resource(scope).lower().rstrip("/")
     target = target_audience.strip().lower().rstrip("/")
     return bool(resource) and resource != target
@@ -352,7 +401,9 @@ def _validate_obo_egress_config(target_audience: str | None, scopes: list[str] |
             f"egress_oauth.target_audience {target!r} is not an allowed obo_exchange "
             "target. It must be an internal MCP server's own IdP audience: an "
             "'api://...' Entra App ID URI (including the 'api://<app-guid>' form) or "
-            "a bare non-GUID client-id. It must NEVER be an 'https://' host URL or a "
+            "a bare non-GUID client-id (with the generic OIDC provider, also an "
+            "'https://' resource URL with no query or fragment). Otherwise it must "
+            "NEVER be an 'https://' host URL or a "
             "bare GUID, which is how a shared first-party API (Microsoft Graph, ARM, "
             "Key Vault) is directly addressable -- a delegated token for such a "
             "resource would be exfiltrated to the server's upstream (confused deputy). "

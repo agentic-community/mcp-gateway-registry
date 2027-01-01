@@ -254,6 +254,46 @@ spec:
               value: {{ .Values.pingfederate.m2mAllowedAudiences | quote }}
             {{- end }}
             {{- end }}
+            {{- if .Values.oidc.clientSecretExistingSecret }}
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.oidc.clientSecretExistingSecret }}
+                  key: {{ .Values.oidc.clientSecretExistingSecretKey }}
+            {{- end }}
+            {{- if .Values.oidc.m2mClientSecretExistingSecret }}
+            - name: OIDC_M2M_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.oidc.m2mClientSecretExistingSecret }}
+                  key: {{ .Values.oidc.m2mClientSecretExistingSecretKey }}
+            {{- end }}
+            {{- if eq $authProviderType "oidc" }}
+            - name: OIDC_ENABLED
+              value: "true"
+            - name: OIDC_ISSUER
+              value: {{ required "oidc.issuer is required when authProvider.type is oidc" .Values.oidc.issuer | quote }}
+            - name: OIDC_CLIENT_ID
+              value: {{ required "oidc.clientId is required when authProvider.type is oidc" .Values.oidc.clientId | quote }}
+            {{- if .Values.oidc.m2mClientId }}
+            - name: OIDC_M2M_CLIENT_ID
+              value: {{ .Values.oidc.m2mClientId | quote }}
+            {{- end }}
+            {{- if .Values.oidc.allowedAudiences }}
+            - name: OIDC_ALLOWED_AUDIENCES
+              value: {{ .Values.oidc.allowedAudiences | quote }}
+            {{- end }}
+            - name: OIDC_GROUPS_CLAIM
+              value: {{ .Values.oidc.groupsClaim | default "groups" | quote }}
+            - name: OIDC_USERNAME_CLAIM
+              value: {{ .Values.oidc.usernameClaim | default "preferred_username" | quote }}
+            - name: OIDC_EMAIL_CLAIM
+              value: {{ .Values.oidc.emailClaim | default "email" | quote }}
+            - name: OIDC_SCOPES
+              value: {{ .Values.oidc.scopes | default "openid profile email" | quote }}
+            - name: OIDC_ALLOWED_ALGS
+              value: {{ .Values.oidc.allowedAlgs | default "RS256 ES256 PS256" | quote }}
+            {{- end }}
             # OTel-native metric emission (Issue #1122)
             - name: METRICS_LEGACY_HTTP_POST
               value: {{ .Values.metrics.legacyHttpPost | default false | quote }}

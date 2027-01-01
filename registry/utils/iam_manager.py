@@ -3,7 +3,7 @@ IAM Manager factory for multi-provider support.
 
 This module provides a unified interface for IAM operations across
 different identity providers (Keycloak, Entra ID, Okta, Auth0, PingFederate,
-and Amazon Cognito).
+Amazon Cognito, and read-only generic OpenID Connect).
 """
 
 import logging
@@ -15,7 +15,7 @@ from typing import (
     runtime_checkable,
 )
 
-from .iam_errors import wrap_idp_admin_error
+from .iam_errors import IdPNotFoundError, wrap_idp_admin_error
 
 # Configure logging with basicConfig
 logging.basicConfig(
@@ -835,6 +835,82 @@ class CognitoIAMManager:
         raise NotImplementedError(_COGNITO_WRITE_UNSUPPORTED)
 
 
+# Message shared by every method the generic OIDC IAM manager refuses. A generic
+# OpenID Connect IdP has no standard admin API, so the registry never changes
+# users, groups or clients there; see docs/idp/oidc.md.
+_OIDC_IAM_READ_ONLY: str = (
+    "The generic OIDC provider does not manage users, groups or clients in the "
+    "identity provider. Manage them in the IdP itself, and map its group names "
+    "to registry scopes with local-only groups. See docs/idp/oidc.md."
+)
+
+
+class OidcIAMManager:
+    """Generic OpenID Connect IAM manager (read-only, fails closed).
+
+    OpenID Connect defines no admin API, so nothing here reads or writes the
+    IdP's users or groups. Group memberships reach the registry only in the
+    user's token claim, and the registry's own scope documents (local-only
+    groups) map those names to permissions.
+
+    - ``list_groups`` returns an empty list, so the Groups tab shows the
+      registry's scope documents only.
+    - ``list_users`` raises ``NotImplementedError``. The admin safety check
+      treats that as "no user listing" and counts admins from the registry's
+      own records, as it does for PingFederate.
+    - Every write raises: nothing is ever reported as applied in the IdP.
+      ``delete_group`` and ``update_group`` raise ``IdPNotFoundError``, which
+      the group routes treat as "not in the IdP" and continue with the
+      registry-side change, since the IdP never held a registry group.
+    """
+
+    async def list_users(
+        self, search: str | None = None, max_results: int = 500, include_groups: bool = True
+    ) -> list[dict[str, Any]]:
+        raise NotImplementedError(_OIDC_IAM_READ_ONLY)
+
+    async def create_human_user(
+        self,
+        username: str,
+        email: str,
+        first_name: str,
+        last_name: str,
+        groups: list[str],
+        password: str | None = None,
+    ) -> dict[str, Any]:
+        raise NotImplementedError(_OIDC_IAM_READ_ONLY)
+
+    async def delete_user(self, username: str) -> bool:
+        raise NotImplementedError(_OIDC_IAM_READ_ONLY)
+
+    async def list_groups(self) -> list[dict[str, Any]]:
+        return []
+
+    async def create_group(self, group_name: str, description: str = "") -> dict[str, Any]:
+        raise NotImplementedError(_OIDC_IAM_READ_ONLY)
+
+    async def delete_group(self, group_name: str) -> bool:
+        raise IdPNotFoundError(_OIDC_IAM_READ_ONLY)
+
+    async def group_exists(self, group_name: str) -> bool:
+        return False
+
+    async def create_service_account(
+        self, client_id: str, groups: list[str], description: str | None = None
+    ) -> dict[str, Any]:
+        raise NotImplementedError(_OIDC_IAM_READ_ONLY)
+
+    async def update_user_groups(self, username: str, groups: list[str]) -> dict[str, Any]:
+        raise NotImplementedError(_OIDC_IAM_READ_ONLY)
+
+    async def update_group(
+        self,
+        group_name: str,
+        description: str = "",
+    ) -> dict[str, Any]:
+        raise IdPNotFoundError(_OIDC_IAM_READ_ONLY)
+
+
 def get_iam_manager() -> IAMManager:
     """
     Factory function to get the appropriate IAM manager based on AUTH_PROVIDER.
@@ -867,6 +943,10 @@ def get_iam_manager() -> IAMManager:
     elif provider == "cognito":
         logger.debug("Using Cognito IAM manager")
         return CognitoIAMManager()
+
+    elif provider == "oidc":
+        logger.debug("Using read-only generic OIDC IAM manager")
+        return OidcIAMManager()
 
     else:
         logger.warning(f"Unknown AUTH_PROVIDER '{provider}', defaulting to Keycloak")
