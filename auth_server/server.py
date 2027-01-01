@@ -1037,46 +1037,6 @@ _NGINX_AGENT_REGISTRATION_HEADERS: dict[str, str] = {
 }
 
 
-def _marker_header_matches(
-    request: "Request",
-    marker_header: str,
-) -> bool:
-    """True when ``marker_header`` carries the configured nginx marker secret.
-
-    Args:
-        request: The /validate request.
-        marker_header: The marker header name to check.
-
-    Returns:
-        False when no marker is configured or the header is missing or differs.
-    """
-    marker = settings.auth_server_nginx_marker_secret
-    if not marker:
-        return False
-    return secrets.compare_digest(request.headers.get(marker_header, ""), marker)
-
-
-def _trusted_header_values(
-    request: "Request",
-    marker_header: str,
-    headers: dict[str, str],
-) -> dict[str, str]:
-    """Read ``headers`` when ``marker_header`` matches, else return ``""`` for each.
-
-    Args:
-        request: The /validate request.
-        marker_header: The marker header that vouches for ``headers``.
-        headers: Map of result key to header name.
-
-    Returns:
-        Map of result key to the header value, or to ``""`` when not trusted.
-    """
-    trusted = _marker_header_matches(request, marker_header)
-    return {
-        key: (request.headers.get(header, "") if trusted else "") for key, header in headers.items()
-    }
-
-
 def _nginx_registration(request: "Request") -> dict[str, str]:
     """The registration headers a CURRENT nginx template asserted on /validate.
 
@@ -1088,14 +1048,19 @@ def _nginx_registration(request: "Request") -> dict[str, str]:
     headers anywhere else would trust a client's own copy during an
     auth-server-first rollout or a registry rollback.
     """
-    registration = _trusted_header_values(
-        request, NGINX_BINDING_SECRET_HEADER, _NGINX_REGISTRATION_HEADERS
+    marker = settings.auth_server_nginx_marker_secret
+    mcp_trusted = bool(marker) and secrets.compare_digest(
+        request.headers.get(NGINX_BINDING_SECRET_HEADER, ""), marker
     )
-    registration.update(
-        _trusted_header_values(
-            request, NGINX_AGENT_BINDING_SECRET_HEADER, _NGINX_AGENT_REGISTRATION_HEADERS
-        )
+    agent_trusted = bool(marker) and secrets.compare_digest(
+        request.headers.get(NGINX_AGENT_BINDING_SECRET_HEADER, ""), marker
     )
+    registration = {
+        key: (request.headers.get(header, "") if mcp_trusted else "")
+        for key, header in _NGINX_REGISTRATION_HEADERS.items()
+    }
+    for key, header in _NGINX_AGENT_REGISTRATION_HEADERS.items():
+        registration[key] = request.headers.get(header, "") if agent_trusted else ""
     return registration
 
 
