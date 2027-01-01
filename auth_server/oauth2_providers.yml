@@ -130,6 +130,28 @@ providers:
     name_claim: "name"
     enabled: "${PINGFEDERATE_ENABLED}"
 
+  # Generic OpenID Connect (AUTH_PROVIDER=oidc). The endpoint URLs, scopes and
+  # token endpoint client authentication are filled from the discovery document
+  # of OIDC_ISSUER at startup when OIDC_ENABLED is true; see docs/idp/oidc.md.
+  # The claim names are read from OIDC_USERNAME_CLAIM, OIDC_GROUPS_CLAIM and
+  # OIDC_EMAIL_CLAIM by the login callback.
+  oidc:
+    display_name: "OpenID Connect"
+    client_id: "${OIDC_CLIENT_ID}"
+    client_secret: "${OIDC_CLIENT_SECRET}"
+    auth_url: ""
+    token_url: ""
+    user_info_url: ""
+    logout_url: ""
+    scopes: ["openid", "profile", "email"]
+    response_type: "code"
+    grant_type: "authorization_code"
+    username_claim: "preferred_username"
+    groups_claim: "groups"
+    email_claim: "email"
+    name_claim: "name"
+    enabled: "${OIDC_ENABLED}"
+
   google:
     display_name: "Google"
     client_id: "${GOOGLE_CLIENT_ID}"

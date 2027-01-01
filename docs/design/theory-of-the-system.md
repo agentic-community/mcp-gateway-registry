@@ -168,9 +168,9 @@ delivery is logged and never blocks the caller.
 
 ### 2.7 Auth is agnostic across a supported set of IdPs — but that set is a closed, hand-written factory
 
-Any of six identity providers — Keycloak, Amazon Cognito, Microsoft Entra ID, Okta, Auth0,
-PingFederate — can be selected via `AUTH_PROVIDER`, and the system does not couple to any one of
-them. Group-to-scope mapping lives in the database, not in provider-specific code.
+Any of seven identity providers (Keycloak, Amazon Cognito, Microsoft Entra ID, Okta, Auth0,
+PingFederate, and generic OpenID Connect, `oidc`) can be selected via `AUTH_PROVIDER`, and the
+system does not couple to any one of them. Group-to-scope mapping lives in the database, not in provider-specific code.
 
 - **Precision (verified — corrects an overstatement):** this is **not** generic "point at any OIDC
   issuer" discovery. Each provider is a hand-written class in
@@ -178,9 +178,11 @@ them. Group-to-scope mapping lives in the database, not in provider-specific cod
   provider requires writing a new provider class**
   ([`docs/design/idp-provider-support.md`](idp-provider-support.md): "Create Provider Class / Create
   IAM Manager / Update Factory"). Some providers resolve endpoints via
-  `.well-known/openid-configuration` (Keycloak, PingFederate, Okta); others hardcode (Cognito's
-  JWKS URL). So: agnostic across the supported six = true; "zero-code OIDC discovery for any
-  provider" = false. State it as the former.
+  `.well-known/openid-configuration` (Keycloak, PingFederate, Okta, generic OIDC); others
+  hardcode (Cognito's JWKS URL). The generic `oidc` provider covers a standards-compliant IdP
+  with no class of its own, using discovery only, but it is read-only (no user or group
+  management) and has no per-IdP quirk handling. So: agnostic across the supported seven = true;
+  "every IdP feature through discovery alone" = false. State it as the former.
 - **Why:** enterprises bring their own IdP; coupling to one would make the system a non-starter for
   everyone else. A closed factory (rather than open discovery) is the deliberate trade — more code
   per provider, in exchange for handling each provider's real-world quirks.
@@ -238,7 +240,7 @@ A half-page map of which directory owns which invariant.
 | Directory | Owns | Notable contents |
 |---|---|---|
 | [`registry/`](../../registry) | The control plane: registration, search, access control, audit, health, config, all entity types. | `api/` (route handlers per entity type + `search_routes.py`, `custom_type_routes.py`), `services/` (`registration_gate_service.py`, `webhook_service.py`, `federation/`), `repositories/` (storage-agnostic data access), `auth/` (`oauth_metadata.py`, `internal.py`), `egress_auth/`, `search/` + `embeddings/`, `middleware/` (`mode_filter.py`, `mcp_www_authenticate.py`), `audit/`. |
-| [`auth_server/`](../../auth_server) | The single `/validate` chokepoint; per-provider IdP classes; session store; group→scope enrichment. | `providers/{keycloak,cognito,entra,okta,auth0,pingfederate}.py`, `factory.py`, `session_store.py` |
+| [`auth_server/`](../../auth_server) | The single `/validate` chokepoint; per-provider IdP classes; session store; group→scope enrichment. | `providers/{keycloak,cognito,entra,okta,auth0,pingfederate,oidc}.py`, `factory.py`, `session_store.py` |
 | [`frontend/`](../../frontend) | React/TypeScript admin UI. | `src/` |
 | [`cli/`](../../cli) | Command-line client + service management. | |
 | [`docker/`](../../docker) | The gateway data plane: nginx templates + Lua (`virtual_router.lua`, `agent_card_rewrite.lua`). | `lua/`, `nginx_rev_proxy_*.conf` |
@@ -304,7 +306,7 @@ security-specific version of this list; the theory-level checks are:
    [`docs/unified-parameter-reference.md`](../unified-parameter-reference.md) (§2.5).
 6. **New external integration?** Decide explicitly whether it is admission (fail closed) or
    notification (fail open) — and implement the matching failure mode (§2.6).
-7. **Auth change?** Keep it provider-agnostic across the supported six; do not leak one provider's
+7. **Auth change?** Keep it provider-agnostic across the supported seven; do not leak one provider's
    assumptions into shared code (§2.7).
 8. **MCP-facing endpoint?** Preserve the PRM / `WWW-Authenticate` discovery contract (§2.8).
 
