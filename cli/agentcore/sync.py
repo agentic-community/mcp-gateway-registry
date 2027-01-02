@@ -154,7 +154,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--visibility",
         choices=["public", "internal", "group-restricted"],
         default="internal",
-        help="Registration visibility (default: internal)",
+        help=(
+            "Registration visibility (default: internal). internal creates private "
+            "records; group-restricted needs --allowed-groups"
+        ),
+    )
+    sync_parser.add_argument(
+        "--allowed-groups",
+        default="",
+        help="Comma-separated groups that can see the records, for --visibility group-restricted",
     )
     sync_parser.add_argument(
         "--include-mcp-targets",
@@ -181,6 +189,20 @@ def build_parser() -> argparse.ArgumentParser:
 # ---------------------------------------------------------------------------
 # Cross-account helpers
 # ---------------------------------------------------------------------------
+
+
+def _parse_allowed_groups(
+    allowed_groups_str: str,
+) -> list[str]:
+    """Split the --allowed-groups value into a list, dropping blanks.
+
+    Args:
+        allowed_groups_str: Comma-separated group names.
+
+    Returns:
+        The group names in the order given.
+    """
+    return [group.strip() for group in allowed_groups_str.split(",") if group.strip()]
 
 
 def _parse_account_ids(accounts_str: str) -> list[str]:
@@ -308,7 +330,15 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
     # Late imports to keep argparse fast
     from .discovery import AgentCoreScanner
-    from .registration import RegistrationBuilder, SyncOrchestrator
+    from .registration import RegistrationBuilder, SyncOrchestrator, registry_visibility
+
+    # Refuse a visibility the registry cannot apply before any AWS or registry call.
+    allowed_groups = _parse_allowed_groups(args.allowed_groups)
+    try:
+        registry_visibility(args.visibility, allowed_groups)
+    except ValueError as e:
+        logger.error(str(e))
+        return 1
 
     # Add project root so api.registry_client is importable
     sys.path.insert(
@@ -352,7 +382,10 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
         scanner = AgentCoreScanner(region=args.region, timeout=args.timeout, session=session)
         builder = RegistrationBuilder(
-            region=args.region, visibility=args.visibility, session=session
+            region=args.region,
+            visibility=args.visibility,
+            allowed_groups=allowed_groups,
+            session=session,
         )
 
         orchestrator = SyncOrchestrator(

@@ -158,6 +158,9 @@ uv run python -m cli.agentcore sync --include-mcp-targets
 # Set visibility for registered resources
 uv run python -m cli.agentcore sync --visibility public
 
+# Limit the records to some groups
+uv run python -m cli.agentcore sync --visibility group-restricted --allowed-groups ops,sre
+
 # JSON output for CI/CD pipelines
 uv run python -m cli.agentcore sync --output json
 
@@ -244,7 +247,8 @@ uv run python -m cli.agentcore.token_refresher \
 | `--debug` | sync, list | `false` | Enable DEBUG logging |
 | `--dry-run` | sync | `false` | Preview without registering |
 | `--overwrite` | sync | `false` | Overwrite existing registrations |
-| `--visibility` | sync | `internal` | Registration visibility: `public`, `internal`, `group-restricted` |
+| `--visibility` | sync | `internal` | Visibility of the records `sync` creates, for servers and agents: `public`, `internal` (creates records with the registry's `private` visibility) or `group-restricted` |
+| `--allowed-groups` | sync | -- | Comma-separated groups that can see the records. Required with `--visibility group-restricted` |
 | `--include-mcp-targets` | sync | `false` | Register mcpServer gateway targets as separate MCP Servers |
 | `--manifest` | sync | `token_refresh_manifest.json` | Output path for token refresh manifest |
 
