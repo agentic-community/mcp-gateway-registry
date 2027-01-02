@@ -514,7 +514,10 @@ class TestDocumentDBConnection:
 
     @patch("index.pymongo.MongoClient")
     @patch("index._get_credentials")
-    def test_get_database(self, mock_creds, mock_client_cls):
+    def test_get_database(self, mock_creds, mock_client_cls, tmp_path):
+        # The real bundle is gitignored and only exists after the build step
+        ca_file = tmp_path / "rds-global-bundle.pem"
+        ca_file.write_text("test bundle")
         mock_creds.return_value = {
             "username": "admin",
             "password": "pass",
@@ -525,7 +528,8 @@ class TestDocumentDBConnection:
         mock_client.__getitem__ = MagicMock(return_value="mock_db")
         mock_client_cls.return_value = mock_client
 
-        db = _get_database()
+        with patch("index.DOCUMENTDB_CA_FILE", str(ca_file)):
+            db = _get_database()
         assert db == "mock_db"
         mock_client_cls.assert_called_once()
 
