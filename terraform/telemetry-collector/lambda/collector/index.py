@@ -5,7 +5,8 @@ Privacy-first design:
 - Always returns 204 (no information leakage)
 - Hashes source IP for rate limiting (no storage)
 - Fail-silent: all errors caught and logged
-- TLS-only DocumentDB connection
+- TLS-only DocumentDB connection, certificate verified against the RDS CA bundle
+- Rate limit fails closed: if DynamoDB errors, the event is dropped
 
 Architecture:
 - API Gateway HTTP API → Lambda → DynamoDB (rate limiting) → DocumentDB (storage)
@@ -55,6 +56,18 @@ DOCUMENTDB_ENDPOINT = os.environ["DOCUMENTDB_ENDPOINT"]
 RATE_LIMIT_WINDOW_SECONDS = 60
 RATE_LIMIT_MAX_REQUESTS = 10
 
+# CA bundle for verifying the DocumentDB TLS certificate. It is not in git; the
+# build step downloads it next to this file so it lands at the zip root.
+# Source: https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
+# Docs: https://docs.aws.amazon.com/documentdb/latest/developerguide/ca_cert_rotation.html
+DOCUMENTDB_CA_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "rds-global-bundle.pem",
+)
+
+# Longest slice of an unrecognised event type that is written to the log
+MAX_LOGGED_EVENT_TYPE_CHARS = 50
+
 # Globals for connection pooling (reused across warm Lambda invocations)
 _mongo_client: pymongo.MongoClient | None = None
 _mongo_database = None  # pymongo Database instance
@@ -86,6 +99,13 @@ def _get_database():
     if _mongo_database is not None:
         return _mongo_database
 
+    if not os.path.isfile(DOCUMENTDB_CA_FILE):
+        raise FileNotFoundError(
+            f"DocumentDB CA bundle not found at {DOCUMENTDB_CA_FILE}. "
+            "Download global-bundle.pem into lambda/collector/ as rds-global-bundle.pem "
+            "before building the zip (see the README build step)."
+        )
+
     credentials = _get_credentials()
     username = quote_plus(credentials["username"])
     password = quote_plus(credentials["password"])
@@ -95,13 +115,16 @@ def _get_database():
         f"mongodb://{username}:{password}@"
         f"{DOCUMENTDB_ENDPOINT}/{db_name}?"
         f"authMechanism=SCRAM-SHA-1&authSource=admin"
-        f"&tls=true&tlsAllowInvalidCertificates=true&retryWrites=false"
+        f"&tls=true&retryWrites=false"
         f"&directConnection=true"
         f"&connectTimeoutMS=10000&serverSelectionTimeoutMS=10000"
     )
 
     logger.info(f"Connecting to DocumentDB at {DOCUMENTDB_ENDPOINT}")
-    _mongo_client = pymongo.MongoClient(connection_string)
+    _mongo_client = pymongo.MongoClient(
+        connection_string,
+        tlsCAFile=DOCUMENTDB_CA_FILE,
+    )
     _mongo_database = _mongo_client[db_name]
 
     # Verify connection
@@ -182,8 +205,26 @@ def _check_rate_limit(ip_hash: str) -> bool:
         if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
             logger.warning(f"Rate limit exceeded for IP hash: {ip_hash[:8]}...")
             return False
-        logger.error(f"Rate limit check failed: {e}")
-        return True  # Fail-open for telemetry
+        # Fail closed: without a working counter there is no limit, so drop the
+        # event. Losing a telemetry event is harmless; an unlimited flood is not.
+        logger.error(f"Rate limit check failed, dropping event: {e}")
+        return False
+
+
+def _summarize_validation_error(
+    error: ValidationError,
+) -> str:
+    """Describe a validation failure without echoing the submitted values.
+
+    Pydantic's default message includes each rejected input value, which would
+    copy caller-supplied data into CloudWatch. Only field paths and error types
+    are kept.
+    """
+    parts = []
+    for item in error.errors(include_input=False, include_url=False):
+        field_path = ".".join(str(part) for part in item["loc"])
+        parts.append(f"{field_path}: {item['type']}")
+    return "; ".join(parts)
 
 
 def _store_event(event_type: str, payload: dict) -> None:
@@ -249,7 +290,7 @@ def lambda_handler(event: dict, context: dict) -> dict:
                 validated = StartupEvent(**payload)
                 logger.info(f"Validated startup event: v={validated.v} storage={validated.storage}")
             except ValidationError as e:
-                logger.error(f"Startup validation failed: {e}")
+                logger.error(f"Startup validation failed: {_summarize_validation_error(e)}")
                 return {"statusCode": 204}
 
         elif event_type == "heartbeat":
@@ -259,11 +300,11 @@ def lambda_handler(event: dict, context: dict) -> dict:
                     f"Validated heartbeat event: v={validated.v} servers={validated.servers_count}"
                 )
             except ValidationError as e:
-                logger.error(f"Heartbeat validation failed: {e}")
+                logger.error(f"Heartbeat validation failed: {_summarize_validation_error(e)}")
                 return {"statusCode": 204}
 
         else:
-            logger.error(f"Unknown event type: {event_type}")
+            logger.error(f"Unknown event type: {repr(event_type)[:MAX_LOGGED_EVENT_TYPE_CHARS]}")
             return {"statusCode": 204}
 
         # Store in DocumentDB
