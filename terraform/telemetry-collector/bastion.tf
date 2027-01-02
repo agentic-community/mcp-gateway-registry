@@ -63,11 +63,23 @@ resource "aws_security_group" "bastion" {
     cidr_blocks = var.bastion_allowed_cidrs
   }
 
+  # Outbound is limited to what the bastion scripts use. DNS, NTP and the
+  # instance metadata service use link-local addresses that security groups
+  # do not filter, so they need no rule here.
   egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
+    description = "HTTPS for Secrets Manager, SSM, dnf and MongoDB repos, RDS CA bundle"
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    description     = "MongoDB protocol to DocumentDB"
+    from_port       = 27017
+    to_port         = 27017
+    protocol        = "tcp"
+    security_groups = [aws_security_group.documentdb.id]
   }
 
   tags = {
