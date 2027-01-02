@@ -31,7 +31,7 @@ Privacy-first serverless telemetry collector that receives anonymous usage data 
                                   v
                     +----------------------------+
                     |    API Gateway HTTP API     |
-                    |  (throttle: 50 req/s burst) |
+                    |  (throttle: 5 req/s, 20 burst)|
                     |  (CORS: restricted origins) |
                     +----------------------------+
                                   |
@@ -76,10 +76,10 @@ Privacy-first serverless telemetry collector that receives anonymous usage data 
   1. Registry sends HTTPS POST to API Gateway
   2. API Gateway invokes Lambda (AWS_PROXY)
   3. Lambda hashes source IP (SHA-256, never stored)
-  4. Lambda checks DynamoDB rate limit (10 req/min per IP)
+  4. Lambda checks DynamoDB rate limit (10 req/min per IP; drops the event if DynamoDB errors)
   5. Lambda validates payload (Pydantic schema)
   6. Lambda fetches DocumentDB creds from Secrets Manager
-  7. Lambda stores event in DocumentDB (TLS connection)
+  7. Lambda stores event in DocumentDB (TLS, certificate verified against the RDS CA bundle)
   8. Lambda returns 204 (always, regardless of outcome)
 
   Optional Bastion Host:
@@ -278,6 +278,11 @@ pip install -t /tmp/lambda-package pymongo pydantic boto3
 # Copy Lambda source code
 cp lambda/collector/index.py /tmp/lambda-package/
 cp lambda/collector/schemas.py /tmp/lambda-package/
+
+# Add the RDS CA bundle. The Lambda verifies the DocumentDB certificate with it
+# and refuses to connect if the file is missing.
+curl -sS --fail https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem \
+  -o /tmp/lambda-package/rds-global-bundle.pem
 
 # Create the zip
 cd /tmp/lambda-package
@@ -525,10 +530,13 @@ cd terraform/telemetry-collector
 
 # Step 1: Rebuild the zip package. Dependencies are vendored into lambda/collector/,
 # and the handler is index.lambda_handler, so index.py and schemas.py must land at the
-# ZIP ROOT. Zip from inside the directory; zipping the directory itself nests the
+# ZIP ROOT, next to rds-global-bundle.pem, which the Lambda needs to verify the
+# DocumentDB certificate. Zip from inside the directory; zipping the directory itself nests the
 # handler and the function fails to import.
 cd lambda/collector \
   && pip install -r requirements.txt -t . \
+  && curl -sS --fail https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem \
+       -o rds-global-bundle.pem \
   && zip -qr ../../lambda_function.zip . -x '__pycache__/*' '*/__pycache__/*' \
   && cd ../..
 
@@ -640,6 +648,8 @@ cd terraform/telemetry-collector
 
 **Warning:** This deletes ALL telemetry data. Cannot be undone. Production deployments retain a final DocumentDB snapshot.
 
+The DocumentDB cluster has deletion protection on. `destroy.sh` turns it off with `aws docdb modify-db-cluster --no-deletion-protection` after both confirmations and before `terraform destroy`. A bare `terraform destroy` fails on the cluster until you do the same.
+
 ### Final snapshot names
 
 Production uses `telemetry-collector-final-snapshot-<suffix>`, where `random_id.documentdb_final_snapshot` generates an 8-byte random suffix and stores it in Terraform state as 16 hexadecimal characters. The name stays unchanged across plans. A full destroy removes the random resource, so the next deployment generates a new name even when AWS retains the previous snapshot.
@@ -668,11 +678,15 @@ Use the same variable files and other inputs as the deployment. If a retained sn
 
 1. **No IP Logging:** Source IPs are hashed (SHA-256) for rate limiting only
 2. **VPC Isolation:** DocumentDB is not internet-accessible
-3. **TLS Everywhere:** All connections use TLS encryption
+3. **TLS Everywhere:** All connections use TLS encryption. The Lambda verifies the DocumentDB certificate against the RDS CA bundle
 4. **Secrets Manager:** Credentials are encrypted at rest
 5. **IAM Least Privilege:** Lambda has minimal required permissions
 6. **Always 204:** No error messages leak system information
 7. **CORS Restricted:** Only configured origins can submit telemetry via browser
+8. **Volume limits:** 10 requests per minute per hashed IP, an API-wide throttle of 5 requests per second (burst 20), and at most 10 concurrent Lambda executions. The rate limit fails closed: if DynamoDB errors, the event is dropped
+9. **Log hygiene:** Validation failures log field names and error types only, never the submitted values
+10. **Not authenticated:** The request-signing key ships in the open-source client, so it filters casual requests but does not prove who sent an event. Treat the counts as indicative, not verified
+11. **Network:** DocumentDB has deletion protection on and no outbound security group rules. The bastion's outbound traffic is limited to HTTPS and DocumentDB
 
 ## Support
 

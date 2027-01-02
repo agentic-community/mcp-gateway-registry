@@ -70,6 +70,17 @@ echo -e "${BLUE}Destroying infrastructure...${NC}"
 echo ""
 
 # Run terraform destroy
+# The DocumentDB cluster has deletion protection on, so terraform destroy
+# cannot remove it until the protection is turned off.
+DOCDB_CLUSTER_ID="telemetry-collector"
+AWS_REGION_FROM_STATE=$(terraform output -raw aws_region)
+echo "Turning off deletion protection on DocumentDB cluster $DOCDB_CLUSTER_ID..."
+aws docdb modify-db-cluster \
+    --db-cluster-identifier "$DOCDB_CLUSTER_ID" \
+    --no-deletion-protection \
+    --apply-immediately \
+    --region "$AWS_REGION_FROM_STATE" > /dev/null
+
 terraform destroy -auto-approve
 
 if [[ $? -eq 0 ]]; then

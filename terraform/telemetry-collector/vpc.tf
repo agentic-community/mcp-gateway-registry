@@ -123,13 +123,9 @@ resource "aws_security_group" "documentdb" {
   description = "Security group for DocumentDB cluster - allow Lambda access on port 27017"
   vpc_id      = aws_vpc.telemetry.id
 
-  egress {
-    description = "Allow all outbound"
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
+  # No outbound rules. DocumentDB only answers connections, and replies are
+  # allowed by connection tracking. An empty list removes any existing rules.
+  egress = []
 
   tags = {
     Name = "telemetry-collector-documentdb-sg"

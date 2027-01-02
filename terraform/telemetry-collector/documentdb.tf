@@ -56,6 +56,8 @@ resource "aws_docdb_cluster" "telemetry" {
   final_snapshot_identifier       = var.deployment_stage == "production" ? "telemetry-collector-final-snapshot-${random_id.documentdb_final_snapshot.hex}" : null
   enabled_cloudwatch_logs_exports = ["audit", "profiler"]
   storage_encrypted               = true
+  # destroy.sh turns this off before it runs terraform destroy
+  deletion_protection = true
 
   tags = {
     Name = "telemetry-collector"

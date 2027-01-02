@@ -9,6 +9,10 @@ resource "aws_lambda_function" "telemetry_collector" {
   timeout          = 30
   memory_size      = 256
 
+  # Caps how many copies can run at once, so a flood of requests cannot use
+  # the account's shared concurrency. Observed peak is 2.
+  reserved_concurrent_executions = 10
+
   vpc_config {
     subnet_ids         = aws_subnet.private[*].id
     security_group_ids = [aws_security_group.lambda.id]
@@ -55,9 +59,9 @@ resource "aws_apigatewayv2_api" "telemetry" {
 
 # API Gateway integration with Lambda
 resource "aws_apigatewayv2_integration" "lambda" {
-  api_id           = aws_apigatewayv2_api.telemetry.id
-  integration_type = "AWS_PROXY"
-  integration_uri  = aws_lambda_function.telemetry_collector.invoke_arn
+  api_id                 = aws_apigatewayv2_api.telemetry.id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = aws_lambda_function.telemetry_collector.invoke_arn
   payload_format_version = "2.0"
 }
 
@@ -87,9 +91,12 @@ resource "aws_apigatewayv2_stage" "telemetry" {
     })
   }
 
+  # API-wide cap across all callers. The per-IP limit in the Lambda does not
+  # stop a caller spread over many addresses; this does. Real traffic peaks
+  # near 2 requests per minute, so 5 per second leaves wide headroom.
   default_route_settings {
-    throttling_burst_limit = 100
-    throttling_rate_limit  = 50
+    throttling_burst_limit = 20
+    throttling_rate_limit  = 5
   }
 
   tags = {

@@ -482,15 +482,15 @@ class TestRateLimiting:
         assert _check_rate_limit("abc123") is False
 
     @patch("index.dynamodb")
-    def test_rate_limit_fails_open_on_error(self, mock_dynamodb):
-        """DynamoDB error fails open (allows request)."""
+    def test_rate_limit_fails_closed_on_error(self, mock_dynamodb):
+        """DynamoDB error fails closed (drops the request)."""
         mock_table = MagicMock()
         mock_dynamodb.Table.return_value = mock_table
         mock_table.update_item.side_effect = ClientError(
             {"Error": {"Code": "InternalServerError"}}, "update_item"
         )
 
-        assert _check_rate_limit("abc123") is True
+        assert _check_rate_limit("abc123") is False
 
 
 class TestDocumentDBConnection:
@@ -528,6 +528,33 @@ class TestDocumentDBConnection:
         db = _get_database()
         assert db == "mock_db"
         mock_client_cls.assert_called_once()
+
+    @patch("index.pymongo.MongoClient")
+    @patch("index._get_credentials")
+    def test_get_database_verifies_certificate(self, mock_creds, mock_client_cls, tmp_path):
+        """The connection verifies the server certificate against the CA bundle."""
+        ca_file = tmp_path / "rds-global-bundle.pem"
+        ca_file.write_text("test bundle")
+        mock_creds.return_value = {"username": "admin", "password": "pass"}
+        mock_client_cls.return_value = MagicMock()
+
+        with patch("index.DOCUMENTDB_CA_FILE", str(ca_file)):
+            _get_database()
+
+        connection_string = mock_client_cls.call_args.args[0]
+        assert "tlsAllowInvalidCertificates" not in connection_string
+        assert "tls=true" in connection_string
+        assert mock_client_cls.call_args.kwargs["tlsCAFile"] == str(ca_file)
+
+    @patch("index.pymongo.MongoClient")
+    @patch("index._get_credentials")
+    def test_get_database_refuses_without_ca_bundle(self, mock_creds, mock_client_cls, tmp_path):
+        """A missing CA bundle stops the connection instead of skipping verification."""
+        with patch("index.DOCUMENTDB_CA_FILE", str(tmp_path / "missing.pem")):
+            with pytest.raises(FileNotFoundError, match="CA bundle"):
+                _get_database()
+
+        mock_client_cls.assert_not_called()
 
 
 class TestEventStorage:
@@ -655,6 +682,46 @@ class TestLambdaHandler:
         }
 
         assert lambda_handler(event, {})["statusCode"] == 204
+
+    @patch("index._store_event")
+    @patch("index._verify_signature", return_value=True)
+    @patch("index._check_rate_limit", return_value=True)
+    @patch("index._hash_ip", return_value="abc123")
+    def test_validation_failure_log_omits_submitted_values(
+        self, mock_hash, mock_rate, mock_verify, mock_store, caplog
+    ):
+        """A rejected payload is logged by field and error type, not by value."""
+        marker = "attacker-supplied-value-7f3a"
+        event = {
+            "requestContext": {"http": {"sourceIp": "1.2.3.4"}},
+            "headers": {"x-telemetry-signature": "valid"},
+            "body": json.dumps({"event": "startup", "v": marker, "arch": marker * 5}),
+        }
+
+        with caplog.at_level("ERROR"):
+            assert lambda_handler(event, {})["statusCode"] == 204
+
+        assert "Startup validation failed" in caplog.text
+        assert "arch" in caplog.text
+        assert marker not in caplog.text
+        mock_store.assert_not_called()
+
+    @patch("index._check_rate_limit", return_value=True)
+    @patch("index._hash_ip", return_value="abc123")
+    def test_unknown_event_type_log_is_truncated(self, mock_hash, mock_rate, caplog):
+        """An unrecognised event type is cut short before it reaches the log."""
+        event = {
+            "requestContext": {"http": {"sourceIp": "1.2.3.4"}},
+            "headers": {"x-telemetry-signature": "ignored"},
+            "body": json.dumps({"event": "x" * 5000}),
+        }
+
+        with patch("index._verify_signature", return_value=True):
+            with caplog.at_level("ERROR"):
+                assert lambda_handler(event, {})["statusCode"] == 204
+
+        assert "Unknown event type" in caplog.text
+        assert "x" * 100 not in caplog.text
 
     @patch("index._store_event", side_effect=Exception("DB down"))
     @patch("index._verify_signature", return_value=True)
