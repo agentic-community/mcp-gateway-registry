@@ -125,6 +125,38 @@ def _is_conflict_error(exc: Exception) -> bool:
 # Registration Builder
 # ---------------------------------------------------------------------------
 
+# sync --visibility choice -> registry visibility value. The registry treats
+# "internal" as an alias for "private" (registry/utils/visibility.py), for
+# servers and agents alike.
+SYNC_VISIBILITY_TO_REGISTRY: dict[str, str] = {
+    "public": "public",
+    "internal": "private",
+    "group-restricted": "group-restricted",
+}
+
+
+def registry_visibility(
+    visibility: str,
+    allowed_groups: list[str],
+) -> str:
+    """Return the registry visibility value for a ``sync --visibility`` choice.
+
+    Args:
+        visibility: The CLI choice (public, internal, group-restricted).
+        allowed_groups: Groups for group-restricted; ignored otherwise.
+
+    Returns:
+        The value the registry stores (public, private, group-restricted).
+
+    Raises:
+        ValueError: On an unknown choice, or group-restricted without groups.
+    """
+    if visibility not in SYNC_VISIBILITY_TO_REGISTRY:
+        raise ValueError(f"Unknown visibility {visibility!r}")
+    if visibility == "group-restricted" and not allowed_groups:
+        raise ValueError("--visibility group-restricted requires --allowed-groups")
+    return SYNC_VISIBILITY_TO_REGISTRY[visibility]
+
 
 class RegistrationBuilder:
     """Builds registration models from discovered AWS resources."""
@@ -133,10 +165,13 @@ class RegistrationBuilder:
         self,
         region: str,
         visibility: str = "internal",
+        allowed_groups: list[str] | None = None,
         session: boto3.Session | None = None,
     ) -> None:
         self.region = region
-        self.visibility = visibility
+        self.allowed_groups = allowed_groups or []
+        # Registry value, not the CLI choice: "internal" is sent as "private".
+        self.visibility = registry_visibility(visibility, self.allowed_groups)
         self._session = session
         self.account_id = self._get_account_id()
 
@@ -208,6 +243,8 @@ class RegistrationBuilder:
             tags=["agentcore", "gateway", "auto-registered"],
             overwrite=False,
             metadata=metadata,
+            visibility=self.visibility,
+            allowed_groups=self.allowed_groups or None,
         )
 
     def build_target_registration(
@@ -247,6 +284,8 @@ class RegistrationBuilder:
             supported_transports=["streamable-http"],
             tags=["agentcore", "gateway-target", "mcp-server", "auto-registered"],
             overwrite=False,
+            visibility=self.visibility,
+            allowed_groups=self.allowed_groups or None,
             metadata={
                 "source": "agentcore-sync",
                 "gateway_arn": gateway.get("gatewayArn"),
@@ -277,6 +316,8 @@ class RegistrationBuilder:
             supported_transports=["streamable-http"],
             tags=["agentcore", "runtime", "mcp-server", "auto-registered"],
             overwrite=False,
+            visibility=self.visibility,
+            allowed_groups=self.allowed_groups or None,
             metadata={
                 "source": "agentcore-sync",
                 "runtime_arn": runtime.get("agentRuntimeArn"),
@@ -314,10 +355,8 @@ class RegistrationBuilder:
             version="1.0.0",
             tags=tags,
             supported_protocol=supported_protocol,
-            # Agent validator accepts: public, private, group-restricted (not "internal").
-            # MCP Servers use "internal" but A2A Agents use "public" as the default,
-            # so we map "internal" -> "public" for Agent registrations.
-            visibility="public" if self.visibility == "internal" else self.visibility,
+            visibility=self.visibility,
+            allowed_groups=self.allowed_groups,
             security_schemes={
                 "sigv4": {
                     "type": "http",

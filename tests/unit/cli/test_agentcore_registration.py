@@ -695,3 +695,121 @@ class TestManifestTrustedIssuerWarning:
 
         assert "is not listed in AGENTCORE_TRUSTED_ISSUERS" not in caplog.text
         assert len(orch._manifest_entries) == 1
+
+
+# ---------------------------------------------------------------------------
+# sync --visibility reaches the registry
+# ---------------------------------------------------------------------------
+
+
+def _make_builder_with_visibility(visibility: str, allowed_groups: list[str] | None = None):
+    """RegistrationBuilder with mocked STS and the given visibility choice."""
+    with patch("cli.agentcore.registration.boto3") as mock_boto3:
+        mock_sts = MagicMock()
+        mock_sts.get_caller_identity.return_value = {"Account": "111122223333"}
+        mock_boto3.client.return_value = mock_sts
+        from cli.agentcore.registration import RegistrationBuilder
+
+        return RegistrationBuilder(
+            region="us-east-1", visibility=visibility, allowed_groups=allowed_groups
+        )
+
+
+def _all_registrations(builder) -> list:
+    """One registration of each type the builder produces."""
+    gateway = {**SAMPLE_GATEWAY, "authorizerType": "AWS_IAM", "authorizerConfiguration": {}}
+    return [
+        builder.build_gateway_registration(gateway),
+        builder.build_target_registration(gateway, SAMPLE_MCP_TARGET),
+        builder.build_runtime_mcp_registration(SAMPLE_MCP_RUNTIME),
+        builder.build_runtime_agent_registration(SAMPLE_HTTP_RUNTIME),
+    ]
+
+
+class TestSyncVisibility:
+    """The --visibility choice is sent for every record type."""
+
+    def test_internal_visibility_sends_private_for_every_record_type(self):
+        builder = _make_builder_with_visibility("internal")
+
+        visibilities = [reg.visibility for reg in _all_registrations(builder)]
+
+        assert visibilities == ["private", "private", "private", "private"]
+
+    def test_default_visibility_is_private(self):
+        builder = _make_builder()
+
+        assert [reg.visibility for reg in _all_registrations(builder)] == ["private"] * 4
+
+    def test_public_visibility_sends_public_for_every_record_type(self):
+        builder = _make_builder_with_visibility("public")
+
+        assert [reg.visibility for reg in _all_registrations(builder)] == ["public"] * 4
+
+    def test_group_restricted_sends_groups_for_every_record_type(self):
+        builder = _make_builder_with_visibility("group-restricted", ["ops", "sre"])
+
+        for reg in _all_registrations(builder):
+            assert reg.visibility == "group-restricted"
+            assert reg.allowed_groups == ["ops", "sre"]
+
+    def test_server_registration_omits_groups_when_none_given(self):
+        builder = _make_builder_with_visibility("public")
+        gateway = {**SAMPLE_GATEWAY, "authorizerType": "AWS_IAM", "authorizerConfiguration": {}}
+
+        reg = builder.build_gateway_registration(gateway)
+
+        assert "allowed_groups" not in reg.model_dump(exclude_none=True)
+
+    def test_group_restricted_without_groups_raises(self):
+        import pytest
+
+        from cli.agentcore.registration import registry_visibility
+
+        with pytest.raises(ValueError, match="--allowed-groups"):
+            registry_visibility("group-restricted", [])
+        with pytest.raises(ValueError, match="--allowed-groups"):
+            _make_builder_with_visibility("group-restricted")
+
+    def test_unknown_visibility_raises(self):
+        import pytest
+
+        from cli.agentcore.registration import registry_visibility
+
+        with pytest.raises(ValueError, match="Unknown visibility"):
+            registry_visibility("secret", [])
+
+
+class TestSyncAllowedGroupsFlag:
+    """--allowed-groups parsing and the early group-restricted check in cmd_sync."""
+
+    def test_allowed_groups_flag_parsed(self):
+        from cli.agentcore.sync import _parse_allowed_groups, build_parser
+
+        args = build_parser().parse_args(
+            ["sync", "--visibility", "group-restricted", "--allowed-groups", "ops, sre,,"]
+        )
+
+        assert _parse_allowed_groups(args.allowed_groups) == ["ops", "sre"]
+
+    @patch("cli.agentcore.sync._load_token", return_value="registry-token")
+    @patch("cli.agentcore.registration.RegistrationBuilder")
+    @patch("cli.agentcore.sync._assume_role_session")
+    def test_cmd_sync_refuses_group_restricted_without_groups(
+        self, mock_assume, mock_builder, _mock_token
+    ):
+        from cli.agentcore.sync import build_parser, cmd_sync
+
+        args = build_parser().parse_args(
+            [
+                "sync",
+                "--visibility",
+                "group-restricted",
+                "--registry-url",
+                "https://registry.example.com",
+            ]
+        )
+
+        assert cmd_sync(args) == 1
+        mock_assume.assert_not_called()
+        mock_builder.assert_not_called()
