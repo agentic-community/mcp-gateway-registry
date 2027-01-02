@@ -5,6 +5,10 @@ resolves client secrets per IdP vendor, fetches OAuth2 access tokens
 via standard OIDC client_credentials grant, and PATCHes them into the
 MCP Gateway Registry.
 
+A client secret read from an environment variable is sent only to an issuer
+the operator lists in ``AGENTCORE_TRUSTED_ISSUERS``. Cognito's automatic lookup
+through the AWS API needs no entry.
+
 Usage::
 
     # One-time refresh
@@ -38,10 +42,14 @@ import requests
 
 from .models import _warn_if_world_readable
 from .security import (
+    TRUSTED_ISSUERS_ENV_VAR,
     EgressSecurityError,
     guarded_oidc_get,
     guarded_oidc_post,
     is_safe_egress_url,
+    is_trusted_issuer,
+    issuer_from_discovery_url,
+    load_trusted_issuers,
     require_secure_registry_url,
     write_secret_file,
 )
@@ -196,9 +204,9 @@ def _detect_idp_vendor(
     for domain, vendor in IDP_HOST_SUFFIXES.items():
         if host and _host_matches_domain(host, domain):
             return vendor
-    # Keycloak: no fixed vendor host — identified by the realm path segment, but
-    # only when the URL is a well-formed http(s) URL with a host (so a bare
-    # attacker string can't trivially claim keycloak).
+    # Keycloak: no fixed vendor host, identified by the realm path segment.
+    # Vendor detection only picks which environment variable to read;
+    # _secret_allowed_for_issuer decides whether that secret may be sent.
     if host and parsed.scheme in ("http", "https") and "/realms/" in (parsed.path or ""):
         return "keycloak"
     return "unknown"
@@ -253,6 +261,35 @@ def _get_cognito_client_secret(
         return None
 
 
+def _secret_allowed_for_issuer(
+    secret_name: str,
+    discovery_url: str,
+) -> bool:
+    """Return True if an env-var secret may be sent to this discovery URL's issuer.
+
+    Logs which issuer to add when it refuses. Never logs the secret.
+
+    Args:
+        secret_name: Name of the environment variable that holds the secret.
+        discovery_url: The manifest entry's discovery URL.
+
+    Returns:
+        True if the issuer is listed in AGENTCORE_TRUSTED_ISSUERS.
+    """
+    if is_trusted_issuer(discovery_url):
+        return True
+    issuer = issuer_from_discovery_url(discovery_url) or discovery_url
+    logger.error(
+        "Not sending %s to issuer %s: it is not listed in %s. "
+        "If this is your identity provider, add the issuer URL to %s.",
+        secret_name,
+        issuer,
+        TRUSTED_ISSUERS_ENV_VAR,
+        TRUSTED_ISSUERS_ENV_VAR,
+    )
+    return False
+
+
 def _get_client_secret(
     idp_vendor: str,
     discovery_url: str,
@@ -264,22 +301,29 @@ def _get_client_secret(
     2. Cognito auto-retrieval via AWS API (cognito only)
     3. Vendor env var: AUTH0_CLIENT_SECRET, OKTA_CLIENT_SECRET, etc.
 
+    A secret from an environment variable (1 or 3) is returned only when the
+    discovery URL's issuer is listed in AGENTCORE_TRUSTED_ISSUERS. A refused
+    per-client secret returns None rather than falling through to 2 or 3.
+
     Args:
         idp_vendor: Detected IdP vendor name.
-        discovery_url: OIDC discovery URL (used for Cognito parsing).
+        discovery_url: OIDC discovery URL (used for Cognito parsing and the
+            issuer check).
         client_id: OAuth2 client ID.
 
     Returns:
-        Client secret string, or None if not available.
+        Client secret string, or None if not available or not allowed.
     """
     # Priority 1: per-client env var (OAUTH_CLIENT_SECRET_<client_id>)
     env_var_name = f"{ENV_VAR_PREFIX}{client_id}"
     secret = os.environ.get(env_var_name)
     if secret:
+        if not _secret_allowed_for_issuer(env_var_name, discovery_url):
+            return None
         logger.info(f"Using client secret from env var {env_var_name}")
         return secret
 
-    # Priority 2: Cognito auto-retrieval via AWS API
+    # Priority 2: Cognito auto-retrieval through the operator's own AWS account
     if idp_vendor == "cognito":
         return _get_cognito_client_secret(discovery_url, client_id)
 
@@ -292,8 +336,10 @@ def _get_client_secret(
     secret = os.environ.get(vendor_env_var)
     if not secret:
         logger.warning(f"Env var {vendor_env_var} not set for {idp_vendor}")
-    else:
-        logger.debug(f"Using client secret from vendor env var {vendor_env_var}")
+        return None
+    if not _secret_allowed_for_issuer(vendor_env_var, discovery_url):
+        return None
+    logger.debug(f"Using client secret from vendor env var {vendor_env_var}")
     return secret
 
 
@@ -597,7 +643,8 @@ def refresh_all(
     """Refresh tokens for all entries in the manifest.
 
     For each CUSTOM_JWT gateway:
-    1. Resolve client_secret (per-client env -> Cognito auto -> vendor env)
+    1. Resolve client_secret (per-client env -> Cognito auto -> vendor env).
+       Env-var secrets go only to issuers in AGENTCORE_TRUSTED_ISSUERS.
     2. GET discoveryUrl -> extract token_endpoint
     3. POST client_credentials grant -> get access_token
     4. PATCH auth_credential in the registry
@@ -614,6 +661,13 @@ def refresh_all(
     """
     entries = _read_manifest(manifest_path)
     start_time = time.time()
+
+    if not load_trusted_issuers():
+        logger.warning(
+            "%s is not set: only Cognito gateways that use the automatic secret "
+            "lookup will refresh. Set it to the issuer URLs of your identity providers.",
+            TRUSTED_ISSUERS_ENV_VAR,
+        )
 
     success_count = 0
     failure_count = 0
@@ -720,6 +774,7 @@ Example usage:
         --token-file .token
 
     # With per-client env vars (from .env)
+    AGENTCORE_TRUSTED_ISSUERS=https://auth.example.com/realms/prod \\
     OAUTH_CLIENT_SECRET_49ujl0b9ser72gnp6q1ph9v6vs=mysecret \\
         uv run python -m cli.agentcore.token_refresher \\
         --manifest token_refresh_manifest.json \\
@@ -741,6 +796,12 @@ Secret resolution priority (per client_id):
        OKTA_CLIENT_SECRET       Client secret for Okta gateways
        ENTRA_CLIENT_SECRET      Client secret for Entra gateways
        KEYCLOAK_CLIENT_SECRET   Client secret for Keycloak gateways
+
+Trusted issuers:
+    A secret read from an environment variable (1 or 3) is sent only to an
+    issuer listed in AGENTCORE_TRUSTED_ISSUERS (comma-separated issuer URLs):
+       AGENTCORE_TRUSTED_ISSUERS=https://kc.example.com/realms/mcp-gateway
+    Cognito's automatic lookup (2) needs no entry.
 """,
     )
     parser.add_argument(

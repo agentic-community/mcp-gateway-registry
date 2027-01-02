@@ -279,6 +279,17 @@ The token refresher resolves secrets in this order (first match wins):
 2. **Cognito auto-retrieval**: via AWS API, no config needed (Cognito only)
 3. **Vendor-level**: `ENTRA_CLIENT_SECRET`, `AUTH0_CLIENT_SECRET`, `OKTA_CLIENT_SECRET`, or `KEYCLOAK_CLIENT_SECRET` (shared across all gateways for that IdP)
 
+### List Your Identity Providers
+
+In every scenario above, also set `AGENTCORE_TRUSTED_ISSUERS` to the issuer URLs of the identity providers your secrets belong to. The token refresher sends a secret from an environment variable (priority 1 or 3) only to a listed issuer, and skips the gateway otherwise. Cognito's automatic lookup (priority 2) needs no entry.
+
+```bash
+# The issuer is the gateway's discovery URL without /.well-known/openid-configuration
+AGENTCORE_TRUSTED_ISSUERS=https://login.microsoftonline.com/<tenant-id>/v2.0,https://keycloak.example.com/realms/mcp-gateway
+```
+
+A skipped gateway shows in the refresher log with the issuer to add, and `sync` warns about each gateway whose issuer is not listed.
+
 ## Step 4: Run the Token Refresher
 
 The token refresher reads the manifest, resolves secrets, fetches OAuth2 tokens, and PATCHes them into the registry:

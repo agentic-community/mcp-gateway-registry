@@ -641,3 +641,57 @@ class TestManifestDiscoveryGuard:
         orch.sync_gateways()
 
         assert len(orch._manifest_entries) == 0
+
+
+def _keycloak_gateway(discovery_url: str) -> dict:
+    """SAMPLE_GATEWAY with a Keycloak discovery URL."""
+    return {
+        **SAMPLE_GATEWAY,
+        "authorizerConfiguration": {
+            "customJWTAuthorizer": {
+                "discoveryUrl": discovery_url,
+                "allowedClients": ["gw-client"],
+            }
+        },
+    }
+
+
+class TestManifestTrustedIssuerWarning:
+    """sync warns about gateways whose issuer is not in AGENTCORE_TRUSTED_ISSUERS."""
+
+    KC_DISCOVERY = "https://kc.corp.example/realms/prod/.well-known/openid-configuration"
+
+    @patch("cli.agentcore.registration.is_safe_egress_url", return_value=True)
+    def test_manifest_warns_for_unlisted_issuer(self, _mock_safe, caplog):
+        orch, registry, scanner = _make_orchestrator()
+        scanner.scan_gateways.return_value = [_keycloak_gateway(self.KC_DISCOVERY)]
+
+        with patch.dict("os.environ", {}, clear=True):
+            orch.sync_gateways()
+
+        assert "https://kc.corp.example/realms/prod" in caplog.text
+        assert "AGENTCORE_TRUSTED_ISSUERS" in caplog.text
+        assert len(orch._manifest_entries) == 1
+        assert orch._manifest_entries[0]["idp_vendor"] == "keycloak"
+
+    @patch("cli.agentcore.registration.is_safe_egress_url", return_value=True)
+    def test_manifest_no_warning_for_listed_issuer(self, _mock_safe, caplog):
+        orch, registry, scanner = _make_orchestrator()
+        scanner.scan_gateways.return_value = [_keycloak_gateway(self.KC_DISCOVERY)]
+        env = {"AGENTCORE_TRUSTED_ISSUERS": "https://kc.corp.example/realms/prod"}
+
+        with patch.dict("os.environ", env, clear=True):
+            orch.sync_gateways()
+
+        assert "is not listed in AGENTCORE_TRUSTED_ISSUERS" not in caplog.text
+
+    @patch("cli.agentcore.registration.is_safe_egress_url", return_value=True)
+    def test_manifest_no_warning_for_cognito(self, _mock_safe, caplog):
+        orch, registry, scanner = _make_orchestrator()
+        scanner.scan_gateways.return_value = [SAMPLE_GATEWAY]
+
+        with patch.dict("os.environ", {}, clear=True):
+            orch.sync_gateways()
+
+        assert "is not listed in AGENTCORE_TRUSTED_ISSUERS" not in caplog.text
+        assert len(orch._manifest_entries) == 1
