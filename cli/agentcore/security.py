@@ -48,7 +48,8 @@ _ACCOUNT_ID_RE = re.compile(r"^\d{12}$")
 _SECRET_FILE_MODE = 0o600
 
 # Comma-separated issuer URLs the token refresher may send a client secret
-# read from an environment variable to. Empty means none (fail closed).
+# read from an environment variable to. Empty means none (fail closed). Log
+# messages spell the name out rather than interpolating this constant.
 TRUSTED_ISSUERS_ENV_VAR: str = "AGENTCORE_TRUSTED_ISSUERS"
 
 # A discovery URL names its issuer around this segment.
@@ -307,8 +308,8 @@ def load_trusted_issuers() -> set[str]:
             issuer = _normalize_issuer(value)
         if issuer is None:
             logger.warning(
-                "Ignoring %s entry %r: expected an https issuer URL with no query or fragment",
-                TRUSTED_ISSUERS_ENV_VAR,
+                "Ignoring AGENTCORE_TRUSTED_ISSUERS entry %r: expected an https issuer URL "
+                "with no query or fragment",
                 value,
             )
             continue

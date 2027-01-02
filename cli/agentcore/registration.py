@@ -30,7 +30,6 @@ from .models import (
     _validate_https_url,
 )
 from .security import (
-    TRUSTED_ISSUERS_ENV_VAR,
     is_safe_egress_url,
     is_trusted_issuer,
     issuer_from_discovery_url,
@@ -552,11 +551,11 @@ class SyncOrchestrator:
         idp_vendor = _detect_idp_vendor(discovery_url)
         if idp_vendor != "cognito" and not is_trusted_issuer(discovery_url):
             logger.warning(
-                "Gateway %s uses issuer %s, which is not listed in %s. The token refresher "
-                "will not send it a client secret from an environment variable.",
+                "Gateway %s uses issuer %s, which is not listed in AGENTCORE_TRUSTED_ISSUERS. "
+                "The token refresher will not send it a client secret from an environment "
+                "variable.",
                 server_path,
                 issuer_from_discovery_url(discovery_url) or discovery_url,
-                TRUSTED_ISSUERS_ENV_VAR,
             )
 
         self._manifest_entries.append(

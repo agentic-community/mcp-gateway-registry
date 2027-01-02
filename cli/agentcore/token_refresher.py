@@ -42,7 +42,6 @@ import requests
 
 from .models import _warn_if_world_readable
 from .security import (
-    TRUSTED_ISSUERS_ENV_VAR,
     EgressSecurityError,
     guarded_oidc_get,
     guarded_oidc_post,
@@ -91,7 +90,8 @@ IDP_HOST_SUFFIXES: dict[str, str] = {
 # Cognito discovery URLs use the cognito-idp.<region>.amazonaws.com service host.
 _COGNITO_HOST_RE = re.compile(r"^cognito-idp\.[a-z]{2}-[a-z]+-\d+\.amazonaws\.com$")
 
-IDP_SECRET_ENV_VARS: dict[str, str] = {
+# Vendor -> name of the environment variable that holds that vendor's secret.
+IDP_VENDOR_ENV_VAR_NAMES: dict[str, str] = {
     "auth0": "AUTH0_CLIENT_SECRET",
     "okta": "OKTA_CLIENT_SECRET",
     "entra": "ENTRA_CLIENT_SECRET",
@@ -262,7 +262,7 @@ def _get_cognito_client_secret(
 
 
 def _secret_allowed_for_issuer(
-    secret_name: str,
+    env_var_name: str,
     discovery_url: str,
 ) -> bool:
     """Return True if an env-var secret may be sent to this discovery URL's issuer.
@@ -270,7 +270,7 @@ def _secret_allowed_for_issuer(
     Logs which issuer to add when it refuses. Never logs the secret.
 
     Args:
-        secret_name: Name of the environment variable that holds the secret.
+        env_var_name: Name of the environment variable that holds the secret.
         discovery_url: The manifest entry's discovery URL.
 
     Returns:
@@ -280,12 +280,10 @@ def _secret_allowed_for_issuer(
         return True
     issuer = issuer_from_discovery_url(discovery_url) or discovery_url
     logger.error(
-        "Not sending %s to issuer %s: it is not listed in %s. "
-        "If this is your identity provider, add the issuer URL to %s.",
-        secret_name,
+        "Not sending %s to issuer %s: it is not listed in AGENTCORE_TRUSTED_ISSUERS. "
+        "If this is your identity provider, add the issuer URL to AGENTCORE_TRUSTED_ISSUERS.",
+        env_var_name,
         issuer,
-        TRUSTED_ISSUERS_ENV_VAR,
-        TRUSTED_ISSUERS_ENV_VAR,
     )
     return False
 
@@ -328,7 +326,7 @@ def _get_client_secret(
         return _get_cognito_client_secret(discovery_url, client_id)
 
     # Priority 3: vendor-specific env var
-    vendor_env_var = IDP_SECRET_ENV_VARS.get(idp_vendor)
+    vendor_env_var = IDP_VENDOR_ENV_VAR_NAMES.get(idp_vendor)
     if not vendor_env_var:
         logger.warning(f"No env var mapping for IdP vendor: {idp_vendor}")
         return None
@@ -664,9 +662,9 @@ def refresh_all(
 
     if not load_trusted_issuers():
         logger.warning(
-            "%s is not set: only Cognito gateways that use the automatic secret "
-            "lookup will refresh. Set it to the issuer URLs of your identity providers.",
-            TRUSTED_ISSUERS_ENV_VAR,
+            "AGENTCORE_TRUSTED_ISSUERS is not set: only Cognito gateways that use the "
+            "automatic secret lookup will refresh. Set it to the issuer URLs of your "
+            "identity providers."
         )
 
     success_count = 0
