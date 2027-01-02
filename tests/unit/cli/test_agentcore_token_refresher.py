@@ -26,6 +26,20 @@ from cli.agentcore.token_refresher import (
     refresh_all,
 )
 
+# Discovery URLs and their issuers for the issuer-binding tests.
+COGNITO_ISSUER = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_pool1"
+COGNITO_DISCOVERY = COGNITO_ISSUER + "/.well-known/openid-configuration"
+AUTH0_ISSUER = "https://myorg.auth0.com"
+AUTH0_DISCOVERY = AUTH0_ISSUER + "/.well-known/openid-configuration"
+OKTA_ISSUER = "https://myorg.okta.com/oauth2/default"
+OKTA_DISCOVERY = OKTA_ISSUER + "/.well-known/openid-configuration"
+ENTRA_ISSUER = "https://login.microsoftonline.com/tenant-id/v2.0"
+ENTRA_DISCOVERY = ENTRA_ISSUER + "/.well-known/openid-configuration"
+KEYCLOAK_ISSUER = "https://kc.corp.example/realms/prod"
+KEYCLOAK_DISCOVERY = KEYCLOAK_ISSUER + "/.well-known/openid-configuration"
+UNLISTED_REALMS_DISCOVERY = "https://unrelated.example/realms/x/.well-known/openid-configuration"
+UNLISTED_DISCOVERY = "https://unrelated.example/.well-known/openid-configuration"
+
 # ---------------------------------------------------------------------------
 # _detect_idp_vendor
 # ---------------------------------------------------------------------------
@@ -221,11 +235,12 @@ class TestGetClientSecret:
     """Tests for client secret resolution per IdP vendor."""
 
     def test_per_client_env_var_takes_priority(self):
-        env = {"OAUTH_CLIENT_SECRET_my-client-id": "from-env"}
+        env = {
+            "OAUTH_CLIENT_SECRET_my-client-id": "from-env",
+            "AGENTCORE_TRUSTED_ISSUERS": COGNITO_ISSUER,
+        }
         with patch.dict(os.environ, env):
-            result = _get_client_secret(
-                "cognito", "https://cognito-idp.example.com", "my-client-id"
-            )
+            result = _get_client_secret("cognito", COGNITO_DISCOVERY, "my-client-id")
             assert result == "from-env"
 
     @patch("cli.agentcore.token_refresher._get_cognito_client_secret")
@@ -238,28 +253,124 @@ class TestGetClientSecret:
         mock_cognito.assert_called_once()
 
     def test_auth0_reads_from_env(self):
-        with patch.dict(os.environ, {"AUTH0_CLIENT_SECRET": "auth0-secret"}):
-            result = _get_client_secret("auth0", "https://myorg.auth0.com", "client-id")
+        env = {"AUTH0_CLIENT_SECRET": "auth0-secret", "AGENTCORE_TRUSTED_ISSUERS": AUTH0_ISSUER}
+        with patch.dict(os.environ, env):
+            result = _get_client_secret("auth0", AUTH0_DISCOVERY, "client-id")
             assert result == "auth0-secret"
 
     def test_okta_reads_from_env(self):
-        with patch.dict(os.environ, {"OKTA_CLIENT_SECRET": "okta-secret"}):
-            result = _get_client_secret("okta", "https://myorg.okta.com", "client-id")
+        env = {"OKTA_CLIENT_SECRET": "okta-secret", "AGENTCORE_TRUSTED_ISSUERS": OKTA_ISSUER}
+        with patch.dict(os.environ, env):
+            result = _get_client_secret("okta", OKTA_DISCOVERY, "client-id")
             assert result == "okta-secret"
 
     def test_entra_reads_from_env(self):
-        with patch.dict(os.environ, {"ENTRA_CLIENT_SECRET": "entra-secret"}):
-            result = _get_client_secret("entra", "https://login.microsoftonline.com", "client-id")
+        env = {"ENTRA_CLIENT_SECRET": "entra-secret", "AGENTCORE_TRUSTED_ISSUERS": ENTRA_ISSUER}
+        with patch.dict(os.environ, env):
+            result = _get_client_secret("entra", ENTRA_DISCOVERY, "client-id")
             assert result == "entra-secret"
+
+    def test_keycloak_reads_from_env_for_listed_issuer(self):
+        env = {
+            "KEYCLOAK_CLIENT_SECRET": "kc-secret",
+            "AGENTCORE_TRUSTED_ISSUERS": KEYCLOAK_ISSUER + "/",
+        }
+        with patch.dict(os.environ, env):
+            result = _get_client_secret("keycloak", KEYCLOAK_DISCOVERY, "client-id")
+            assert result == "kc-secret"
 
     def test_missing_env_returns_none(self):
         with patch.dict(os.environ, {}, clear=True):
-            result = _get_client_secret("auth0", "https://myorg.auth0.com", "client-id")
+            result = _get_client_secret("auth0", AUTH0_DISCOVERY, "client-id")
             assert result is None
 
     def test_unknown_vendor_returns_none(self):
         result = _get_client_secret("unknown", "https://custom.example.com", "client-id")
         assert result is None
+
+
+class TestClientSecretIssuerBinding:
+    """A secret from an environment variable goes only to a listed issuer."""
+
+    def test_keycloak_secret_refused_for_unlisted_realms_host(self):
+        env = {"KEYCLOAK_CLIENT_SECRET": "kc-secret"}
+        with patch.dict(os.environ, env, clear=True):
+            result = _get_client_secret("keycloak", UNLISTED_REALMS_DISCOVERY, "anything")
+        assert result is None
+
+    def test_keycloak_secret_refused_when_another_issuer_is_listed(self):
+        env = {"KEYCLOAK_CLIENT_SECRET": "kc-secret", "AGENTCORE_TRUSTED_ISSUERS": KEYCLOAK_ISSUER}
+        with patch.dict(os.environ, env, clear=True):
+            result = _get_client_secret("keycloak", UNLISTED_REALMS_DISCOVERY, "anything")
+        assert result is None
+
+    def test_per_client_secret_refused_for_unlisted_host(self):
+        env = {"OAUTH_CLIENT_SECRET_opsclient": "ops-secret"}
+        with patch.dict(os.environ, env, clear=True):
+            result = _get_client_secret("unknown", UNLISTED_DISCOVERY, "opsclient")
+        assert result is None
+
+    def test_refused_per_client_secret_does_not_fall_through(self):
+        env = {
+            "OAUTH_CLIENT_SECRET_opsclient": "ops-secret",
+            "KEYCLOAK_CLIENT_SECRET": "kc-secret",
+            "AGENTCORE_TRUSTED_ISSUERS": KEYCLOAK_ISSUER,
+        }
+        with patch.dict(os.environ, env, clear=True):
+            result = _get_client_secret("keycloak", UNLISTED_REALMS_DISCOVERY, "opsclient")
+        assert result is None
+
+    @patch("cli.agentcore.token_refresher._get_cognito_client_secret")
+    def test_refused_per_client_secret_does_not_fall_through_to_cognito(self, mock_cognito):
+        env = {"OAUTH_CLIENT_SECRET_c1": "per-client"}
+        with patch.dict(os.environ, env, clear=True):
+            result = _get_client_secret("cognito", COGNITO_DISCOVERY, "c1")
+        assert result is None
+        mock_cognito.assert_not_called()
+
+    def test_empty_trusted_list_refuses_every_env_secret(self):
+        env = {
+            "AGENTCORE_TRUSTED_ISSUERS": " , ",
+            "AUTH0_CLIENT_SECRET": "a",
+            "OKTA_CLIENT_SECRET": "o",
+            "ENTRA_CLIENT_SECRET": "e",
+            "KEYCLOAK_CLIENT_SECRET": "k",
+        }
+        cases = [
+            ("auth0", AUTH0_DISCOVERY),
+            ("okta", OKTA_DISCOVERY),
+            ("entra", ENTRA_DISCOVERY),
+            ("keycloak", KEYCLOAK_DISCOVERY),
+        ]
+        with patch.dict(os.environ, env, clear=True):
+            results = [_get_client_secret(vendor, url, "c") for vendor, url in cases]
+        assert results == [None, None, None, None]
+
+    @patch("cli.agentcore.token_refresher._get_cognito_client_secret")
+    def test_cognito_lookup_needs_no_list(self, mock_cognito):
+        mock_cognito.return_value = "cognito-secret"
+        with patch.dict(os.environ, {}, clear=True):
+            result = _get_client_secret("cognito", COGNITO_DISCOVERY, "c1")
+        assert result == "cognito-secret"
+
+    def test_prefix_of_listed_issuer_is_refused(self):
+        env = {
+            "KEYCLOAK_CLIENT_SECRET": "kc-secret",
+            "AGENTCORE_TRUSTED_ISSUERS": "https://kc.corp.example/realms/a",
+        }
+        discovery = "https://kc.corp.example/realms/ab/.well-known/openid-configuration"
+        with patch.dict(os.environ, env, clear=True):
+            result = _get_client_secret("keycloak", discovery, "c")
+        assert result is None
+
+    def test_refusal_log_names_issuer_and_variable_not_secret(self, caplog):
+        env = {"KEYCLOAK_CLIENT_SECRET": "do-not-log-this-value"}
+        with patch.dict(os.environ, env, clear=True):
+            _get_client_secret("keycloak", UNLISTED_REALMS_DISCOVERY, "anything")
+        assert "https://unrelated.example/realms/x" in caplog.text
+        assert "AGENTCORE_TRUSTED_ISSUERS" in caplog.text
+        assert "KEYCLOAK_CLIENT_SECRET" in caplog.text
+        assert "do-not-log-this-value" not in caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -818,3 +929,80 @@ class TestRefreshAll:
         assert summary["failed"] == 1
         assert summary["scans_triggered"] == 0
         mock_scan.assert_not_called()
+
+
+class TestRefreshAllIssuerBinding:
+    """refresh_all sends nothing to an unlisted issuer, through the real secret path."""
+
+    @pytest.fixture(autouse=True)
+    def _allow_manifest_urls(self):
+        with patch("cli.agentcore.token_refresher.is_safe_egress_url", return_value=True):
+            yield
+
+    def _write_manifest(self, tmp_path, discovery_url, vendor):
+        manifest = tmp_path / "manifest.json"
+        entry = {
+            "server_path": "/gw",
+            "gateway_arn": "arn:1",
+            "discovery_url": discovery_url,
+            "allowed_clients": ["opsclient"],
+            "idp_vendor": vendor,
+        }
+        manifest.write_text(json.dumps([entry]))
+        return str(manifest)
+
+    @patch("cli.agentcore.token_refresher._update_registry_credential")
+    @patch("cli.agentcore.token_refresher.guarded_oidc_post")
+    @patch("cli.agentcore.token_refresher.guarded_oidc_get")
+    def test_refresh_all_skips_unlisted_issuer_without_network(
+        self, mock_get, mock_post, mock_update, tmp_path
+    ):
+        manifest_path = self._write_manifest(tmp_path, UNLISTED_REALMS_DISCOVERY, "keycloak")
+        env = {"KEYCLOAK_CLIENT_SECRET": "kc-secret", "OAUTH_CLIENT_SECRET_opsclient": "ops"}
+
+        with patch.dict(os.environ, env, clear=True):
+            summary = refresh_all(
+                manifest_path, "https://registry.example.com", "reg-token", run_scan=False
+            )
+
+        assert summary["skipped"] == 1
+        assert summary["success"] == 0
+        mock_get.assert_not_called()
+        mock_post.assert_not_called()
+        mock_update.assert_not_called()
+
+    @patch("cli.agentcore.token_refresher._update_registry_credential", return_value=True)
+    @patch("cli.agentcore.token_refresher.guarded_oidc_post")
+    @patch("cli.agentcore.token_refresher.guarded_oidc_get")
+    def test_refresh_all_sends_secret_to_listed_issuer(
+        self, mock_get, mock_post, mock_update, tmp_path
+    ):
+        discovery_response = MagicMock()
+        discovery_response.json.return_value = {
+            "token_endpoint": KEYCLOAK_ISSUER + "/protocol/openid-connect/token"
+        }
+        mock_get.return_value = discovery_response
+        token_response = MagicMock()
+        token_response.json.return_value = {"access_token": "eyJnew"}
+        mock_post.return_value = token_response
+        manifest_path = self._write_manifest(tmp_path, KEYCLOAK_DISCOVERY, "keycloak")
+        env = {"KEYCLOAK_CLIENT_SECRET": "kc-secret", "AGENTCORE_TRUSTED_ISSUERS": KEYCLOAK_ISSUER}
+
+        with patch.dict(os.environ, env, clear=True):
+            summary = refresh_all(
+                manifest_path, "https://registry.example.com", "reg-token", run_scan=False
+            )
+
+        assert summary["success"] == 1
+        assert mock_post.call_args.args[0] == KEYCLOAK_ISSUER + "/protocol/openid-connect/token"
+        assert mock_post.call_args.kwargs["data"]["client_secret"] == "kc-secret"
+
+    @patch("cli.agentcore.token_refresher.guarded_oidc_get")
+    def test_refresh_all_warns_when_list_empty(self, mock_get, tmp_path, caplog):
+        manifest_path = self._write_manifest(tmp_path, UNLISTED_DISCOVERY, "unknown")
+
+        with patch.dict(os.environ, {}, clear=True):
+            refresh_all(manifest_path, "https://registry.example.com", "reg-token", run_scan=False)
+
+        assert "AGENTCORE_TRUSTED_ISSUERS is not set" in caplog.text
+        mock_get.assert_not_called()

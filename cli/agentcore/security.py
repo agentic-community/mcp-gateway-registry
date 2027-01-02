@@ -47,9 +47,60 @@ _ACCOUNT_ID_RE = re.compile(r"^\d{12}$")
 # Owner-only file permissions for on-disk secrets (tokens, refresh manifest).
 _SECRET_FILE_MODE = 0o600
 
+# Comma-separated issuer URLs the token refresher may send a client secret
+# read from an environment variable to. Empty means none (fail closed).
+TRUSTED_ISSUERS_ENV_VAR: str = "AGENTCORE_TRUSTED_ISSUERS"
+
+# A discovery URL names its issuer around this segment.
+WELL_KNOWN_PREFIX: str = "/.well-known/"
+
+# Metadata document names AgentCore accepts in a gateway discoveryUrl (API
+# shape DiscoveryUrl in the bedrock-agentcore-control service model).
+WELL_KNOWN_METADATA_NAMES: tuple[str, ...] = (
+    "openid-configuration",
+    "oauth-authorization-server",
+)
+
 
 class EgressSecurityError(Exception):
     """Raised when an egress target or credential transport fails a guard."""
+
+
+def _normalize_issuer(
+    value: str,
+) -> str | None:
+    """Return the canonical form of an HTTPS issuer URL, or None if invalid.
+
+    Lowercases the scheme and host, drops port 443 and a trailing slash, and
+    keeps the path as written (Keycloak realm names are case-sensitive). A value
+    with a query, fragment, path parameters or user info is not an issuer.
+
+    Args:
+        value: Candidate issuer URL.
+
+    Returns:
+        The normalized issuer, or None if ``value`` is not a valid HTTPS issuer.
+    """
+    candidate = value.strip()
+    if "?" in candidate or "#" in candidate:
+        return None
+    try:
+        parsed = urlparse(candidate)
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        return None
+    if parsed.params or parsed.username or parsed.password or "@" in parsed.netloc:
+        return None
+
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    if port is not None and port != 443:
+        host = f"{host}:{port}"
+    path = parsed.path.rstrip("/")
+    return f"https://{host}{path}"
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -193,6 +244,96 @@ def is_safe_egress_url(url: str) -> bool:
         return False
     except Exception:  # defensive: any resolver/parse error fails closed
         return False
+
+
+def issuer_from_discovery_url(
+    discovery_url: str,
+) -> str | None:
+    """Return the normalized issuer a discovery URL belongs to, or None.
+
+    Handles both placements AgentCore accepts: the issuer before the well-known
+    segment (``<issuer>/.well-known/openid-configuration``), and the issuer
+    path after the metadata name (RFC 8414 section 3.1,
+    ``https://host/.well-known/oauth-authorization-server/<path>``).
+
+    Args:
+        discovery_url: A gateway's OIDC or OAuth metadata discovery URL.
+
+    Returns:
+        The normalized issuer, or None if the URL is not a discovery URL.
+
+    Example:
+        >>> issuer_from_discovery_url(
+        ...     "https://kc.example.com/realms/prod/.well-known/openid-configuration"
+        ... )
+        'https://kc.example.com/realms/prod'
+    """
+    candidate = discovery_url.strip()
+    if "?" in candidate or "#" in candidate:
+        return None
+    before, marker, after = candidate.partition(WELL_KNOWN_PREFIX)
+    if not marker:
+        return None
+    metadata_name, _, issuer_path = after.partition("/")
+    if metadata_name not in WELL_KNOWN_METADATA_NAMES:
+        return None
+
+    issuer = before
+    if issuer_path:
+        issuer = f"{before}/{issuer_path}"
+    return _normalize_issuer(issuer)
+
+
+def load_trusted_issuers() -> set[str]:
+    """Read ``AGENTCORE_TRUSTED_ISSUERS`` into a set of normalized issuers.
+
+    Each comma-separated entry may be an issuer URL or a full discovery URL.
+    An invalid entry is logged and ignored. Read on every call, so a test (or
+    a caller) that changes the environment sees the new value.
+
+    Returns:
+        The normalized issuers. Empty when the variable is unset or has no
+        valid entry.
+    """
+    raw = os.environ.get(TRUSTED_ISSUERS_ENV_VAR, "")
+    trusted: set[str] = set()
+    for item in raw.split(","):
+        value = item.strip()
+        if not value:
+            continue
+        if WELL_KNOWN_PREFIX in value:
+            issuer = issuer_from_discovery_url(value)
+        else:
+            issuer = _normalize_issuer(value)
+        if issuer is None:
+            logger.warning(
+                "Ignoring %s entry %r: expected an https issuer URL with no query or fragment",
+                TRUSTED_ISSUERS_ENV_VAR,
+                value,
+            )
+            continue
+        trusted.add(issuer)
+    return trusted
+
+
+def is_trusted_issuer(
+    discovery_url: str,
+) -> bool:
+    """Return True if the discovery URL's issuer is listed in AGENTCORE_TRUSTED_ISSUERS.
+
+    Exact match after normalization: a listed ``https://kc.example.com/realms/a``
+    does not admit ``/realms/ab`` or ``/realms/a/other``.
+
+    Args:
+        discovery_url: A gateway's discovery URL.
+
+    Returns:
+        True only if the URL maps to an issuer on the operator's list.
+    """
+    issuer = issuer_from_discovery_url(discovery_url)
+    if issuer is None:
+        return False
+    return issuer in load_trusted_issuers()
 
 
 def write_secret_file(

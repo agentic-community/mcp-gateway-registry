@@ -59,12 +59,33 @@ ENTRA_CLIENT_SECRET=your-entra-secret
 KEYCLOAK_CLIENT_SECRET=your-keycloak-secret
 ```
 
-**Cognito gateways need no configuration** -- the token refresher auto-retrieves client secrets via the AWS API (`describe_user_pool_client`).
+Then list the issuer URL of every identity provider those secrets belong to. The token refresher sends a secret read from an environment variable only to a listed issuer, and sends none when the list is empty:
+
+```bash
+# Comma-separated issuer URLs (or full discovery URLs)
+AGENTCORE_TRUSTED_ISSUERS=https://keycloak.example.com/realms/mcp-gateway,https://login.microsoftonline.com/<tenant-id>/v2.0
+```
+
+The issuer is the gateway's discovery URL without `/.well-known/openid-configuration`. Typical values:
+
+| Identity provider | Issuer URL |
+|-------------------|------------|
+| Keycloak | `https://<host>/realms/<realm>` |
+| Microsoft Entra ID | `https://login.microsoftonline.com/<tenant-id>/v2.0` |
+| Okta | `https://<org>.okta.com/oauth2/<server-id>` |
+| Auth0 | `https://<tenant>.auth0.com` |
+| Cognito (per-client secret only) | `https://cognito-idp.<region>.amazonaws.com/<pool-id>` |
+
+Matching is exact, apart from host case, port 443 and a trailing slash. When the refresher skips a gateway for this reason, its log names the issuer to add. `sync` also warns about each gateway whose issuer is not listed.
+
+**Cognito gateways need no configuration** -- the token refresher auto-retrieves client secrets via the AWS API (`describe_user_pool_client`), and that lookup needs no `AGENTCORE_TRUSTED_ISSUERS` entry.
 
 Secret resolution priority:
 1. Per-client env var: `OAUTH_CLIENT_SECRET_<client_id>`
 2. Cognito auto-retrieval via AWS API (Cognito only)
 3. Vendor-specific env var: `AUTH0_CLIENT_SECRET`, etc.
+
+Sources 1 and 3 require the gateway's issuer in `AGENTCORE_TRUSTED_ISSUERS`. A per-client secret refused for this reason is not replaced by source 2 or 3.
 
 **Microsoft Entra gateways** also need an `allowedAudience` configured on the AgentCore gateway's `customJWTAuthorizer`. The token refresher automatically derives the OAuth2 `scope` parameter as `<allowedAudience>/.default`, which Entra requires for the `client_credentials` grant. If `allowedAudience` is empty, the token request will fail with `AADSTS900144: scope is required`.
 
@@ -251,10 +272,11 @@ uv run python -m cli.agentcore.token_refresher \
 | `OKTA_CLIENT_SECRET` | -- | Client secret for Okta gateways |
 | `ENTRA_CLIENT_SECRET` | -- | Client secret for Entra gateways |
 | `KEYCLOAK_CLIENT_SECRET` | -- | Client secret for Keycloak gateways |
+| `AGENTCORE_TRUSTED_ISSUERS` | -- | Comma-separated issuer URLs the token refresher may send the secrets above to. **Required** for any gateway that gets its secret from an environment variable: with the variable unset, those gateways are skipped. Cognito's automatic lookup needs no entry. |
 | `AGENTCORE_ACCOUNTS` | -- | Comma-separated AWS account IDs for cross-account scanning |
 | `AGENTCORE_ASSUME_ROLE_NAME` | `AgentCoreSyncRole` | IAM role name to assume in each target account |
 | `AGENTCORE_ALLOWED_ACCOUNTS` | -- | Comma-separated allowlist bounding which account IDs may be assumed. **Recommended** whenever `AGENTCORE_ACCOUNTS` is set: an account not on this list is rejected before any `AssumeRole`. When set it is authoritative and the opt-in below is ignored. |
-| `AGENTCORE_ALLOW_ANY_ACCOUNT` | -- | Set `1`/`true`/`yes` to accept any well-formed (12-digit) account ID when no allowlist is configured. This is a **fail-open opt-in and is discouraged** — prefer `AGENTCORE_ALLOWED_ACCOUNTS`. Without either, cross-account scanning fails closed. |
+| `AGENTCORE_ALLOW_ANY_ACCOUNT` | -- | Set `1`/`true`/`yes` to accept any well-formed (12-digit) account ID when no allowlist is configured. This is a **fail-open opt-in and is discouraged**: prefer `AGENTCORE_ALLOWED_ACCOUNTS`. Without either, cross-account scanning fails closed. |
 
 ### Cross-Account Scanning
 
@@ -283,7 +305,7 @@ How it works:
 3. For each authorized account, it calls `sts:AssumeRole` on `arn:aws:iam::{account_id}:role/{role_name}` to obtain temporary credentials.
 4. A boto3 session is created with those temporary credentials and passed to the scanner and registration builder.
 5. Discovery and registration proceed as normal, scoped to each account's resources.
-6. If `--accounts` is not provided, the CLI scans only the current account (default behavior) — the allowlist gate does not apply.
+6. If `--accounts` is not provided, the CLI scans only the current account (default behavior), and the allowlist gate does not apply.
 
 Example with an allowlist (recommended):
 

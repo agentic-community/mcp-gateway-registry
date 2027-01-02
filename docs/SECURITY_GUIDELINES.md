@@ -402,6 +402,8 @@ sanitizer that isn't called) is equivalent to no check.
 
 - **Confine the path, not only the host.** The generic proxy hop appends the caller's sub-path to an entity's pinned upstream URL. Its two path checks refused only a literal `..` segment. nginx decodes the client path once and, on a `proxy_pass` with a URI part, re-escapes `%` before forwarding; uvicorn then decodes once more. A client that sends `%252e%252e` therefore reaches the handler with the text `%2e%2e`, which passes a literal check, and a backend that decodes the path resolves it as `..` while the request still carries the entity's stored upstream headers. The host check after the build compared scheme, host and port only, so nothing looked at the path. A `?` or `#` in the sub-path (sent as `%3F` or `%23`) also landed in the outbound path unescaped, which moved caller text into the query or pushed the registered query into a fragment. Check the caller's part of the path, never the registered prefix, with `decoded_subpath_reject_reason`: it refuses any `%` left after the one decode, `.` and `..` segments in plain and encoded form, backslashes, control characters, `?` and `#`. After building the URL, parse it as httpx will send it and check its path against the base path on a segment boundary (`_assert_outbound_path_confined` in `auth_server/server.py`). Keep one definition of a dot segment: `DOT_SEGMENT_RE` and `path_escapes_base` in `registry/utils/url_guard.py`, which the openapi-mcp transport and the OpenAPI spec check use too.
 
+- **Bind a secret picked by name to the destinations the operator configured for it.** When code selects a credential by name, client ID or provider type and sends it to a URL taken from outside data (a cloud API response, a manifest, a discovery document), the allowed destinations for that credential must come from operator configuration, matched exactly, and an empty list denies. An SSRF guard shows that a host is public, not that the credential belongs there. The AgentCore token refresher applies this with `AGENTCORE_TRUSTED_ISSUERS` (`is_trusted_issuer` in `cli/agentcore/security.py`). Its Cognito lookup needs no entry, because the AWS API call ties the secret to the operator's own account and user pool.
+
 ## Injection (nginx config generation, NoSQL/regex)
 
 - **Sanitize at EVERY interpolation site AND validate at the source.** A
@@ -1335,6 +1337,7 @@ the drift between copies is the hole.
 - **Credential/header builders → self-guard on the exact destination.** Validate
   with the entity-bound profile before reading/decrypting any configured header;
   on missing or rejected destinations return protocol/session headers only.
+- **AgentCore client secret destinations → `cli/agentcore/security.py` `is_trusted_issuer`.** Every secret the AgentCore token refresher reads from an environment variable passes through `_secret_allowed_for_issuer` in `cli/agentcore/token_refresher.py`, which checks the gateway's issuer against `AGENTCORE_TRUSTED_ISSUERS`. Derive an issuer with `issuer_from_discovery_url`; never compare discovery URLs by prefix.
 - **State-changing endpoint CSRF → `registry/auth/csrf.py`.** Add
   `Depends(verify_csrf_token_flexible)` (or `verify_csrf_token_header_only`) to
   every mutating route. Don't invent per-router CSRF logic; match the dependency

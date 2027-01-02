@@ -29,7 +29,13 @@ from .models import (
     _slugify,
     _validate_https_url,
 )
-from .security import is_safe_egress_url, write_secret_file
+from .security import (
+    TRUSTED_ISSUERS_ENV_VAR,
+    is_safe_egress_url,
+    is_trusted_issuer,
+    issuer_from_discovery_url,
+    write_secret_file,
+)
 
 # Add parent directory to path for api imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -500,6 +506,20 @@ class SyncOrchestrator:
             )
             return
 
+        # The refresher sends an env-var secret only to a listed issuer. Warn
+        # here so an unexpected gateway shows up at sync time. Cognito's
+        # automatic lookup needs no entry. sync and the refresher may run with
+        # different environments, so the entry is still written.
+        idp_vendor = _detect_idp_vendor(discovery_url)
+        if idp_vendor != "cognito" and not is_trusted_issuer(discovery_url):
+            logger.warning(
+                "Gateway %s uses issuer %s, which is not listed in %s. The token refresher "
+                "will not send it a client secret from an environment variable.",
+                server_path,
+                issuer_from_discovery_url(discovery_url) or discovery_url,
+                TRUSTED_ISSUERS_ENV_VAR,
+            )
+
         self._manifest_entries.append(
             {
                 "server_path": server_path,
@@ -513,7 +533,7 @@ class SyncOrchestrator:
                 "allowed_audience": (
                     jwt_config.get("allowedAudience") or jwt_config.get("allowedAudiences", [])
                 ),
-                "idp_vendor": _detect_idp_vendor(discovery_url),
+                "idp_vendor": idp_vendor,
             }
         )
 
