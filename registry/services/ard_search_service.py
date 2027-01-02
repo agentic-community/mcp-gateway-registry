@@ -482,11 +482,13 @@ async def browse(
             if not _has_all_tags(getattr(skill, "tags", []), tags):
                 continue
             tool_names = [
-                t.get("name") for t in (getattr(skill, "tools", []) or []) if t.get("name")
+                tool.tool_name
+                for tool in (getattr(skill, "allowed_tools", None) or [])
+                if getattr(tool, "tool_name", None)
             ]
             e = ard_mapping.map_skill(
                 skill.path,
-                getattr(skill, "skill_name", "") or skill.path,
+                getattr(skill, "name", ""),
                 getattr(skill, "description", None),
                 list(getattr(skill, "tags", []) or []),
                 tool_names,

@@ -200,3 +200,79 @@ async def test_skill_hit_publishes_indexed_update_time():
         )
 
     assert results[0].updated_at == "2026-10-01T12:00:00Z"
+
+
+class TestBrowseSkillsMapping:
+    """browse() must read SkillCard.name and SkillCard.allowed_tools."""
+
+    async def test_browse_maps_skill_name_and_allowed_tools(self):
+        from registry.schemas.skill_models import SkillCard, ToolReference
+
+        skill = SkillCard(
+            path="/skills/pdf-processing",
+            name="pdf-processing",
+            description="Extract text from PDF files",
+            skill_md_url="https://example.com/skills/pdf-processing/SKILL.md",
+            allowed_tools=[
+                ToolReference(tool_name="Read"),
+                ToolReference(tool_name="Write"),
+            ],
+            tags=["pdf", "docs"],
+        )
+        mock_skill_repo = AsyncMock()
+        mock_skill_repo.list_filtered = AsyncMock(return_value=[skill])
+        with (
+            patch.object(s, "get_skill_repository", return_value=mock_skill_repo),
+            patch.object(s, "_resolve_publisher_domain", return_value="reg.example.com"),
+        ):
+            entries, total = await s.browse(
+                ["type=skill"],
+                "identifier",
+                0,
+                10,
+                {"username": "admin", "is_admin": True},
+                "https://reg.example.com",
+            )
+
+        assert total == 1
+        assert (entries[0].display_name, entries[0].capabilities) == (
+            "pdf-processing",
+            ["Read", "Write"],
+        )
+
+    async def test_browse_orders_skills_by_name_not_path(self):
+        from registry.schemas.skill_models import SkillCard
+
+        server_repo = AsyncMock()
+        server_repo.find_with_filter = AsyncMock(
+            return_value={"/alpha": {"server_name": "Alpha", "is_enabled": True}}
+        )
+        agent_repo = AsyncMock()
+        agent_repo.find_with_filter = AsyncMock(
+            return_value={"/gamma": {"name": "Gamma", "is_enabled": True}}
+        )
+        skill = SkillCard(
+            path="/skills/beta",
+            name="beta",
+            description="Beta skill",
+            skill_md_url="https://example.com/skills/beta/SKILL.md",
+        )
+        skill_repo = AsyncMock()
+        skill_repo.list_filtered = AsyncMock(return_value=[skill])
+        with (
+            patch.object(s, "get_server_repository", return_value=server_repo),
+            patch.object(s, "get_agent_repository", return_value=agent_repo),
+            patch.object(s, "get_skill_repository", return_value=skill_repo),
+            patch.object(s, "_resolve_publisher_domain", return_value="reg.example.com"),
+        ):
+            entries, total = await s.browse(
+                [],
+                "displayName",
+                0,
+                10,
+                {"username": "admin", "is_admin": True},
+                "https://reg.example.com",
+            )
+
+        assert total == 3
+        assert [e.display_name for e in entries] == ["Alpha", "beta", "Gamma"]
